@@ -171,3 +171,35 @@ Na primeira suíte completa desta fatia, 71 testes passaram e o OMM expirou dura
 de quase 15 minutos em uma preparação de alpha. O timeout e o código OMM foram preservados;
 a repetição passou **72/72**, com o mesmo bake em 44,6 s. Build completo Release e editor Debug
 compilam; os três testes afetados de renderer/cadeia passaram em Debug (4/4 com o fixture).
+
+### Evidência limpa da segunda fatia
+
+Implementação `ce69c26`, aparelho reforçado em `b787f83`. Capturas registram **`b787f83` sem
+`-dirty`**, RTX 3060 Ti, 1300x730, TOD 16h, CSM isolado e sem builds/testes concorrentes.
+Relatório em `build/bin/Release/Captures/Validation/phase7-sun/phase7-sun-2026-11-02T15-09-16-603Z.json`
+e comparação no mesmo nome com `-compared.json`. O editor encerrou normalmente ao terminar.
+
+- Emerald: clássico com 2.479 casters; indireto com **1.016 exceções CPU + 1.463 candidatos GPU**.
+- 1M interna: clássico com 1.000.000 casters; indireto com **250.000 CPU + 750.000 GPU**.
+- Em cada amostra ON: soma igual ao clássico, `fullListBuilds == fullListItems == 0`, quatro
+  views válidas e canários/recusas zero. OFF constrói a lista completa uma vez por frame.
+- Com cache estático: máscara de refresh zero, nenhuma chamada indireta e acumulado de cadeias
+  constante. Não se conclui isso apenas de draws zero.
+- Pixels aprovados com as tolerâncias anteriores: meanAbs ON/média OFF de 0,000000351 na
+  Emerald e 0,000770 em 1M. O controle sem CSM mudou respectivamente 22,0% e 83,9% dos pixels.
+  Logs sem erro D3D12/DXGI/device removal.
+
+Medianas CPU, em ms, OFF-A -> ON -> OFF-B:
+
+- `shadowLists`: Emerald **0,113 -> 0,032 -> 0,127**; 1M **39,151 -> 11,943 -> 38,517**.
+- `submit` (todos os passes instrumentados): 1M **49,643 -> 12,173 -> 50,071**.
+- A preparação comum `buildDrawLists` não ficou gratuita: 1M **151,700 -> 157,173 -> 152,357**.
+  A partição foi deslocada para esse laço, e esse aumento faz parte do custo da solução.
+
+O A/B compara CPU clássica com o CSM indireto já incluindo as duas fatias; **não** é um bisect
+que atribui todo ganho a `ce69c26`. Os tempos GPU também não são apresentados como ganho geral:
+na Emerald `Frame (GPU)` foi **16,150 -> 16,765 -> 16,426 ms**; em 1M foi
+**67,980 -> 66,591 -> 69,295 ms**, com p95 **72,896 -> 73,691 -> 72,023 ms**. Há custo adicional
+no caso pequeno e a cauda de 1M não melhorou. A fatia permanece opt-in; isso não fecha o gate
+de critical path da fase nem o A/B de iluminação completa. O próximo consumidor são as sombras
+locais, que ainda percorrem `AllItems` inteiro.
