@@ -62,7 +62,7 @@ try{
     const logs=await call("smile_get_latest_logs",{sessions:1,tailLines:1000});
     const bad=(logs.sessions?.[0]?.lines??[]).filter(l=>/D3D12.*ERROR|DXGI_ERROR|DEVICE_REMOVED|\[ERR\s*\]/i.test(l));
     check(bad.length===0,`${scene.key}: ${bad.join(" | ")}`);
-    console.log(`[phase7-sun] ${scene.key}: paths, cache and negative control passed`);
+    console.log(`[phase7-sun] ${scene.key}: submission, cache and CSM state passed; pixel comparison pending`);
     await close();
   }
   report.passed=true;

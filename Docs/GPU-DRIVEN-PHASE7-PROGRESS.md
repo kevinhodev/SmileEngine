@@ -80,9 +80,33 @@ eram passados ao `VramTracker`, que guarda o ponteiro. Corrigido usando duas fam
 estáticos e um enum de owner; não há mais parâmetro de prefixo arbitrário. O teste consulta os
 treze rótulos no tracker real depois de cada Setup, para os dois owners.
 
-Validação de código: build Release completo e suíte **72/72**; editor Debug compila e os três
-testes da cadeia/renderer passam nele. Após a correção dos rótulos, os testes de owner e renderer
-também passaram novamente em Release. Fechamento de evidência limpa registrado abaixo quando concluído.
+Validação final de código após a correção dos rótulos: build Release completo e suíte **72/72**;
+editor Debug compila e os três testes da cadeia/renderer passam nele (4/4 contando o fixture).
+
+## Rodada limpa desta fatia
+
+Código `7701ea6`, manifesto sem `-dirty`, RTX 3060 Ti, Release, 1300x730 nativo, TOD 16h.
+Nenhum teste/build concorrente. Emerald no bookmark 0 e 1M no bookmark interno 1, iluminação
+indireta desligada e readback efetivo conferido. Relatórios:
+
+- `build/bin/Release/Captures/Validation/phase7-sun/phase7-sun-2026-11-02T01-24-50-679Z.json`
+- o mesmo nome com sufixo `-compared.json`.
+
+O comparador passou nas duas cenas, sem alterar tolerâncias. Na Emerald, meanAbs ON contra a
+média OFF foi 0,00000158, com cache ligado/desligado idêntico. Em 1M foi 0,000726, contra
+0,000608 de OFF/OFF; 0,000843% dos pixels passaram de 5 níveis. Desligar CSM mudou 22,0%
+dos pixels na Emerald e 83,9% em 1M, comprovando sombras visíveis nos dois bookmarks.
+
+Em todas as amostras ON sem cache: owner ativo, quatro views concluídas, recusa/canários zero
+e chamadas indiretas presentes. Com cache: máscara de refresh zero, nenhuma chamada indireta
+e acumulado de cadeias constante. Logs sem erro D3D12/DXGI/device removal. Os recursos de
+stream em 1M somaram 45.000.960 B de conteúdo DEFAULT, 18.001.632 B de staging persistente,
+20.532 B de uploads auxiliares e 1.536 B de readback — um conjunto DEFAULT, não oito.
+Arredondamento de alocação continua no breakdown de VRAM, não nesses bytes de conteúdo.
+
+É a evidência limpa do **CSM opaco isolado**, não promoção da Fase 7 nem aprovação do regime de
+iluminação completa que reprovou acima. Custos do critical path e a remoção das varreduras CPU
+continuam no gate da fase integrada.
 
 ## Trabalho restante — gate da fase continua aberto
 
