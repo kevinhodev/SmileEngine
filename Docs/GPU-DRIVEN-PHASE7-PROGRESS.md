@@ -354,3 +354,39 @@ abrange todos os candidatos, atravessando várias waves e um último grupo parci
 Build Release completo, suíte **72/72**; editor Debug compila e os quatro testes afetados
 (incluindo fixture) passam nele. A medição de custo desta fatia é registrada abaixo após o A/B;
 essas provas de correção e de invocações não promovem, sozinhas, o gate de performance.
+
+### Medição da broad phase compartilhada
+
+Baseline limpo **`f79ed64`**, mesma RTX 3060 Ti e metodologia raster local isolada em 1300x730,
+sem builds/testes concorrentes. Relatório de 2026-11-02:
+`build/bin/Release/Captures/Validation/phase7-local/phase7-local-2026-11-02T23-47-56-233Z.json`
+e seu `-compared.json`. A execução terminou e fechou seus editores normalmente, com proteção
+temporária contra suspensão restaurada em finally. Durante a rodada foi conferido um único
+SmileEditor, sem outro editor concorrente.
+
+As sete views passaram, com canários/recusas zero, partição 2.500/7.500 em 10k e 250.000/750.000
+em 1M, sem lista completa no braço ON. A cópia sem sombras não produziu jobs/cadeias. Logs dos
+dois processos de cada escala foram exigidos e auditados sem erro de D3D12/DXGI/device removal.
+Pixels idênticos em 10k; em 1M meanAbs ON/média OFF **0,00001159**, máximo **1** e nenhum pixel
+acima de cinco níveis. O controle sem sombras alterou 9,82%/10,59% dos pixels, respectivamente.
+
+Medianas em ms, OFF-A -> ON -> OFF-B:
+
+- montagem CPU das sombras: 10k **0,213 -> 0,048 -> 0,281**; 1M **35,912 -> 9,982 -> 34,376**;
+- submit CPU em 1M: **28,385 -> 8,402 -> 29,031**;
+- preparação comum CPU em 1M: **146,899 -> 155,479 -> 150,374**;
+- escopo GPU local: 10k **0,298 -> 0,508 -> 0,301**; 1M **0,971 -> 7,175 -> 1,068**;
+- frame GPU em 1M: mediana **67,589 -> 60,689 -> 69,283**, p95
+  **71,359 -> 81,311 -> 76,275**. Em 10k: mediana **2,322 -> 2,531 -> 2,331**.
+
+A mediana local ON anterior era 12,942 ms; agora é 7,175 ms. Isso é comparação entre rodadas,
+não A/B isolando só a compactação; a prova estrutural isolada é a contagem de invocações acima.
+A variabilidade da nova amostra de 1M também é grande (GPU local ON entre 2,513 e 11,498 ms).
+Não promover custo: o escopo local ainda custa mais que o clássico e o p95 do frame ainda piora.
+O toggle continua desligado por default. Compactação dos spots, compartilhamento do CSM, masked/two-sided e
+orçamento máximo de views seguem pendentes.
+
+Owner local em 1M: **49.502.020 B** DEFAULT de conteúdo, **18.001.632 B** staging,
+**119.860 B** uploads auxiliares e **7.488 B** readback. A diferença DEFAULT para a rodada anterior
+é 4.501.060 B: uma lista de slots compartilhada e controles/CBs pequenos, sem multiplicar args
+por seis faces. Essas contas são conteúdo; o alinhamento real das alocações permanece no tracker.
