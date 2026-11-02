@@ -14,6 +14,24 @@ namespace Smile {
     namespace {
         constexpr u32 kInvalidSlot = 0xFFFFFFFFu;
 
+        // VramTracker retains these pointers: labels must have static lifetime, including
+        // snapshots read after the owner has released its resources. Never concatenate a prefix.
+        struct FResourceLabels {
+            const char *Candidates, *Ranges, *RangeBases, *Regions, *ExpandedSlots, *ExpandCounters,
+                       *BatchCounts, *ClassifyCounters, *IndirectArgs, *BatchCursors, *ScatterCounters,
+                       *DrawCounts, *Status;
+        };
+        constexpr FResourceLabels kMainLabels{
+            "GpuMainViewCandidates", "GpuMainViewRanges", "GpuMainViewRangeBases", "GpuMainViewRegions",
+            "GpuMainViewExpandedSlots", "GpuMainViewExpandCounters", "GpuMainViewBatchCounts",
+            "GpuMainViewClassifyCounters", "GpuMainViewIndirectArgs", "GpuMainViewBatchCursors",
+            "GpuMainViewScatterCounters", "GpuMainViewDrawCounts", "GpuMainViewStatus"};
+        constexpr FResourceLabels kSunLabels{
+            "GpuSunCandidates", "GpuSunRanges", "GpuSunRangeBases", "GpuSunRegions",
+            "GpuSunExpandedSlots", "GpuSunExpandCounters", "GpuSunBatchCounts",
+            "GpuSunClassifyCounters", "GpuSunIndirectArgs", "GpuSunBatchCursors",
+            "GpuSunScatterCounters", "GpuSunDrawCounts", "GpuSunStatus"};
+
         // A tabela de descritores de UM banco de passe/frame slot: os passos em sequencia, com SRVs e
         // depois as UAVs, na ordem dos registradores do shader.
         //
@@ -103,11 +121,11 @@ namespace Smile {
         }
     }
 
-    void FGpuIndirectMainView::Initialize(ID3D12Device* _Device, u32 _PassCapacity, const char* _Prefix) {
+    void FGpuIndirectMainView::Initialize(ID3D12Device* _Device, u32 _PassCapacity, EResources _Resources) {
         if (Built_ || _PassCapacity < 2 || _PassCapacity > kMaxPasses)
             throw std::invalid_argument("indirect pass capacity must be [2,64], before Setup");
         PassCapacity_ = _PassCapacity;
-        ResourcePrefix_ = _Prefix;
+        Resources_ = _Resources;
         Initialized_ = false;
         ExpandPipeline_.Initialize(_Device, "ExpandInstanceRanges.cs_6_0.cso", kExpand.NumSrv,
                                    kExpand.NumUav);
@@ -138,32 +156,32 @@ namespace Smile {
             if (GpuClassifyBatchBufferSlots(_PoolCount, Lotes) != GpuClassifyPreflightOk) Lotes = 0;
             const u32 LinhasDeLote = std::max(Lotes, 1u);
 
-            auto Name = [&](const char* Suffix) { return ResourcePrefix_ + Suffix; };
+            const auto& Names = Resources_ == EResources::Sun ? kSunLabels : kMainLabels;
             CandidateStorage_.Create(_Device, _SRVHeap, sizeof(FGpuCandidateId), Slots,
-                                     Name("Candidates").c_str());
+                                     Names.Candidates);
             RangeStorage_.Create(_Device, _SRVHeap, sizeof(FInstanceRange), kRangeCapacity,
-                                 Name("Ranges").c_str());
-            BaseStorage_.Create(_Device, _SRVHeap, sizeof(u32), kRangeCapacity, Name("RangeBases").c_str());
+                                 Names.Ranges);
+            BaseStorage_.Create(_Device, _SRVHeap, sizeof(u32), kRangeCapacity, Names.RangeBases);
             RegionStorage_.Create(_Device, _SRVHeap, sizeof(FGpuIndirectRegion), LinhasDeLote,
-                                  Name("Regions").c_str());
+                                  Names.Regions);
 
             // Cada um NASCE no seu estado de repouso: a primeira barreira da primeira cadeia parte dele.
             auto Uav = [&](u64 _Bytes, D3D12_RESOURCE_STATES _Repouso, const char* _Rotulo) {
                 return GpuResources::CreateBuffer(_Device, _Bytes,
                                                   D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, _Repouso,
-                                                  EVramCategory::Misc, Name(_Rotulo).c_str());
+                                                  EVramCategory::Misc, _Rotulo);
             };
             const u64 BytesDeLote = static_cast<u64>(LinhasDeLote) * sizeof(u32);
             ExpandedSlots_    = Uav(static_cast<u64>(Slots) * sizeof(u32), kExpandedRestState,
-                                    "ExpandedSlots");
-            ExpandCounters_   = Uav(kExpandBytes, kCountersRestState, "ExpandCounters");
-            BatchCounts_      = Uav(BytesDeLote, kBatchRestState, "BatchCounts");
-            ClassifyCounters_ = Uav(kClassifyBytes, kCountersRestState, "ClassifyCounters");
-            IndirectArgs_     = Uav(GpuScatterArgsBytes(Slots), kArgsRestState, "IndirectArgs");
-            BatchCursors_     = Uav(BytesDeLote, kBatchRestState, "BatchCursors");
-            ScatterCounters_  = Uav(kScatterBytes, kCountersRestState, "ScatterCounters");
-            DrawCounts_       = Uav(BytesDeLote, kDrawCountsRestState, "DrawCounts");
-            Status_           = Uav(kStatusBytes, kCountersRestState, "Status");
+                                    Names.ExpandedSlots);
+            ExpandCounters_   = Uav(kExpandBytes, kCountersRestState, Names.ExpandCounters);
+            BatchCounts_      = Uav(BytesDeLote, kBatchRestState, Names.BatchCounts);
+            ClassifyCounters_ = Uav(kClassifyBytes, kCountersRestState, Names.ClassifyCounters);
+            IndirectArgs_     = Uav(GpuScatterArgsBytes(Slots), kArgsRestState, Names.IndirectArgs);
+            BatchCursors_     = Uav(BytesDeLote, kBatchRestState, Names.BatchCursors);
+            ScatterCounters_  = Uav(kScatterBytes, kCountersRestState, Names.ScatterCounters);
+            DrawCounts_       = Uav(BytesDeLote, kDrawCountsRestState, Names.DrawCounts);
+            Status_           = Uav(kStatusBytes, kCountersRestState, Names.Status);
 
             // Zeros do tamanho do maior acumulador: o reset copia daqui. Conteudo imutavel, entao um so
             // serve os dois frame slots.

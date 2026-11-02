@@ -53,13 +53,36 @@ Três mutações temporárias, restauradas, ficaram vermelhas no WARP:
 - usar o mesmo banco de constantes para duas views altera a contagem estática de 1 para 2.
 
 Ferramentas versionadas: `npm run validate:gpu-driven:phase7-sun` (Emerald; `-- --1m` inclui
-a sintética) e `compare-gpu-driven-phase7-sun.py`. OFF-A/ON/OFF-B usam cache desligado e exigem
+a sintética no bookmark interno 1) e `compare-gpu-driven-phase7-sun.py`. OFF-A/ON/OFF-B usam cache desligado e exigem
 chamadas indiretas apenas em ON. Depois há ON com cache dormindo e CSM desligado como controle
 de imagem. O comparador mede contra o ruído OFF/OFF, além de exigir mudança visível sem CSM.
+
+Por padrão, a ferramenta desliga DDGI e a política indireta **depois** de cada preset, conferindo
+o estado efetivo e o manifesto. Isso isola o CSM. `--full-lighting` preserva o regime completo;
+não são duas medições intercambiáveis, e os limites do comparador permanecem iguais.
 
 O shakedown inicial da Emerald passou; o relatório `phase7-sun-2026-11-02T00-50-49-380Z`
 está em `build/bin/Release/Captures/Validation/phase7-sun/`. Pixels ON: meanAbs 0,171 contra
 0,208 de OFF/OFF; sem CSM: 8,837. É execução de árvore suja e não baseline de promoção.
+
+A repetição `phase7-sun-2026-11-02T01-01-51-306Z`, no commit `2b80a3a`, **reprovou** o gate
+de pixels da Emerald: ON teve 0,500% dos pixels acima de 5 contra 0,266% de OFF/OFF. Os
+manifestos mostraram agendas/estado DDGI diferentes. Não afrouxei o limite nem descartei o
+resultado. Na sintética os comandos e o cache passaram, mas isso não prova paridade de imagem.
+O A/B de iluminação completa continua pendente.
+
+O ensaio isolado `phase7-sun-2026-11-02T01-08-04-371Z` deu **zero diferença de pixels** em
+OFF/ON/OFF e cache ligado/desligado na Emerald. Sem CSM, meanAbs 7,728 e 22,0% dos pixels
+acima de 5: o controle comprova sombras visíveis. Esse ensaio ainda é shakedown de árvore suja.
+
+O log de escala também revelou um defeito desta implementação: rótulos concatenados temporários
+eram passados ao `VramTracker`, que guarda o ponteiro. Corrigido usando duas famílias de literais
+estáticos e um enum de owner; não há mais parâmetro de prefixo arbitrário. O teste consulta os
+treze rótulos no tracker real depois de cada Setup, para os dois owners.
+
+Validação de código: build Release completo e suíte **72/72**; editor Debug compila e os três
+testes da cadeia/renderer passam nele. Após a correção dos rótulos, os testes de owner e renderer
+também passaram novamente em Release. Fechamento de evidência limpa registrado abaixo quando concluído.
 
 ## Trabalho restante — gate da fase continua aberto
 

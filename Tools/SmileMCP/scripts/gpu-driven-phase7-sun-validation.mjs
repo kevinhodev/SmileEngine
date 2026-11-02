@@ -17,9 +17,10 @@ async function call(name,args={}){
 }
 async function close(){const s=await call("smile_editor_status",{timeoutSeconds:1});
   if(s.connected)await call("smile_close_editor",{timeoutSeconds:120});}
-const scenes=[{key:"emerald",path:"Assets/Scenes/EmeraldSquare_v4_1/EmeraldSquare_Day.sscene"}];
-if(process.argv.includes("--1m"))scenes.push({key:"synthetic_1M",path:"build/Tests/SyntheticScenes/Synthetic_1M.sscene"});
-const report={schema:1,startedAt:new Date().toISOString(),scenes:[]};
+const scenes=[{key:"emerald",bookmark:0,path:"Assets/Scenes/EmeraldSquare_v4_1/EmeraldSquare_Day.sscene"}];
+if(process.argv.includes("--1m"))scenes.push({key:"synthetic_1M",bookmark:1,path:"build/Tests/SyntheticScenes/Synthetic_1M.sscene"});
+const isolated=!process.argv.includes("--full-lighting");
+const report={schema:2,lighting:isolated?"csm-isolated":"full",startedAt:new Date().toISOString(),scenes:[]};
 try{
   await client.connect(transport);await close();
   for(const scene of scenes){
@@ -28,12 +29,16 @@ try{
     for(const [label,enabled,cache,sun] of [
       ["off_a",false,false,true],["on",true,false,true],["off_b",false,false,true],
       ["on_cached",true,true,true],["sun_off",true,true,false]]){
-      const cfg=await call("smile_profile_configure",{preset:"controlled_native",bookmarkSlot:0,
+      const cfg=await call("smile_profile_configure",{preset:"controlled_native",bookmarkSlot:scene.bookmark,
         timeOfDayHours:16,backgroundThrottle:false,bindlessMaterials:true,bindlessTransforms:true,
         gpuIndirectMainView:true,gpuCulling:true,gpuIndirectSun:enabled,
         sunShadows:sun,shadowCascadeCache:cache});
       check(cfg.settings.gpuIndirectSun===enabled,`${label}: toggle refused`);
       check(cfg.settings.sunShadows===sun&&cfg.settings.shadowCascadeCache===cache,`${label}: prerequisites differ`);
+      if(isolated){
+        const gi=await call("smile_gi_configure",{ddgiEnabled:false,indirectPrimary:"off"});
+        check(!gi.ddgi.enabled&&gi.policy.primary.effective==="off",`${label}: indirect lighting still active`);
+      }
       if(sun){
         const p=await call("smile_profile_gpu",{warmupSeconds:4,samples:16,intervalMs:200,includeSamples:true});
         r.cases.push({label,profile:p});
@@ -47,10 +52,11 @@ try{
         }
         if(cache)check(new Set(p.samples.map(s=>s.cpu.sunIndirect.chainsRecorded)).size===1,"cached chain still dispatches");
       }
-      const cap=await call("smile_capture_frame",{bookmarkSlot:0,warmupFrames:64,preset:"scientific",
+      const cap=await call("smile_capture_frame",{bookmarkSlot:scene.bookmark,warmupFrames:64,preset:"scientific",
         resetHistory:true,pinTimeOfDay:true,timeOfDayHours:16,timeoutSeconds:600,includeImage:false});
       check(cap.manifest.gpuIndirectSun===(enabled&&sun),`${label}: capture arm differs`);
       check(cap.manifest.useSunShadows===sun,`${label}: CSM state differs`);
+      if(isolated)check(!cap.manifest.useGI&&cap.manifest.indirectPrimaryEffective==="off",`${label}: lighting changed during capture`);
       r.captures.push({label,pngPath:cap.pngPath,manifestPath:cap.manifestPath});
     }
     const logs=await call("smile_get_latest_logs",{sessions:1,tailLines:1000});

@@ -78,7 +78,6 @@
 
 #include <array>
 #include <span>
-#include <string>
 #include <vector>
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -176,6 +175,7 @@ namespace Smile {
 
     class FGpuIndirectMainView {
     public:
+        enum class EResources { MainView, Sun };
         static constexpr u32 kMaxPasses = 64;
         FGpuIndirectMainView() { DescriptorBase_.fill(0xFFFFFFFFu); }
         static constexpr u32 kFrameSlots = FGpuTableStorage::kFrameSlots;
@@ -197,7 +197,7 @@ namespace Smile {
         static constexpr D3D12_RESOURCE_STATES kCountersRestState   = D3D12_RESOURCE_STATE_COPY_SOURCE;
 
         // Root signatures e PSOs da cadeia, incluindo o culling opcional. Lanca se faltar shader.
-        void Initialize(ID3D12Device* Device, u32 PassCapacity = 2, const char* ResourcePrefix = "GpuMainView");
+        void Initialize(ID3D12Device* Device, u32 PassCapacity = 2, EResources Resources = EResources::MainView);
 
         // Os buffers da cadeia para uma cena de ate `SlotCapacity` slots de instancia e `PoolCount` pools.
         // A capacidade vem da TABELA de instancias — candidatos, saidas da expansao e comandos sao todos
@@ -312,7 +312,7 @@ namespace Smile {
         std::array<u32, kFrameSlots * kMaxPasses> DescriptorBase_{};
         std::array<FGpuMainViewGpuCounters, kMaxPasses> ViewCounters_{};
         u32 PassCapacity_ = 2;
-        std::string ResourcePrefix_ = "GpuMainView";
+        EResources Resources_ = EResources::MainView;
         bool ViewsPrepared_ = false;
         u64 RecordedViews_ = 0;
         u32 ViewsFrameSlot_ = 0;

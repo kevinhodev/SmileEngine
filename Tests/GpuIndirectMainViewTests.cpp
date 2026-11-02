@@ -55,6 +55,7 @@
 #include "Smile/Graphics/Resources/GpuMesh.h"
 #include "Smile/Graphics/Resources/Material.h"
 #include "Smile/Graphics/Scene/GpuIndirectMainView.h"
+#include "Smile/Graphics/Debug/VramTracker.h"
 #include "Smile/Scene/Scene.h"
 
 using namespace Smile;
@@ -347,7 +348,9 @@ namespace {
             Passe[0]             = { Signature.Get(), GpuPipelineClassOpaqueOneSided };
             PasseSemSignature[0] = { nullptr, GpuPipelineClassOpaqueOneSided };
 
-            View.Initialize(Device.Get(), PassCapacity);
+            SunResources = PassCapacity > 2;
+            View.Initialize(Device.Get(), PassCapacity, SunResources
+                ? FGpuIndirectMainView::EResources::Sun : FGpuIndirectMainView::EResources::MainView);
             Drenar("construcao");
         }
 
@@ -370,8 +373,20 @@ namespace {
         }
 
         // Um Setup da cadeia troca os recursos: o que a GPU tinha antes nao vale mais como imagem.
+        bool SunResources = false;
         void Montar(u32 _Slots, u32 _Pools) {
             View.Setup(Device.Get(), Heap, _Slots, _Pools);
+            // Real tracker data, after Setup returned: a temporary concatenated c_str() is
+            // already dangling here. Both owners must retain distinct, stable labels.
+            const auto Labels = VramTracker::LabelBreakdown();
+            for (const char* Suffix : {"Candidates", "Ranges", "RangeBases", "Regions", "ExpandedSlots",
+                "ExpandCounters", "BatchCounts", "ClassifyCounters", "IndirectArgs", "BatchCursors",
+                "ScatterCounters", "DrawCounts", "Status"}) {
+                const std::string Expected = std::string(SunResources ? "GpuSun" : "GpuMainView") + Suffix;
+                Check(std::any_of(Labels.begin(), Labels.end(), [&](const auto& Entry) {
+                    return Expected == Entry.Label;
+                }), ("tracked resource label survives Setup: " + Expected).c_str());
+            }
             UltimaCadeia = {};
             for (bool& B : CadeiaNoSlot) B = false;
         }
