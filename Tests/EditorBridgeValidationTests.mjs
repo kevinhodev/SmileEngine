@@ -79,7 +79,7 @@ function check(condition, what, detail = "") {
   failures += 1;
 }
 
-// Snapshot minimo VALIDO, no formato do protocolo 15.
+// Snapshot minimo VALIDO, no formato do protocolo 17.
 function snapshotValido() {
   return {
     direct: [],
@@ -109,7 +109,8 @@ function snapshotValido() {
                        rowsDirty: 0, bytesDirty: 0, copyRegions: 0, rowsScanned: 0,
                        bytesUploadedTotal: 1440 },
       sunIndirect: { active: false, chainsRecorded: 0, lastReason: 0, validViews: 0, gpuReason: 0,
-        staticRefreshMask: 0, residentBytes: 0, stagingBytes: 0, uploadBytes: 0, readbackBytes: 0 },
+        staticRefreshMask: 0, residentBytes: 0, stagingBytes: 0, uploadBytes: 0, readbackBytes: 0,
+        cpuListItems: 0, fullListBuilds: 0, fullListItems: 0, staticCandidates: 0, dynamicCandidates: 0 },
       indirectMainView: {
         active: true, chainsRecorded: 9, lastReason: 0, lastDetail: 0,
         outputs: 8, commands: 4, countersValid: true, gpuStatus: 1, gpuReason: 0,
@@ -152,7 +153,7 @@ async function comEditorFalso(payload, body) {
               // que ele queria provar.
               payload.replace("__ID__", JSON.stringify(pedido.id))
             : JSON.stringify({
-                version: 16,
+                version: 17,
                 id: pedido.id,
                 ok: true,
                 result: typeof payload === "function" ? payload(pedido) : payload,
@@ -256,7 +257,7 @@ for (const campo of ["capacity", "live", "retired", "exhausted"]) {
 //     para ele aqui -- o que chega no lugar e null, ja coberto acima.
 {
   const cru =
-    '{"version":16,"id":__ID__,"ok":true,"result":' +
+    '{"version":17,"id":__ID__,"ok":true,"result":' +
     JSON.stringify(snapshotValido()).replace('"capacity":8', '"capacity":1e400') +
     "}";
   await esperaErro(cru, "capacity", "capacity = 1e400 (Infinity na borda JSON)");
@@ -387,7 +388,8 @@ for (const campo of ["chainsRecorded", "residentBytes", "stagingBytes", "uploadB
 }
 
 for (const key of ["active", "chainsRecorded", "lastReason", "validViews", "gpuReason", "staticRefreshMask",
-                   "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes"]) {
+                   "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes", "cpuListItems",
+                   "fullListBuilds", "fullListItems", "staticCandidates", "dynamicCandidates"]) {
   const p = snapshotValido(); delete p.cpu.sunIndirect[key];
   await esperaErro(p, key, `sunIndirect.${key} ausente`);
 }
@@ -397,7 +399,8 @@ for (const key of ["chainsRecorded", "residentBytes", "stagingBytes", "uploadByt
   p.cpu.sunIndirect[key] = Number.MAX_SAFE_INTEGER + 1;
   await esperaErro(p, key, `sunIndirect.${key} inexato`);
 }
-for (const key of ["lastReason", "validViews", "gpuReason", "staticRefreshMask"]) {
+for (const key of ["lastReason", "validViews", "gpuReason", "staticRefreshMask", "cpuListItems",
+                   "fullListBuilds", "fullListItems", "staticCandidates", "dynamicCandidates"]) {
   const p = snapshotValido(); p.cpu.sunIndirect[key] = 2 ** 32;
   await esperaErro(p, key, `sunIndirect.${key} acima de u32`);
 }

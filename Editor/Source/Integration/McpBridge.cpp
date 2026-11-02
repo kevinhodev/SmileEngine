@@ -39,8 +39,8 @@ namespace SmileEditor {
         // 14: A/B do main view indireto, chamadas ExecuteIndirect por passe e o bloco de
         // telemetria da cadeia. Um cliente 13 nao consegue distinguir fallback CPU de cadeia
         // ativa e portanto nao pode validar o gate da Fase 5.
-        // 16: toggle do CSM indireto e cpu.sunIndirect, incluindo cache e memoria por owner.
-        constexpr int kProtocolVersion = 16;
+        // 17: complemento CPU do CSM e materializacao da lista completa em recusa.
+        constexpr int kProtocolVersion = 17;
         constexpr qsizetype kMaxRequestBytes = 64 * 1024;
 
         bool ReadInteger(const QJsonObject& _Object, const char* _Name,
@@ -395,6 +395,11 @@ namespace SmileEditor {
                     { QStringLiteral("validViews"), static_cast<double>(_Cpu.GpuSunValidViews) },
                     { QStringLiteral("gpuReason"), static_cast<double>(_Cpu.GpuSunReason) },
                     { QStringLiteral("staticRefreshMask"), static_cast<double>(_Cpu.SunRefreshMask) },
+                    { QStringLiteral("cpuListItems"), static_cast<double>(_Cpu.GpuSunCpuListItems) },
+                    { QStringLiteral("fullListBuilds"), static_cast<double>(_Cpu.GpuSunFullListBuilds) },
+                    { QStringLiteral("fullListItems"), static_cast<double>(_Cpu.GpuSunFullListItems) },
+                    { QStringLiteral("staticCandidates"), static_cast<double>(_Cpu.GpuSunStaticCandidates) },
+                    { QStringLiteral("dynamicCandidates"), static_cast<double>(_Cpu.GpuSunDynamicCandidates) },
                     { QStringLiteral("residentBytes"), static_cast<double>(_Cpu.GpuSunResident) },
                     { QStringLiteral("stagingBytes"), static_cast<double>(_Cpu.GpuSunStaging) },
                     { QStringLiteral("uploadBytes"), static_cast<double>(_Cpu.GpuSunUpload) },

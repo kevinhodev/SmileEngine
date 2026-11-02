@@ -6,6 +6,7 @@
 #include "Smile/Graphics/Renderer/RenderPass.h"
 #include <d3d12.h>
 #include <functional>
+#include <span>
 #include <wrl/client.h>
 
 namespace Smile {
@@ -42,6 +43,7 @@ namespace Smile {
     };
 
     class FSunShadows : public FRenderPass {
+        friend struct FRendererIdentityTestAccess;
     public:
         // --- Contrato de passe (RenderPass.h) ---
         const char* Name() const override { return "Sombras — sol (CSM)"; }
@@ -72,7 +74,6 @@ namespace Smile {
             // Linha da tabela canonica. So e preenchida quando o A/B bindless esta ligado;
             // opacos nao a consomem, masked publica pelo root param b4.
             u32                       MaterialRow = 0;
-            bool                      GpuIndirect = false;
         };
 
         // Contadores por cascata. Existem para MEDIR: a decisao de separar casters em
@@ -139,8 +140,12 @@ namespace Smile {
         struct FIndirectCasters {
             // Builds a stream; this pass restores its own root/PSO before ExecuteIndirect.
             std::function<const FGpuIndirectMainView*(u32, bool, const Vec4*, f32)> Build;
+            // Only on CPU refusal: entire sorted list, constructed at most once/frame.
+            // The normal Items span already contains ONLY the CPU complement.
+            std::function<std::span<const FShadowDrawItem>()> FullFallback;
             const FGpuIndirectMainView* Stream = nullptr;
             bool HasStatic = false, HasDynamic = false;
+            u32 Candidates = 0;
         };
 
         // StaticCastersVersion vem do FScene: muda quando o CONTEUDO do mapa estatico muda

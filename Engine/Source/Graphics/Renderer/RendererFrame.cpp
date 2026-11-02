@@ -1179,6 +1179,8 @@ namespace Smile {
         CpuStatsBuilding.GpuIndirectUploadBytes   = IndirectMainView.UploadBytes();
         CpuStatsBuilding.GpuIndirectReadbackBytes = IndirectMainView.ReadbackBytes();
         CpuStatsBuilding.GpuSunActive = Ctx.GpuIndirectSun;
+        CpuStatsBuilding.GpuSunStaticCandidates = Ctx.SunIndirectStatic;
+        CpuStatsBuilding.GpuSunDynamicCandidates = Ctx.SunIndirectDynamic;
         CpuStatsBuilding.GpuSunChains = IndirectSun.Stats().ChainsRecorded;
         CpuStatsBuilding.GpuSunLastReason = IndirectSun.Stats().LastReason;
         CpuStatsBuilding.GpuSunValidViews = CpuStatsBuilding.GpuSunReason = 0;

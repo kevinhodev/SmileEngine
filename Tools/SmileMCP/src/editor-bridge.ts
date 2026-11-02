@@ -44,7 +44,8 @@ import path from "node:path";
 // 14: main-view indirect A/B, per-pass ExecuteIndirect calls and delayed chain telemetry.
 // 15: current-frame GPU frustum/HiZ A/B and separate rejection counters.
 // 16: independent CSM streams, delayed diagnostics, footprint and static refresh mask.
-const PROTOCOL_VERSION = 16;
+// 17: CPU shadow complement and lazy full fallback, required in samples and summary.
+const PROTOCOL_VERSION = 17;
 const DEFAULT_PIPE_NAME = "SmileEngine-MCP-v1";
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_INLINE_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -234,6 +235,8 @@ export interface CpuProfileStats {
     active: boolean; chainsRecorded: number; lastReason: number; validViews: number;
     gpuReason: number; staticRefreshMask: number; residentBytes: number; stagingBytes: number;
     uploadBytes: number; readbackBytes: number;
+    cpuListItems: number; fullListBuilds: number; fullListItems: number;
+    staticCandidates: number; dynamicCandidates: number;
   };
   passes: CpuSubmitPass[];
 }
@@ -761,8 +764,9 @@ export class SmileEditorBridge {
     }
     const sun = cpu.sunIndirect;
     if (!sun || typeof sun !== "object" || typeof sun.active !== "boolean")
-      throw new Error("Snapshot sem cpu.sunIndirect.active valido (protocolo 16).");
-    for (const key of ["lastReason", "validViews", "gpuReason", "staticRefreshMask"] as const)
+      throw new Error("Snapshot sem cpu.sunIndirect.active valido (protocolo 17).");
+    for (const key of ["lastReason", "validViews", "gpuReason", "staticRefreshMask", "cpuListItems",
+                       "fullListBuilds", "fullListItems", "staticCandidates", "dynamicCandidates"] as const)
       if (!Number.isInteger(sun[key]) || sun[key] < 0 || sun[key] > kU32Max)
         throw new Error(`Snapshot com cpu.sunIndirect.${key} invalido.`);
     for (const key of ["chainsRecorded", "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes"] as const)

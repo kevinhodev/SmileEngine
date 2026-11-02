@@ -1332,42 +1332,32 @@ namespace Smile {
                                       Vw.FovY, Vw.Aspect, Lt.KeyDir, Vw.NearZ, ShadowNoiseFrame,
                                       SceneState->Scene.StaticCastersVersion());
             if (UseSunShadows) {
-                // Montagem + sort da lista de casters. Acumula no MESMO campo que a lista das
-                // sombras locais: os dois sao preparacao de sombra, e a Fase 7 os substitui
-                // juntos por um stream gerado na GPU.
+                // Normal indirect path: construct/sort ONLY the complement already partitioned
+                // by BuildDrawLists. The full list is materialized once only on CPU refusal.
                 std::vector<FSunShadows::FShadowDrawItem> Casters;
+                std::vector<FSunShadows::FShadowDrawItem> FullCasters;
+                bool FullReady = false;
                 FSunShadows::FIndirectCasters Indirect;
-                {
-                // Escopo FECHADO antes da submissao: o timer mede montagem + sort, nao o
-                // RecordDepthPass. Deixar o RAII ate o fim do if somaria submissao dentro de
-                // ShadowListsMs e os dois numeros deixariam de ser separaveis.
+                auto BuildCasters = [&](std::span<const FDrawItem> Source,
+                                        std::vector<FSunShadows::FShadowDrawItem>& Out) {
+                // Assembly/sort only. Normal preparation happens before SubmitMs. On the rare
+                // CPU refusal this scope is nested in submit; FullListBuilds identifies that frame.
                 FCpuScopeTimer ShadowListTimer(CpuStatsBuilding.ShadowListsMs);
-                Casters.reserve(AllItems.size());
-                for (const FDrawItem& A : AllItems) {
+                Out.reserve(Source.size());
+                for (const FDrawItem& A : Source) {
                     // Translucido nao projeta sombra opaca (vidro deixa o sol entrar).
                     if (A.Mat && A.Mat->Blend) continue;
                     // Durante o arraste, trate o objeto como dinamico para preservar o cache CSM.
                     const bool Dyn = A.R->Mobility == EMobility::Dynamic ||
                                      (SceneState->DraggingRenderableId != 0 &&
                                       A.R->Id == SceneState->DraggingRenderableId);
-                    Casters.push_back({ A.R->Mesh, A.Mat,
+                    Out.push_back({ A.R->Mesh, A.Mat,
                                         ObjectCBBase + static_cast<u64>(A.Slot) * sizeof(ObjectConstants),
                                         A.R->GpuHandle.Slot,
                                         A.R->AABBMin, A.R->AABBMax, Dyn });
-                    if (_Ctx.GpuIndirectSun) {
-                        FGpuSceneInstanceMeta Meta{};
-                        const auto Mats = MaterialTable.PublishedRows();
-                        const auto Meshes = MeshTable.PublishedRows();
-                        const bool Eligible = InstanceTable.MetaFor(A.R->GpuHandle, Meta) &&
-                            Meta.MaterialId < Mats.size() && Meta.MeshId < Meshes.size() &&
-                            GpuIndirectEligible(Mats[Meta.MaterialId].PipelineClass, Meshes[Meta.MeshId].Flags);
-                        Casters.back().GpuIndirect = Eligible;
-                        if (Eligible && Dyn) Indirect.HasDynamic = true;
-                        if (Eligible && !Dyn) Indirect.HasStatic = true;
-                    }
                 }
                 // Mobilidade separa as metades cacheada/dinamica; material reduz trocas de PSO.
-                std::sort(Casters.begin(), Casters.end(),
+                std::sort(Out.begin(), Out.end(),
                           [](const FSunShadows::FShadowDrawItem& a,
                              const FSunShadows::FShadowDrawItem& b) {
                               if (a.Dynamic != b.Dynamic) return !a.Dynamic;
@@ -1377,10 +1367,30 @@ namespace Smile {
                               if (a.Mat != b.Mat) return a.Mat < b.Mat;
                               return a.Mesh < b.Mesh;
                           });
-                AssignMaterialRows(Casters);
-                } // fim do escopo cronometrado da lista
+                AssignMaterialRows(Out);
+                }; // fim do escopo cronometrado da lista
+                BuildCasters(_Ctx.GpuIndirectSun ? std::span<const FDrawItem>(_Ctx.SunCpuFallback)
+                                                 : std::span<const FDrawItem>(AllItems), Casters);
+                CpuStatsBuilding.GpuSunCpuListItems = static_cast<u32>(Casters.size());
+                if (!_Ctx.GpuIndirectSun) {
+                    CpuStatsBuilding.GpuSunFullListBuilds = 1;
+                    CpuStatsBuilding.GpuSunFullListItems = static_cast<u32>(Casters.size());
+                }
                 if (_Ctx.GpuIndirectSun) {
                     Indirect.Stream = &IndirectSun;
+                    Indirect.HasStatic = _Ctx.SunIndirectStatic != 0;
+                    Indirect.HasDynamic = _Ctx.SunIndirectDynamic != 0;
+                    Indirect.Candidates = static_cast<u32>(Casters.size()) +
+                        _Ctx.SunIndirectStatic + _Ctx.SunIndirectDynamic;
+                    Indirect.FullFallback = [&]() -> std::span<const FSunShadows::FShadowDrawItem> {
+                        if (!FullReady) {
+                            BuildCasters(AllItems, FullCasters);
+                            FullReady = true;
+                            ++CpuStatsBuilding.GpuSunFullListBuilds;
+                            CpuStatsBuilding.GpuSunFullListItems = static_cast<u32>(FullCasters.size());
+                        }
+                        return FullCasters;
+                    };
                     Indirect.Build = [this, FrameSlot, CommandList](u32 Cascade, bool Dynamic,
                         const Vec4* Planes, f32 MinExtent) -> const FGpuIndirectMainView* {
                         FGpuMainViewCull Cull{};
@@ -2184,6 +2194,9 @@ namespace Smile {
         }
 
         auto& AllItems = _Ctx.All;
+        const auto PublishedMaterials = MaterialTable.PublishedRows();
+        const auto PublishedMeshes = MeshTable.PublishedRows();
+        const bool PartitionIndirect = _Ctx.GpuIndirectMainView || _Ctx.GpuIndirectSun;
 
         u32             SelectedSlot  = kInvalidSlot;
         const FGpuMesh* SelectedMesh  = nullptr;
@@ -2230,7 +2243,22 @@ namespace Smile {
                     SelectedSlot = Slot; SelectedMesh = R.Mesh; SelectedMat = Mat;
                     SelectedModel = Model;
                 }
-                AllItems.push_back({ &R, Mat, Slot, static_cast<u32>(si) });
+                bool Eligible = false;
+                if (PartitionIndirect) {
+                    FGpuSceneInstanceMeta Meta{};
+                    Eligible = InstanceTable.MetaFor(R.GpuHandle, Meta) &&
+                        Meta.MaterialId < PublishedMaterials.size() && Meta.MeshId < PublishedMeshes.size() &&
+                        GpuIndirectEligible(PublishedMaterials[Meta.MaterialId].PipelineClass,
+                                            PublishedMeshes[Meta.MeshId].Flags);
+                }
+                const FDrawItem Item{ &R, Mat, Slot, static_cast<u32>(si), Eligible };
+                AllItems.push_back(Item);
+                if (_Ctx.GpuIndirectSun && (!Mat || !Mat->Blend)) {
+                    if (!Eligible) _Ctx.SunCpuFallback.push_back(Item);
+                    else if (R.Mobility == EMobility::Dynamic ||
+                             R.Id == SceneState->DraggingRenderableId) ++_Ctx.SunIndirectDynamic;
+                    else ++_Ctx.SunIndirectStatic;
+                }
             }
         }
         // A selecao entra no contexto AQUI, no unico laco que ja varre a cena: o contorno a
@@ -2251,20 +2279,10 @@ namespace Smile {
         VisibleScratch.reserve(AllItems.size());
         if (_Ctx.GpuIndirectMainView) CpuFallback.reserve(AllItems.size());
         const bool PickingNeedsCpuList = ObjectPicker.HasPendingRequest();
-        const auto PublishedMaterials = MaterialTable.PublishedRows();
-        const auto PublishedMeshes = MeshTable.PublishedRows();
-        auto IndirectObject = [&](const FDrawItem& Item) {
-            FGpuSceneInstanceMeta Meta{};
-            if (!InstanceTable.MetaFor(Item.R->GpuHandle, Meta) ||
-                Meta.MaterialId >= PublishedMaterials.size() || Meta.MeshId >= PublishedMeshes.size())
-                return false;
-            return GpuIndirectEligible(PublishedMaterials[Meta.MaterialId].PipelineClass,
-                                       PublishedMeshes[Meta.MeshId].Flags);
-        };
         for (const FDrawItem& A : AllItems) {
             // The GPU owns supported main-view visibility. Only an actual picking request
             // needs those objects in the CPU list; shadows use AllItems independently.
-            const bool GpuObject = _Ctx.GpuCulling && IndirectObject(A);
+            const bool GpuObject = _Ctx.GpuCulling && A.IndirectEligible;
             if (GpuObject && !PickingNeedsCpuList) continue;
             if (UseFrustumCulling && Vw.AABBOutsideFrustum(A.R->AABBMin, A.R->AABBMax)) continue;
             // Objeto selecionado nunca e cullado (gizmo/drag move mais rapido que a
@@ -2283,7 +2301,7 @@ namespace Smile {
             };
             VisibleScratch.push_back(Visible);
             if (_Ctx.GpuIndirectMainView &&
-                !(_Ctx.GpuCulling ? GpuObject : IndirectObject(A)))
+                !(_Ctx.GpuCulling ? GpuObject : A.IndirectEligible))
                 CpuFallback.push_back(Visible);
         }
         std::sort(VisibleScratch.begin(), VisibleScratch.end(),

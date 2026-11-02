@@ -252,7 +252,7 @@ namespace SmileEditor {
             Row.insert(QStringLiteral("shareText"),
                        QStringLiteral("%1/64 fr").arg(Updates));
             Row.insert(QStringLiteral("cullText"),
-                       QStringLiteral("−%1 tam · −%2 fatia · Δ%3 tx")
+                       QStringLiteral("CPU −%1 tam · −%2 fatia · Δ%3 tx")
                            .arg(S.CulledSize).arg(S.CulledPlanes)
                            .arg(Loc.toString(S.SnapDeltaTexels, 'f', 0)));
             Row.insert(QStringLiteral("frac"),

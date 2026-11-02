@@ -1,6 +1,6 @@
 # Fase 7 — streams de sombras e classes restantes
 
-Estado em 2026-11-01: **em implementação; não promovível**. A primeira fatia migra somente
+Estado em 2026-11-02: **em implementação; não promovível**. A primeira fatia migra somente
 os casters `OpaqueOneSided` do CSM para `ExecuteIndirect`. O toggle `gpuIndirectSun` nasce
 desligado, independente de `gpuIndirectMainView`, exigindo os mesmos materiais/transforms
 bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no histórico até
@@ -27,11 +27,11 @@ bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no his
 - Memória é criada na primeira ativação, com dreno das duas filas nessa ação de editor. Desligar
   mantém a alocação para A/B; troca de cena a libera/reconstrói sob o dreno estrutural existente.
   Não há dreno nem criação de buffers dentro do passe de sombras; gravar a cadeia não aloca.
-  A montagem CPU antiga da lista continua alocando e está explicitamente pendente abaixo.
+  A segunda fatia descrita abaixo substitui a lista completa pelo complemento no caminho normal.
 
 ## Observabilidade e cobertura
 
-Protocolo MCP **16**: `settings.gpuIndirectSun`, override correspondente e bloco obrigatório
+Contrato inicial no protocolo MCP **16**: `settings.gpuIndirectSun`, override correspondente e bloco obrigatório
 `cpu.sunIndirect` (estado efetivo, cadeias, recusa, views concluídas, canários, máscara de refresh
 e bytes). A captura registra o braço efetivamente ativo. Contagens/flags são u32; bytes e
 acumulados são inteiros exatos até `Number.MAX_SAFE_INTEGER`.
@@ -110,13 +110,64 @@ continuam no gate da fase integrada.
 
 ## Trabalho restante — gate da fase continua aberto
 
-Esta fatia **ainda constrói, ordena e percorre a lista CPU completa de casters**. Não satisfaz o
-gate de retirar `AllItems` do conjunto migrado e não promete ganho de CPU. Também falta:
+A segunda fatia retira a montagem, ordenação e varredura integral adicionais do **CSM opaco**.
+O laço compartilhado de `BuildDrawLists` ainda visita a cena inteira, e as sombras locais ainda
+montam sua lista completa. Portanto o gate da fase integrada continua aberto. Também falta:
 
-- geração de pass masks compartilhada e retirada da montagem/varredura CPU dos opacos migrados;
+- geração de pass masks compartilhada e retirada da montagem/varredura CPU nas sombras locais;
 - streams das sombras locais e validação com luzes locais ativas;
 - masked/two-sided com PSOs e política de culling corretas, preservando blend ordenado na CPU;
 - fallback por motivo/top offenders e revisão dos consumidores picking/selection;
 - A/B de escala e critical path com a fase integrada, incluindo memória e cache estático.
 
 Reprojeção de receivers não foi introduzida. Qualquer adoção continua dependendo de A/B próprio.
+
+## Segunda fatia — complemento CPU do CSM (2026-11-02)
+
+`BuildDrawLists` resolve a elegibilidade uma vez por item sobre as linhas canônicas publicadas.
+O bit transitório atende tanto o main view quanto o CSM: ligar só um dos dois eixos continua
+válido. No mesmo laço já existente saem o complemento CPU e as contagens estática/dinâmica,
+incluindo o objeto estático em arraste. Não foi introduzida outra varredura integral de cena.
+
+No CSM normal, montagem/sort, consulta de dinâmicos por cascata e submissão direta recebem apenas
+as exceções. O flag `FShadowDrawItem::GpuIndirect` e o ramo que visitava todos para pular os
+elegíveis foram removidos. `All` continua existindo para outros consumidores (locais, chuva,
+picking/caminho clássico); isto não encerra o custo CPU proporcional à cena no renderer inteiro.
+O bit em `FDrawItem` aumenta seu tamanho transitório de 24 para 32 B; o complemento tem o mesmo
+tipo. Não é memória GPU nem uma coluna persistente adicional.
+
+Uma recusa CPU de `RecordView`/`GpuRecordIndirectDraws` chama `FullFallback`, que materializa
+e ordena a lista completa **uma vez por frame**. Cada cascata seleciona a metade estática ou
+dinâmica por busca binária; não há duplicação com uma cadeia aceita daquela view. Desligar o
+toggle mantém o caminho clássico. Canários/readback GPU continuam sem decidir roteamento.
+Na recusa excepcional, o tempo dessa montagem está dentro de `SubmitMs` e também de
+`ShadowListsMs`; tais frames são identificados pelos contadores e não servem como amostra de
+regime estável. As alocações CPU de listas continuam existindo; não é uma promessa de frame
+inteiro sem alocações.
+
+Protocolo **17**, amostra e resumo: `cpu.sunIndirect.cpuListItems`, `fullListBuilds`,
+`fullListItems`, `staticCandidates`, `dynamicCandidates` (todos u32). Os três primeiros são
+zerados por frame: um valor de uma execução CPU anterior não pode contaminar a rodada GPU ou
+continuar aparecendo com o CSM desligado. Contagens da GPU permanecem atrasadas e separadas.
+
+O teste do renderer lê as **quatro cascatas D16 reais**. Exige clear e geometria na baseline;
+compara o depth exato CPU versus indireto e CPU versus recusa. A recusa é produzida por um
+owner com capacidade de lotes zero, depois de `Prepare` aceitar a cena: nenhum comando daquela
+view é gravado e a lista completa precisa voltar. Também cobre ida/volta de mobilidade, arraste,
+repouso do cache, main view indireto com CSM desligado e a telemetria ao desligar as sombras.
+
+Três regressões temporárias, restauradas, reprovaram:
+
+- esquecer o main view ao resolver elegibilidade: draws elegíveis duplicados no G-buffer;
+- montar `All` em vez do complemento: partição perdeu/duplicou caster;
+- pular o draw na recusa e incrementar seu contador à mão: os números passam, mas o depth real
+  reprova com `CSM refusal lost actual shadow geometry`.
+
+Dois defeitos do aparelho novo foram corrigidos antes da evidência: assumir depth de 32 bits
+quando o CSM é D16 (causou leitura fora do readback), e uma resposta simulada ainda no protocolo
+16. O teste também acusou a falta de reset por frame dos contadores de lista completa.
+
+Na primeira suíte completa desta fatia, 71 testes passaram e o OMM expirou durante um salto
+de quase 15 minutos em uma preparação de alpha. O timeout e o código OMM foram preservados;
+a repetição passou **72/72**, com o mesmo bake em 44,6 s. Build completo Release e editor Debug
+compilam; os três testes afetados de renderer/cadeia passaram em Debug (4/4 com o fixture).

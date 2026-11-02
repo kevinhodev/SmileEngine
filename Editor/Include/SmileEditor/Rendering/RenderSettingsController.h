@@ -228,6 +228,8 @@ namespace SmileEditor {
         quint64 GpuSunChains = 0;
         quint32 GpuSunLastReason = 0, GpuSunValidViews = 0, GpuSunReason = 0, SunRefreshMask = 0;
         quint64 GpuSunResident = 0, GpuSunStaging = 0, GpuSunUpload = 0, GpuSunReadback = 0;
+        quint32 GpuSunCpuListItems = 0, GpuSunFullListBuilds = 0, GpuSunFullListItems = 0;
+        quint32 GpuSunStaticCandidates = 0, GpuSunDynamicCandidates = 0;
 
         QVector<FCpuSubmitPassSnapshot> Passes;
     };

@@ -38,6 +38,7 @@ namespace Smile {
         FMaterial*         Mat        = nullptr;
         u32                Slot       = 0; // indice no ObjectCB deste frame em voo
         u32                SceneIndex = 0; // indice em Scene.Renderables()
+        bool               IndirectEligible = false; // mesma imagem publicada usada pela cadeia GPU
     };
 
     // O subconjunto que a CAMERA ve: frustum + oclusao HZB aplicados, ordenado front-to-back.
@@ -131,6 +132,10 @@ namespace Smile {
         // emite. E montada junto do culling: os passes CPU ficam proporcionais as excecoes, sem
         // uma segunda varredura sobre todos os visiveis apenas para descobrir o que devem pular.
         std::vector<FVisibleItem> CpuFallback;
+        // Complemento do CSM, particionado no laco que ja produz All. Uma recusa CPU da cadeia
+        // pede a lista completa sob demanda; o caminho normal so percorre as excecoes.
+        std::vector<FDrawItem> SunCpuFallback;
+        u32 SunIndirectStatic = 0, SunIndirectDynamic = 0;
         FSelectionDraw            Selection;
 
         // Endereco do ObjectConstants de um item. O `* 256` do ObjectConstants e o stride real;

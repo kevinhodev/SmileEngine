@@ -46,6 +46,11 @@ try{
           const x=sample.cpu.sunIndirect;
           check(x.active===enabled,`${label}: active differs`);
           if(enabled)check(x.lastReason===0&&x.validViews>=4&&x.gpuReason===0,`${label}: invalid stream ${JSON.stringify(x)}`);
+          if(enabled){
+            check(x.fullListBuilds===0&&x.fullListItems===0,`${label}: rebuilt full CPU caster list`);
+            check(x.staticCandidates+x.dynamicCandidates>0,`${label}: no migrated casters`);
+            check(x.cpuListItems<sample.cpu.scene.drawItems,`${label}: CPU list still includes migrated objects`);
+          }else check(x.fullListBuilds===1&&x.fullListItems===x.cpuListItems,`${label}: classic list not built`);
           const s=sample.cpu.passes.find(q=>q.key==="sunShadows");
           if(!cache)check(enabled?s.indirectCalls>0:s.indirectCalls===0,`${label}: wrong submission path`);
           if(cache)check(x.staticRefreshMask===0&&s.indirectCalls===0,`${label}: static cache woke up`);

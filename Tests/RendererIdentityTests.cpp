@@ -1,6 +1,6 @@
 // Opt-in HARDWARE integration. A private, unsaved synthetic scene exercises the real renderer
 // between submissions. WARP tests cover shader math; this covers lifecycle/wiring with history
-// active. It is not a visual-difference test and never edits scene assets.
+// active. Includes exact CSM depth parity (not final-color parity), and never edits scene assets.
 #include "Smile/Graphics/Renderer/Renderer.h"
 #include "Smile/Graphics/Renderer/RendererSceneState.h"
 #include "Smile/Graphics/Renderer/RenderSettings.h"
@@ -9,6 +9,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <cstring>
+#include <algorithm>
+#include <array>
 
 namespace Smile {
     struct FRendererIdentityTestAccess {
@@ -20,6 +22,8 @@ namespace Smile {
         static bool Meta(Renderer& R, FGpuSceneHandle H, FGpuSceneInstanceMeta& Out) {
             return R.InstanceTable.MetaFor(H, Out);
         }
+        static u64 Dragged(Renderer& R) { return R.SceneState->DraggingRenderableId; }
+        static void Dragged(Renderer& R, u64 Id) { R.SceneState->DraggingRenderableId = Id; }
         static u64 ObjectCBReserved(const Renderer& R) { return R.ObjectCBReservedBytes(); }
         // Ciclo de vida do ObjectCB, para o teste montar os dois estados anomalos que a
         // reconciliacao existe para desfazer -- e que nenhum toggle produz.
@@ -35,6 +39,67 @@ namespace Smile {
         static void CheckDevice(Renderer& R) {
             if (FAILED(R.Backend->Device.Native()->GetDeviceRemovedReason()))
                 throw std::runtime_error("device removed during identity integration");
+        }
+        static void SunBatchCapacity(Renderer& R, bool Refuse) {
+            Drain(R);
+            R.IndirectSun.Setup(R.Backend->Device.Native(), R.Backend->SRVHeap,
+                R.InstanceTable.Capacity(), Refuse ? 0u : static_cast<u32>(R.MeshTable.GeometryPools().size()));
+        }
+        // Actual four-cascade depth, not draw counters: a fallback that draws nothing must fail.
+        // Independent copy list on the same direct queue; the renderer's frame/list stays closed.
+        static std::vector<u16> SunDepth(Renderer& R) {
+            Drain(R);
+            auto Hr = [](HRESULT Result) {
+                if (FAILED(Result)) throw std::runtime_error("sun depth readback failed");
+            };
+            auto* Device = R.Backend->Device.Native();
+            auto* Depth = R.SunShadows.DepthArray.Get();
+            const auto Desc = Depth->GetDesc();
+            if (Desc.Format != DXGI_FORMAT_R16_TYPELESS)
+                throw std::runtime_error("sun readback expects the actual D16 shadow layout");
+            std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, FSunShadows::kNumCascades> Footprints{};
+            std::array<UINT, FSunShadows::kNumCascades> Rows{};
+            UINT64 Bytes = 0;
+            Device->GetCopyableFootprints(&Desc, 0, FSunShadows::kNumCascades, 0,
+                Footprints.data(), Rows.data(), nullptr, &Bytes);
+            auto Readback = GpuResources::CreateReadbackBuffer(Device, Bytes);
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> Allocator;
+            Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> List;
+            Hr(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&Allocator)));
+            Hr(Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, Allocator.Get(), nullptr,
+                                        IID_PPV_ARGS(&List)));
+            D3D12_RESOURCE_BARRIER Barrier{};
+            Barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            Barrier.Transition = {Depth, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE};
+            List->ResourceBarrier(1, &Barrier);
+            for (u32 C = 0; C < FSunShadows::kNumCascades; ++C) {
+                D3D12_TEXTURE_COPY_LOCATION Dst{}, Src{};
+                Dst.pResource = Readback.Get(); Dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                Dst.PlacedFootprint = Footprints[C];
+                Src.pResource = Depth; Src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                Src.SubresourceIndex = C;
+                List->CopyTextureRegion(&Dst, 0, 0, 0, &Src, nullptr);
+            }
+            std::swap(Barrier.Transition.StateBefore, Barrier.Transition.StateAfter);
+            List->ResourceBarrier(1, &Barrier);
+            Hr(List->Close());
+            ID3D12CommandList* Lists[]{List.Get()};
+            R.Backend->DirectQueue.ExecuteAndSync(Lists, 1);
+            const size_t Width = static_cast<size_t>(Desc.Width);
+            std::vector<u16> Out(Width * Desc.Height * FSunShadows::kNumCascades);
+            void* Mapped = nullptr;
+            D3D12_RANGE Range{0, static_cast<SIZE_T>(Bytes)};
+            Hr(Readback->Map(0, &Range, &Mapped));
+            for (u32 C = 0; C < FSunShadows::kNumCascades; ++C)
+                for (u32 Y = 0; Y < Rows[C]; ++Y)
+                    std::memcpy(Out.data() + (C * Desc.Height + Y) * Width,
+                        static_cast<const u8*>(Mapped) + Footprints[C].Offset +
+                            static_cast<size_t>(Y) * Footprints[C].Footprint.RowPitch,
+                        Width * sizeof(u16));
+            const D3D12_RANGE Empty{};
+            Readback->Unmap(0, &Empty);
+            return Out;
         }
     };
 }
@@ -460,18 +525,79 @@ int wmain(int Argc, wchar_t** Argv) try {
             Frames(R, 4);
             Require(PickAt(SkewX, SkewY) == HitId, "GPU culling resize lost pick identity");
             Settings.SetGpuCulling(false);
+            // Main-view partition also consumes the cached eligibility bit, with sun OFF.
+            // No visibility filter: direct G-buffer draws must be exactly the non-blend exceptions.
+            const bool FrustumWas = Settings.GetFrustumCulling();
+            const bool OcclusionWas = Settings.GetOcclusionCulling();
+            Settings.SetFrustumCulling(false);
+            Settings.SetOcclusionCulling(false);
+            Frames(R, 4);
+            u32 MainExceptions = 0;
+            for (const auto& Item : Scene.Renderables())
+                if (Item.Visible && !Item.RaytracingOnly && Item.Mesh && Item.Mesh->IsValid() &&
+                    Item.Material && !Item.Material->Blend && Item.Material->IsTwoSidedForRT()) ++MainExceptions;
+            Require(R.CpuStats().Pass(ESubmitPass::GBuffer).Draws == MainExceptions,
+                "main indirect path duplicated eligible objects while sun stream was off");
+            Settings.SetFrustumCulling(FrustumWas);
+            Settings.SetOcclusionCulling(OcclusionWas);
             Settings.SetGpuIndirectMainView(false);
 
             Settings.SetUseSunShadows(true);
             Settings.SetShadowCascadeCache(false);
+            Frames(R, 4);
+            const auto ClassicSunDepth = FRendererIdentityTestAccess::SunDepth(R);
+            Require(std::find(ClassicSunDepth.begin(), ClassicSunDepth.end(), 0xffffu) != ClassicSunDepth.end() &&
+                std::any_of(ClassicSunDepth.begin(), ClassicSunDepth.end(),
+                    [](u16 D) { return D < 0xffffu; }), "CSM baseline needs both geometry and clear depth");
+            const auto SunPass = static_cast<u32>(ESubmitPass::SunShadows);
+            const u64 ClassicSunDraws = R.CpuStats().Passes[SunPass].Draws;
+            auto ExpectedSun = [&]() {
+                std::array<u32, 3> Counts{}; // CPU complement, migrated static, migrated dynamic
+                for (const auto& Item : Scene.Renderables()) {
+                    if (!Item.Visible || Item.RaytracingOnly || !Item.Mesh || !Item.Mesh->IsValid()) continue;
+                    Require(Item.Material && Item.Material->IsFinalized(), "partition fixture needs finalized materials");
+                    if (Item.Material->Blend) continue;
+                    if (Item.Material->IsTwoSidedForRT()) ++Counts[0];
+                    else ++Counts[Item.Mobility == EMobility::Dynamic ||
+                                  Item.Id == FRendererIdentityTestAccess::Dragged(R) ? 2 : 1];
+                }
+                return Counts;
+            };
+            auto CheckSunPartition = [&]() {
+                const auto Expected = ExpectedSun();
+                Require(R.CpuStats().GpuSunCpuListItems == Expected[0] &&
+                    R.CpuStats().GpuSunStaticCandidates == Expected[1] &&
+                    R.CpuStats().GpuSunDynamicCandidates == Expected[2], "CSM CPU/GPU partition lost or duplicated a caster");
+                Require(R.CpuStats().GpuSunFullListBuilds == 0 && R.CpuStats().GpuSunFullListItems == 0,
+                    "normal indirect CSM still constructs the full CPU caster list");
+            };
             Settings.SetGpuIndirectSun(true);
             Require(Settings.GetGpuIndirectSun(), "GPU sun stream unavailable");
             Frames(R, 6);
             Require(R.CpuStats().GpuSunActive && R.CpuStats().GpuSunLastReason == 0 &&
                 R.CpuStats().GpuSunValidViews >= 4 && R.CpuStats().GpuSunReason == 0,
                 "sun stream did not execute four valid cascade views");
-            const auto SunPass = static_cast<u32>(ESubmitPass::SunShadows);
             Require(R.CpuStats().Passes[SunPass].IndirectCalls > 0, "sun stream never reached ExecuteIndirect");
+            CheckSunPartition();
+            Require(FRendererIdentityTestAccess::SunDepth(R) == ClassicSunDepth,
+                "partitioned indirect CSM depth differs from classic scene");
+            // CPU preflight fails in RecordView, after Prepare succeeded: all cascades must
+            // use one lazily materialized full list, with actual depth preserved.
+            FRendererIdentityTestAccess::SunBatchCapacity(R, true);
+            Frames(R, 2);
+            const auto Expected = ExpectedSun();
+            Require(R.CpuStats().GpuSunActive && R.CpuStats().GpuSunLastReason == GpuMainViewSmallBatchBuffers &&
+                R.CpuStats().Passes[SunPass].IndirectCalls == 0, "apparatus did not reach CSM view refusal");
+            Require(R.CpuStats().GpuSunFullListBuilds == 1 &&
+                R.CpuStats().GpuSunFullListItems == Expected[0] + Expected[1] + Expected[2],
+                "refused CSM did not build the full list exactly once per frame");
+            Require(R.CpuStats().Passes[SunPass].Draws == ClassicSunDraws,
+                "refused CSM did not restore all classic draws");
+            Require(FRendererIdentityTestAccess::SunDepth(R) == ClassicSunDepth,
+                "CSM refusal lost actual shadow geometry");
+            FRendererIdentityTestAccess::SunBatchCapacity(R, false);
+            Frames(R, 6);
+            CheckSunPartition();
             Settings.SetShadowCascadeCache(true);
             Frames(R, 6);
             const u64 CachedChains = R.CpuStats().GpuSunChains;
@@ -488,6 +614,15 @@ int wmain(int Argc, wchar_t** Argv) try {
             }
             Require(MovingCaster != nullptr, "test requires an opaque one-sided dynamic caster");
             const u64 MovingId = MovingCaster->Id;
+            FRendererIdentityTestAccess::Dragged(R, MovingId);
+            Scene.BumpStaticCastersVersion(static_cast<u32>(Scene.IndexOfRenderable(MovingId)));
+            Frames(R, 6);
+            CheckSunPartition();
+            Require(R.CpuStats().GpuSunDynamicCandidates > 0 && R.CpuStats().GpuSunValidViews == 8,
+                "dragged static caster did not schedule GPU dynamic views");
+            Require(FRendererIdentityTestAccess::SunDepth(R) == ClassicSunDepth,
+                "dragging a static caster lost actual CSM depth");
+            FRendererIdentityTestAccess::Dragged(R, 0);
             MovingCaster->Mobility = EMobility::Dynamic;
             Scene.BumpStaticCastersVersion(static_cast<u32>(Scene.IndexOfRenderable(MovingId)));
             Frames(R, 6);
@@ -498,6 +633,7 @@ int wmain(int Argc, wchar_t** Argv) try {
             Scene.BumpTransformsVersion(static_cast<u32>(Scene.IndexOfRenderable(MovingId)));
             Frames(R, 4);
             Require(R.CpuStats().GpuSunReason == 0, "moving dynamic caster invalidated stream");
+            CheckSunPartition();
             MovingCaster->Mobility = EMobility::Static;
             Scene.BumpStaticCastersVersion(static_cast<u32>(Scene.IndexOfRenderable(MovingId)));
             Frames(R, 6);
@@ -506,6 +642,10 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(R.CpuStats().GpuSunChains == Settled && R.CpuStats().SunRefreshMask == 0,
                 "removing last dynamic caster left CSM updating forever");
             Settings.SetGpuIndirectSun(false);
+            Settings.SetUseSunShadows(false);
+            Frames(R, 1);
+            Require(R.CpuStats().GpuSunCpuListItems == 0 && R.CpuStats().GpuSunFullListBuilds == 0 &&
+                R.CpuStats().GpuSunFullListItems == 0, "disabled CSM retained previous CPU list telemetry");
 
             Settings.SetBindlessTransforms(false);
             Settings.SetBindlessMaterials(false);

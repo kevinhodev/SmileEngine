@@ -396,6 +396,10 @@ namespace SmileEditor {
         Out.GpuSunReason = S.GpuSunReason; Out.SunRefreshMask = S.SunRefreshMask;
         Out.GpuSunResident = S.GpuSunResident; Out.GpuSunStaging = S.GpuSunStaging;
         Out.GpuSunUpload = S.GpuSunUpload; Out.GpuSunReadback = S.GpuSunReadback;
+        Out.GpuSunCpuListItems = S.GpuSunCpuListItems;
+        Out.GpuSunFullListBuilds = S.GpuSunFullListBuilds; Out.GpuSunFullListItems = S.GpuSunFullListItems;
+        Out.GpuSunStaticCandidates = S.GpuSunStaticCandidates;
+        Out.GpuSunDynamicCandidates = S.GpuSunDynamicCandidates;
         // TODOS os passes, inclusive os zerados: uma serie temporal com conjunto de chaves
         // variavel obrigaria o agente a tratar ausencia como zero, e ausencia tambem poderia
         // significar "passe removido". Zero explicito nao tem essa ambiguidade.

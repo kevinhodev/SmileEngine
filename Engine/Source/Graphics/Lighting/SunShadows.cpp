@@ -715,6 +715,16 @@ namespace Smile {
         }
         if (_Dynamic) Stats[_Cascade].IndirectDynamicCalls = IndirectDrawn ? Calls : 0;
         else Stats[_Cascade].IndirectStaticCalls = IndirectDrawn ? Calls : 0;
+        if (_Indirect && !IndirectDrawn && (_Dynamic ? _Indirect->HasDynamic : _Indirect->HasStatic)) {
+            // A rejected view must still draw the migrated objects. This callback is CPU-only,
+            // before any indirect draw, and caches the full sorted list for subsequent cascades.
+            const auto Full = _Indirect->FullFallback();
+            const auto Split = std::lower_bound(Full.begin(), Full.end(), true,
+                [](const FShadowDrawItem& Item, bool Dynamic) { return Item.Dynamic < Dynamic; });
+            _Items = Full.data();
+            _Begin = _Dynamic ? static_cast<size_t>(Split - Full.begin()) : 0;
+            _End = _Dynamic ? Full.size() : static_cast<size_t>(Split - Full.begin());
+        }
         // Cur/LastMat zeram por CHAMADA de proposito: entre duas fases o chamador troca de DSV
         // e re-liga a root signature, o que invalida as descriptor tables — o primeiro
         // material precisa religar mesmo que seja o mesmo do fim da fase anterior.
@@ -733,7 +743,6 @@ namespace Smile {
         for (size_t k = _Begin; k < _End; ++k) {
             if (_Stats) ++_Stats->Considered;
             const FShadowDrawItem& It = _Items[k];
-            if (IndirectDrawn && It.GpuIndirect) continue;
             if (!CasterVisible(It, _Cascade, MinExtent, _St)) continue;
             ++Drawn;
             const bool AlphaTested = It.Mat && (It.Mat->Constants.AlphaTest != 0);
@@ -787,7 +796,7 @@ namespace Smile {
         _CommandList->RSSetViewports(1, &VP);
         _CommandList->RSSetScissorRects(1, &SC);
 
-        LastCasterCount = static_cast<u32>(_Count);
+        LastCasterCount = _Indirect ? _Indirect->Candidates : static_cast<u32>(_Count);
 
         // Fronteira estatico/dinamico. A lista chega ordenada com mobilidade como chave
         // primaria, entao ela e um unico ponto de corte, achado por busca linear a partir do
