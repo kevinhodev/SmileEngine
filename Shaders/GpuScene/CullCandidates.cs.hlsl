@@ -8,7 +8,8 @@ cbuffer CullCB : register(b0) {
     float4 Screen; // render width, height, mip count, reverse-Z bias
     float4 Planes[6];
     uint4 Shadow; // shadow mode, plane count (5 for CSM: no near), mobility, dragged slot
-    float4 ShadowLimits; // minimum full AABB extent in world units
+    float4 ShadowLimits; // minimum full AABB extent, sphere enabled
+    float4 LightSphere; // xyz center, w radius
 };
 StructuredBuffer<GpuInstanceBounds> Bounds : register(t0);
 Texture2D<float> HZB : register(t1);
@@ -31,6 +32,16 @@ void main(uint3 Tid : SV_DispatchThreadID) {
     float3 E = Bounds[Slot].Extent.xyz;
     if (!all(isfinite(C)) || !all(isfinite(E)) || any(E < 0.0) || all(E == 0.0)) return;
     if (Shadow.x != 0u) {
+        if (ShadowLimits.y != 0.0) {
+            // Center/extent was reconstructed from CPU min/max. At a large world origin,
+            // that rounding can exceed a small light radius: lower-bound the distance.
+            const float3 PositionError = 8.0 * 1.192092896e-7 *
+                (abs(C) + abs(LightSphere.xyz) + E + 1.0);
+            const float3 D = max(abs(C - LightSphere.xyz) - E - PositionError, 0.0);
+            const float D2 = dot(D, D), R2 = LightSphere.w * LightSphere.w;
+            const float Roundoff = 8.0 * 1.192092896e-7 * (D2 + R2 + 1.0);
+            if (D2 > R2 + Roundoff) { Slots[Tid.x] = 0xFFFFFFFEu; return; }
+        }
         if (max(max(E.x, E.y), E.z) * 2.0 < ShadowLimits.x) {
             Slots[Tid.x] = 0xFFFFFFFBu;
             return;

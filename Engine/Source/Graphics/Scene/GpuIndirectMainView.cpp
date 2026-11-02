@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 #include <numeric>
 #include <stdexcept>
 
@@ -31,6 +32,11 @@ namespace Smile {
             "GpuSunExpandedSlots", "GpuSunExpandCounters", "GpuSunBatchCounts",
             "GpuSunClassifyCounters", "GpuSunIndirectArgs", "GpuSunBatchCursors",
             "GpuSunScatterCounters", "GpuSunDrawCounts", "GpuSunStatus"};
+        constexpr FResourceLabels kLocalLabels{
+            "GpuLocalCandidates", "GpuLocalRanges", "GpuLocalRangeBases", "GpuLocalRegions",
+            "GpuLocalExpandedSlots", "GpuLocalExpandCounters", "GpuLocalBatchCounts",
+            "GpuLocalClassifyCounters", "GpuLocalIndirectArgs", "GpuLocalBatchCursors",
+            "GpuLocalScatterCounters", "GpuLocalDrawCounts", "GpuLocalStatus"};
 
         // A tabela de descritores de UM banco de passe/frame slot: os passos em sequencia, com SRVs e
         // depois as UAVs, na ordem dos registradores do shader.
@@ -74,11 +80,13 @@ namespace Smile {
             f32 Width, Height, Mips, Bias;
             std::array<Vec4, 6> Planes;
             u32 Shadow, PlaneCount, Mobility, ForcedDynamicSlot;
-            f32 MinCasterExtent, Pad[3];
+            f32 MinCasterExtent, SphereEnabled, Pad[2];
+            Vec4 LightSphere;
         };
-        static_assert(sizeof(FCullConstants) == 224 && offsetof(FCullConstants, Outputs) == 64 &&
+        static_assert(sizeof(FCullConstants) == 240 && offsetof(FCullConstants, Outputs) == 64 &&
                       offsetof(FCullConstants, Width) == 80 && offsetof(FCullConstants, Planes) == 96 &&
-                      offsetof(FCullConstants, Shadow) == 192 && offsetof(FCullConstants, MinCasterExtent) == 208);
+                      offsetof(FCullConstants, Shadow) == 192 && offsetof(FCullConstants, MinCasterExtent) == 208 &&
+                      offsetof(FCullConstants, LightSphere) == 224);
 
         constexpr u64 kStatusBytes   = 2u * sizeof(u32);
         constexpr u64 kExpandBytes   = GpuExpandCounterCount * sizeof(u32);
@@ -156,7 +164,8 @@ namespace Smile {
             if (GpuClassifyBatchBufferSlots(_PoolCount, Lotes) != GpuClassifyPreflightOk) Lotes = 0;
             const u32 LinhasDeLote = std::max(Lotes, 1u);
 
-            const auto& Names = Resources_ == EResources::Sun ? kSunLabels : kMainLabels;
+            const auto& Names = Resources_ == EResources::Local ? kLocalLabels :
+                                Resources_ == EResources::Sun ? kSunLabels : kMainLabels;
             CandidateStorage_.Create(_Device, _SRVHeap, sizeof(FGpuCandidateId), Slots,
                                      Names.Candidates);
             RangeStorage_.Create(_Device, _SRVHeap, sizeof(FInstanceRange), kRangeCapacity,
@@ -454,6 +463,10 @@ namespace Smile {
         if (_Cull && (_Cull->PlaneCount > 6 || _Cull->Mobility > 2 ||
             (_Cull->Mobility != 0 && _Cull->PlaneCount == 0)))
             return Refuse(GpuMainViewNotPrepared);
+        if (_Cull && _Cull->SphereEnabled && (!_Cull->PlaneCount ||
+            !std::isfinite(_Cull->LightSphere.X) || !std::isfinite(_Cull->LightSphere.Y) ||
+            !std::isfinite(_Cull->LightSphere.Z) || !std::isfinite(_Cull->LightSphere.W) ||
+            _Cull->LightSphere.W < 0.0f)) return Refuse(GpuMainViewNotPrepared);
 
         // ---- PORTAS: todas antes do primeiro comando da cadeia ----
 
@@ -567,7 +580,8 @@ namespace Smile {
                 static_cast<f32>(_Cull->Width), static_cast<f32>(_Cull->Height),
                 static_cast<f32>(_Cull->Mips), 1e-5f, _Cull->Planes,
                 _Cull->PlaneCount ? 1u : 0u, _Cull->PlaneCount, _Cull->Mobility,
-                _Cull->ForcedDynamicSlot, _Cull->MinCasterExtent, {} };
+                _Cull->ForcedDynamicSlot, _Cull->MinCasterExtent, _Cull->SphereEnabled ? 1.0f : 0.0f,
+                {}, _Cull->LightSphere };
             std::memcpy(ConstantBuffers_.Slice(CbBase + kCbCull), &C, sizeof(C));
             Copiar(kCull.Srv, _Instances.BoundsSrv());
             Copiar(kCull.Srv + 2u, MetaSrv);

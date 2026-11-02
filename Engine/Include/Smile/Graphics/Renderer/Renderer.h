@@ -1097,6 +1097,7 @@ namespace Smile {
         FGpuSceneInstanceTable InstanceTable;
         FGpuIndirectMainView   IndirectMainView;
         FGpuIndirectMainView   IndirectSun;
+        FGpuIndirectMainView   IndirectLocal;
 
         FRaytracingScene RaytracingScene;
         // Recursos neutros quando nao existe volume DDGI.
@@ -1184,6 +1185,7 @@ namespace Smile {
         bool              UseGpuIndirectMainView = false;
         bool              UseGpuCulling = false;
         bool              UseGpuIndirectSun = false;
+        bool              UseGpuIndirectLocal = false;
 
         FHiZOcclusion     HiZ; // occlusion culling HZB (build + teste + readback ring)
         bool              UseOcclusionCulling = true;

@@ -39,8 +39,8 @@ namespace SmileEditor {
         // 14: A/B do main view indireto, chamadas ExecuteIndirect por passe e o bloco de
         // telemetria da cadeia. Um cliente 13 nao consegue distinguir fallback CPU de cadeia
         // ativa e portanto nao pode validar o gate da Fase 5.
-        // 17: complemento CPU do CSM e materializacao da lista completa em recusa.
-        constexpr int kProtocolVersion = 17;
+        // 18: local shadow streams, per-frame jobs/views/fallback and raster-direct validation.
+        constexpr int kProtocolVersion = 18;
         constexpr qsizetype kMaxRequestBytes = 64 * 1024;
 
         bool ReadInteger(const QJsonObject& _Object, const char* _Name,
@@ -216,6 +216,7 @@ namespace SmileEditor {
                 { QStringLiteral("gpuIndirectMainView"), _Settings.GpuIndirectMainView },
                 { QStringLiteral("gpuCulling"), _Settings.GpuCulling },
                 { QStringLiteral("gpuIndirectSun"), _Settings.GpuIndirectSun },
+                { QStringLiteral("gpuIndirectLocal"), _Settings.GpuIndirectLocal },
                 { QStringLiteral("frustumCulling"), _Settings.FrustumCulling },
                 { QStringLiteral("occlusionCulling"), _Settings.OcclusionCulling },
                 { QStringLiteral("derivedTemporalTransforms"),
@@ -404,6 +405,24 @@ namespace SmileEditor {
                     { QStringLiteral("stagingBytes"), static_cast<double>(_Cpu.GpuSunStaging) },
                     { QStringLiteral("uploadBytes"), static_cast<double>(_Cpu.GpuSunUpload) },
                     { QStringLiteral("readbackBytes"), static_cast<double>(_Cpu.GpuSunReadback) },
+                } },
+                { QStringLiteral("localIndirect"), QJsonObject{
+                    { QStringLiteral("active"), _Cpu.GpuLocalActive },
+                    { QStringLiteral("chainsRecorded"), static_cast<double>(_Cpu.GpuLocalChains) },
+                    { QStringLiteral("lastReason"), static_cast<double>(_Cpu.GpuLocalLastReason) },
+                    { QStringLiteral("validViews"), static_cast<double>(_Cpu.GpuLocalValidViews) },
+                    { QStringLiteral("gpuReason"), static_cast<double>(_Cpu.GpuLocalReason) },
+                    { QStringLiteral("viewsRecorded"), static_cast<double>(_Cpu.GpuLocalViews) },
+                    { QStringLiteral("spotJobs"), static_cast<double>(_Cpu.LocalSpotJobs) },
+                    { QStringLiteral("cubeJobs"), static_cast<double>(_Cpu.LocalCubeJobs) },
+                    { QStringLiteral("cpuListItems"), static_cast<double>(_Cpu.GpuLocalCpuListItems) },
+                    { QStringLiteral("fullListBuilds"), static_cast<double>(_Cpu.GpuLocalFullListBuilds) },
+                    { QStringLiteral("fullListItems"), static_cast<double>(_Cpu.GpuLocalFullListItems) },
+                    { QStringLiteral("candidates"), static_cast<double>(_Cpu.GpuLocalCandidates) },
+                    { QStringLiteral("residentBytes"), static_cast<double>(_Cpu.GpuLocalResident) },
+                    { QStringLiteral("stagingBytes"), static_cast<double>(_Cpu.GpuLocalStaging) },
+                    { QStringLiteral("uploadBytes"), static_cast<double>(_Cpu.GpuLocalUpload) },
+                    { QStringLiteral("readbackBytes"), static_cast<double>(_Cpu.GpuLocalReadback) },
                 } },
                 { QStringLiteral("passes"), Passes },
             };
@@ -879,6 +898,8 @@ namespace SmileEditor {
                              Overrides.GpuIndirectMainView) &&
             ReadOptionalBool(_Arguments, "gpuCulling", Overrides.GpuCulling) &&
             ReadOptionalBool(_Arguments, "gpuIndirectSun", Overrides.GpuIndirectSun) &&
+            ReadOptionalBool(_Arguments, "gpuIndirectLocal", Overrides.GpuIndirectLocal) &&
+            ReadOptionalBool(_Arguments, "restirDI", Overrides.ReSTIRDI) &&
             ReadOptionalBool(_Arguments, "frustumCulling", Overrides.FrustumCulling) &&
             ReadOptionalBool(_Arguments, "occlusionCulling", Overrides.OcclusionCulling) &&
             ReadOptionalBool(_Arguments, "derivedTemporalTransforms",

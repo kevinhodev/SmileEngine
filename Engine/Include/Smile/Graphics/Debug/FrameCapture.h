@@ -113,6 +113,7 @@ namespace Smile {
         bool GpuIndirectMainView = false;
         bool GpuCulling = false;
         bool GpuIndirectSun = false;
+        bool GpuIndirectLocal = false;
         // The three temporal consumers are one A/B arm; recording only the raster toggle
         // would give identical provenance to captures produced by different reprojection paths.
         bool DerivedTemporalTransforms = false;

@@ -101,6 +101,8 @@ namespace Smile {
         bool GetGpuCulling() const;
         void SetGpuIndirectSun(bool Use);
         bool GetGpuIndirectSun() const;
+        void SetGpuIndirectLocal(bool Use);
+        bool GetGpuIndirectLocal() const;
         // Experimental A/B for Phase 4 temporal reprojection. The three consumers move
         // together so a mixed frame cannot be mistaken for a valid comparison.
         void SetDerivedTemporalTransforms(bool Use);

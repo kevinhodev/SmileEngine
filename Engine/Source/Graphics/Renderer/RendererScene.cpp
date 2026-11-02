@@ -620,6 +620,16 @@ namespace Smile {
                 LogError(std::string("GPU sun stream unavailable: ") + Error.what());
             }
         }
+        IndirectLocal.Release(Backend->SRVHeap);
+        if (UseGpuIndirectLocal) {
+            try {
+                IndirectLocal.Setup(Backend->Device.Native(), Backend->SRVHeap, InstanceTable.Capacity(),
+                    static_cast<u32>(MeshTable.GeometryPools().size()));
+            } catch (const std::exception& Error) {
+                UseGpuIndirectLocal = false;
+                LogError(std::string("GPU local stream unavailable: ") + Error.what());
+            }
+        }
     }
 
     void Renderer::SetCameraPose(const Vec3& _Pos, f32 _PitchDeg, f32 _YawDeg,

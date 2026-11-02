@@ -101,6 +101,66 @@ namespace Smile {
             Readback->Unmap(0, &Empty);
             return Out;
         }
+        static void ResetLocalSlots(Renderer& R) { Drain(R); R.LocalShadows.ResetSlots(); }
+        static void LocalBatchCapacity(Renderer& R, bool Refuse) {
+            Drain(R);
+            R.IndirectLocal.Setup(R.Backend->Device.Native(), R.Backend->SRVHeap,
+                R.InstanceTable.Capacity(), Refuse ? 0u : static_cast<u32>(R.MeshTable.GeometryPools().size()));
+        }
+        struct FLocalDepth {
+            std::vector<u32> Spot, Cube;
+            bool operator==(const FLocalDepth&) const = default;
+        };
+        static FLocalDepth LocalDepth(Renderer& R) {
+            Drain(R);
+            auto Read = [&](ID3D12Resource* Texture, D3D12_RESOURCE_STATES State, const std::vector<u32>& Slices) {
+                auto Hr = [](HRESULT H) { if (FAILED(H)) throw std::runtime_error("local depth readback failed"); };
+                const auto Desc = Texture->GetDesc();
+                if (Desc.Format != DXGI_FORMAT_R32_TYPELESS || Slices.empty())
+                    throw std::runtime_error("local depth fixture requires owned D32 slices");
+                auto* Device = R.Backend->Device.Native();
+                std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> Layouts(Desc.DepthOrArraySize);
+                UINT64 Bytes = 0;
+                Device->GetCopyableFootprints(&Desc, 0, Desc.DepthOrArraySize, 0, Layouts.data(), nullptr, nullptr, &Bytes);
+                auto Readback = GpuResources::CreateReadbackBuffer(Device, Bytes);
+                Microsoft::WRL::ComPtr<ID3D12CommandAllocator> Allocator;
+                Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> List;
+                Hr(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&Allocator)));
+                Hr(Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, Allocator.Get(), nullptr, IID_PPV_ARGS(&List)));
+                D3D12_RESOURCE_BARRIER B{};
+                B.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                B.Transition = {Texture, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, State, D3D12_RESOURCE_STATE_COPY_SOURCE};
+                List->ResourceBarrier(1, &B);
+                for (u32 S : Slices) {
+                    D3D12_TEXTURE_COPY_LOCATION Dst{}, Src{};
+                    Dst.pResource = Readback.Get(); Dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                    Dst.PlacedFootprint = Layouts.at(S);
+                    Src.pResource = Texture; Src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; Src.SubresourceIndex = S;
+                    List->CopyTextureRegion(&Dst, 0, 0, 0, &Src, nullptr);
+                }
+                std::swap(B.Transition.StateBefore, B.Transition.StateAfter);
+                List->ResourceBarrier(1, &B); Hr(List->Close());
+                ID3D12CommandList* Lists[]{List.Get()}; R.Backend->DirectQueue.ExecuteAndSync(Lists, 1);
+                const size_t Width = static_cast<size_t>(Desc.Width), Pixels = Width * Desc.Height;
+                std::vector<u32> Out(Pixels * Slices.size());
+                void* Mapped = nullptr; const D3D12_RANGE Range{0,static_cast<SIZE_T>(Bytes)};
+                Hr(Readback->Map(0,&Range,&Mapped));
+                for (size_t I=0; I<Slices.size(); ++I)
+                    for (u32 Y=0; Y<Desc.Height; ++Y)
+                        std::memcpy(Out.data()+I*Pixels+Y*Width,
+                            static_cast<const u8*>(Mapped)+Layouts[Slices[I]].Offset+
+                                static_cast<size_t>(Y)*Layouts[Slices[I]].Footprint.RowPitch, Width*sizeof(u32));
+                const D3D12_RANGE Empty{}; Readback->Unmap(0,&Empty);
+                return Out;
+            };
+            std::vector<u32> Spots, Cubes;
+            for (u32 S=0; S<FLocalShadows::kMaxShadows; ++S)
+                if (R.LocalShadows.SpotOwnerAt(S)) Spots.push_back(S);
+            for (u32 C=0; C<FLocalShadows::kMaxCubeShadows; ++C)
+                if (R.LocalShadows.CubeOwnerAt(C)) for(u32 F=0; F<6; ++F) Cubes.push_back(C*6+F);
+            return {Read(R.LocalShadows.DepthArray.Get(),R.LocalShadows.ArrayState,Spots),
+                    Read(R.LocalShadows.CubeArray.Get(),R.LocalShadows.CubeState,Cubes)};
+        }
     };
 }
 using namespace Smile;
@@ -646,6 +706,63 @@ int wmain(int Argc, wchar_t** Argv) try {
             Frames(R, 1);
             Require(R.CpuStats().GpuSunCpuListItems == 0 && R.CpuStats().GpuSunFullListBuilds == 0 &&
                 R.CpuStats().GpuSunFullListItems == 0, "disabled CSM retained previous CPU list telemetry");
+
+            for (auto& L : Scene.Lights()) L.Enabled = false;
+            FRendererIdentityTestAccess::ResetLocalSlots(R);
+            const Vec3 Center = (MovingCaster->AABBMin + MovingCaster->AABBMax) * 0.5f;
+            R.SetCameraPose(Center + Vec3{0,8,-18}, -20, 0);
+            FLight Spot; Spot.Name = "Local parity spot"; Spot.Type = ELightType::Spot;
+            Spot.Position = Center + Vec3{0,6,-6}; Spot.Direction = (Center-Spot.Position).NormalizedSafe({0,-1,0});
+            Spot.AttenuationRadius = 30; Spot.Intensity = 500; Spot.OuterConeDeg = 60;
+            Scene.AddLight(Spot);
+            FLight Point; Point.Name = "Local parity point"; Point.Type = ELightType::Point;
+            Point.Position = Center + Vec3{4,3,0}; Point.AttenuationRadius = 30; Point.Intensity = 500;
+            Scene.AddLight(Point);
+            Frames(R,6);
+            Require(R.CpuStats().LocalSpotJobs == 1 && R.CpuStats().LocalCubeJobs == 1,
+                "local fixture must actually schedule spot and point jobs");
+            const auto ClassicLocal = FRendererIdentityTestAccess::LocalDepth(R);
+            auto HasGeometry = [](const auto& Pixels) {
+                return std::find(Pixels.begin(),Pixels.end(),0x3f800000u)!=Pixels.end() &&
+                    std::any_of(Pixels.begin(),Pixels.end(),[](u32 D){return D<0x3f800000u;});
+            };
+            Require(HasGeometry(ClassicLocal.Spot) && HasGeometry(ClassicLocal.Cube),
+                "local depth baseline needs geometry and clear values in both map types");
+            const auto LocalPass = static_cast<u32>(ESubmitPass::LocalShadows);
+            const u32 ClassicLocalDraws = R.CpuStats().Passes[LocalPass].Draws;
+            Settings.SetGpuIndirectLocal(true); Frames(R,6);
+            const auto LocalExpected = ExpectedSun();
+            Require(R.CpuStats().GpuLocalActive && R.CpuStats().GpuLocalViews == 7 &&
+                R.CpuStats().GpuLocalValidViews >= 7 && R.CpuStats().GpuLocalReason == 0 &&
+                R.CpuStats().GpuLocalCpuListItems == LocalExpected[0] &&
+                R.CpuStats().GpuLocalCandidates == LocalExpected[1]+LocalExpected[2] &&
+                R.CpuStats().GpuLocalFullListBuilds == 0,
+                "local indirect path did not partition/execute all seven views");
+            Require(FRendererIdentityTestAccess::LocalDepth(R) == ClassicLocal,
+                "spot/cube indirect depth differs from classic geometry");
+            FRendererIdentityTestAccess::LocalBatchCapacity(R,true); Frames(R,2);
+            Require(R.CpuStats().GpuLocalLastReason == GpuMainViewSmallBatchBuffers &&
+                R.CpuStats().GpuLocalViews == 0 && R.CpuStats().GpuLocalFullListBuilds == 1 &&
+                R.CpuStats().GpuLocalFullListItems == LocalExpected[0]+LocalExpected[1]+LocalExpected[2] &&
+                R.CpuStats().Passes[LocalPass].Draws == ClassicLocalDraws,
+                "local view refusal failed to restore full CPU fallback once");
+            Require(FRendererIdentityTestAccess::LocalDepth(R) == ClassicLocal,
+                "local refusal lost real spot/cube depth");
+            FRendererIdentityTestAccess::LocalBatchCapacity(R,false);
+            Settings.SetGpuIndirectLocal(false);
+            for(auto& L:Scene.Lights()) if(L.Enabled) L.Position.X += 1;
+            Frames(R,4); const auto MovedLocal = FRendererIdentityTestAccess::LocalDepth(R);
+            Require(!(MovedLocal == ClassicLocal),"moving the local lights did not change the shadow baseline");
+            Settings.SetGpuIndirectLocal(true); Frames(R,6);
+            Require(FRendererIdentityTestAccess::LocalDepth(R) == MovedLocal,
+                "moving local lights changed indirect spot/cube identity");
+            for(auto& L:Scene.Lights()) L.CastShadows = false;
+            Frames(R,4); const u64 IdleLocal = R.CpuStats().GpuLocalChains; Frames(R,3);
+            Require(!R.CpuStats().GpuLocalActive && R.CpuStats().GpuLocalViews == 0 &&
+                R.CpuStats().LocalSpotJobs == 0 && R.CpuStats().LocalCubeJobs == 0 &&
+                R.CpuStats().GpuLocalFullListBuilds == 0 && R.CpuStats().GpuLocalChains == IdleLocal,
+                "castShadows false still records local views or retains CPU list counters");
+            Settings.SetGpuIndirectLocal(false);
 
             Settings.SetBindlessTransforms(false);
             Settings.SetBindlessMaterials(false);

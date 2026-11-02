@@ -111,11 +111,10 @@ continuam no gate da fase integrada.
 ## Trabalho restante — gate da fase continua aberto
 
 A segunda fatia retira a montagem, ordenação e varredura integral adicionais do **CSM opaco**.
-O laço compartilhado de `BuildDrawLists` ainda visita a cena inteira, e as sombras locais ainda
-montam sua lista completa. Portanto o gate da fase integrada continua aberto. Também falta:
+O laço compartilhado de `BuildDrawLists` ainda visita a cena inteira. A terceira fatia descrita
+abaixo estende o complemento às sombras locais; o gate da fase integrada continua aberto. Também falta:
 
-- geração de pass masks compartilhada e retirada da montagem/varredura CPU nas sombras locais;
-- streams das sombras locais e validação com luzes locais ativas;
+- geração de pass masks compartilhada entre views e avaliação do orçamento máximo de sombras;
 - masked/two-sided com PSOs e política de culling corretas, preservando blend ordenado na CPU;
 - fallback por motivo/top offenders e revisão dos consumidores picking/selection;
 - A/B de escala e critical path com a fase integrada, incluindo memória e cache estático.
@@ -202,4 +201,68 @@ na Emerald `Frame (GPU)` foi **16,150 -> 16,765 -> 16,426 ms**; em 1M foi
 **67,980 -> 66,591 -> 69,295 ms**, com p95 **72,896 -> 73,691 -> 72,023 ms**. Há custo adicional
 no caso pequeno e a cauda de 1M não melhorou. A fatia permanece opt-in; isso não fecha o gate
 de critical path da fase nem o A/B de iluminação completa. O próximo consumidor são as sombras
-locais, que ainda percorrem `AllItems` inteiro.
+locais, implementado na terceira fatia abaixo.
+
+## Terceira fatia — opacos nas sombras locais (2026-11-02)
+
+`gpuIndirectLocal` é independente dos toggles do main view e CSM, desligado por padrão. O
+primeiro uso aloca sob dreno de editor; desligar conserva recursos para A/B. Resize estrutural
+reconstrói sob o dreno já existente. Não há novo dreno nem criação de buffers dentro do passe.
+
+`IndirectLocal` reaproveita a cadeia e tem **39 views físicas**: nove slices de spot (oito ativos
+e um de transição) e trinta faces de point (quatro cubos ativos e um de transição). A chave é o
+slice/cubo persistente, não a posição do job no ranking. DEFAULT é um conjunto só, consumido antes
+da próxima view na fila direta; CB/descritores/readback são por view/frame slot. Os rótulos de
+memória usam outra família de literais estáticos, `GpuLocal...`.
+
+O cache de slots, histerese, orçamento e fade-out não foram alterados. Aqui não há cache estático
+de depth como no CSM: todo job produzido continua redesenhado, inclusive quem está saindo em
+fade. Point mantém seis faces e o near de perspectiva. CULL_NONE, depth clip, slope bias e PSOs
+existentes foram preservados; a command signature é criada junto à root signature local.
+
+A GPU usa esfera AABB/luz e **seis planos**, incluindo near. Esfera desligada é um flag separado:
+raio zero não desliga o filtro. A margem considera tanto a aritmética da distância quanto a perda
+ao converter min/max em centro/extensão. Um teste com caixa em X=100.000.000 contém a luz mas a
+primeira fórmula a rejeitava; ficou vermelho antes do ajuste. Sem isso, erro de arredondamento
+maior que um raio pequeno virava falso culling.
+
+`ShadowCpuFallback` é compartilhado pelos dois passes de sombra, produzido no laço comum.
+O caminho local normal só monta/ordena as exceções e só as percorre na broad phase por luz.
+Uma recusa CPU materializa a lista completa uma vez por frame; sua broad phase fica em scratch
+separado, uma vez por luz, para não contaminar as faces seguintes que aceitem o indireto.
+O cache de bind começa vazio após `ExecuteIndirect`. Readback/canários continuam diagnóstico.
+
+Protocolo **18**: toggle/manifesto `gpuIndirectLocal`, bloco obrigatório `cpu.localIndirect`
+(jobs, views gravadas no frame, views com último resultado concluído, motivo/canários,
+complemento/lista completa/candidatos e memória). Sem jobs o frame reporta `active:false`, mesmo
+com o toggle pronto. `validViews` retém resultados de views que já rodaram; não é o número de
+luzes ativas. O override `restirDI:false` é aplicado depois do preset, para validar a direta
+raster que consome esses mapas, sem confundir com shadow rays de RT.
+
+Cobertura do renderer: fixture privada com um spot e um point, baseline D32 com geometria e
+clear, comparação exata CPU/indireto dos dois recursos, sete views, luz em movimento, recusa
+de capacidade e retorno à CPU uma vez, e zero novos jobs/cadeias com `castShadows:false`.
+O teste recusou inicialmente a fixture fora da influência da câmera; ela foi posicionada para
+de fato produzir ambos os tipos de job, sem aceitar zero trabalho como prova.
+
+Negativos temporários, restaurados:
+
+- esfera removida: candidato fora da esfera vira comando;
+- near local omitido: candidato atrás da luz vira comando;
+- todos os bancos locais compartilhados: falta a contabilidade independente de sete views;
+- **só CBs compartilhados, com contadores preservados:** `spot/cube indirect depth differs from
+  classic geometry` — a prova depende do depth real, não só de números de comandos.
+
+O WARP também usa o banco físico final 38 e cobre raio zero, AABB com centro fora do raio mas
+interseção válida, e origem grande. A borda MCP testa todos os campos novos ausentes, limites
+u32 e bytes/acumulados exatos acima de u32.
+
+Ferramentas: `npm run validate:gpu-driven:phase7-local` (`-- --1m` acrescenta 1M) e
+`compare-gpu-driven-phase7-local.py`. Copiam o bundle sintético para `build/Tests/LocalShadowValidation`,
+criam sidecars de luz com o loader de produção e não editam assets do usuário. OFF/ON/OFF usa o
+mesmo processo. O controle negativo abre uma cópia idêntica com `castShadows:false`, mantendo
+direta raster, CSM desligado, GI desligada, TOD e bookmark fixos. Logs são exigidos e auditados
+nos dois processos. O shakedown de 10k aprovou pixels/controle; a evidência limpa vem abaixo.
+
+Validação de código final, incluindo a margem em origem grande: build Release completo e
+**72/72**; editor Debug compila e renderer/WARP/classify passam nele (4/4 com o fixture).

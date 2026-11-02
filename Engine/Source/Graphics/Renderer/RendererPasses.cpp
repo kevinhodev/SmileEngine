@@ -1369,7 +1369,7 @@ namespace Smile {
                           });
                 AssignMaterialRows(Out);
                 }; // fim do escopo cronometrado da lista
-                BuildCasters(_Ctx.GpuIndirectSun ? std::span<const FDrawItem>(_Ctx.SunCpuFallback)
+                BuildCasters(_Ctx.GpuIndirectSun ? std::span<const FDrawItem>(_Ctx.ShadowCpuFallback)
                                                  : std::span<const FDrawItem>(AllItems), Casters);
                 CpuStatsBuilding.GpuSunCpuListItems = static_cast<u32>(Casters.size());
                 if (!_Ctx.GpuIndirectSun) {
@@ -1442,19 +1442,25 @@ namespace Smile {
 
         if (!LocalShadowJobs.empty() || !LocalCubeJobs.empty()) {
             std::vector<FLocalShadows::FShadowDrawItem> LocalCasters;
-            { // mesmo motivo do CSM: o timer fecha ANTES da submissao
+            std::vector<FLocalShadows::FShadowDrawItem> FullCasters;
+            bool FullReady = false;
+            FLocalShadows::FIndirectCasters Indirect;
+            CpuStatsBuilding.LocalSpotJobs = static_cast<u32>(LocalShadowJobs.size());
+            CpuStatsBuilding.LocalCubeJobs = static_cast<u32>(LocalCubeJobs.size());
+            auto BuildCasters = [&](std::span<const FDrawItem> Source,
+                                    std::vector<FLocalShadows::FShadowDrawItem>& Out) {
             FCpuScopeTimer LocalListTimer(CpuStatsBuilding.ShadowListsMs);
-            LocalCasters.reserve(AllItems.size());
-            for (const FDrawItem& A : AllItems) {
+            Out.reserve(Source.size());
+            for (const FDrawItem& A : Source) {
                 if (A.Mat && A.Mat->Blend) continue; // vidro nao projeta sombra opaca
-                LocalCasters.push_back({ A.R->Mesh, A.Mat,
+                Out.push_back({ A.R->Mesh, A.Mat,
                                          ObjectCBBase + static_cast<u64>(A.Slot) * sizeof(ObjectConstants),
                                          A.R->GpuHandle.Slot,
                                          A.R->AABBMin, A.R->AABBMax });
             }
             // Mesma chave do CSM (sem mobilidade): alpha-test agrupado e Bind/IA
             // adjacentes. A broad-phase por luz nao depende da ordem.
-            std::sort(LocalCasters.begin(), LocalCasters.end(),
+            std::sort(Out.begin(), Out.end(),
                       [](const FLocalShadows::FShadowDrawItem& a,
                          const FLocalShadows::FShadowDrawItem& b) {
                           const bool am = a.Mat && a.Mat->Constants.AlphaTest != 0;
@@ -1463,8 +1469,38 @@ namespace Smile {
                           if (a.Mat != b.Mat) return a.Mat < b.Mat;
                           return a.Mesh < b.Mesh;
                       });
-            AssignMaterialRows(LocalCasters);
-            } // fim do escopo cronometrado da lista
+            AssignMaterialRows(Out);
+            };
+            BuildCasters(_Ctx.GpuIndirectLocal ? std::span<const FDrawItem>(_Ctx.ShadowCpuFallback)
+                                               : std::span<const FDrawItem>(AllItems), LocalCasters);
+            CpuStatsBuilding.GpuLocalCpuListItems = static_cast<u32>(LocalCasters.size());
+            if (!_Ctx.GpuIndirectLocal) {
+                CpuStatsBuilding.GpuLocalFullListBuilds = 1;
+                CpuStatsBuilding.GpuLocalFullListItems = static_cast<u32>(LocalCasters.size());
+            } else {
+                Indirect.HasCandidates = _Ctx.LocalIndirectCandidates != 0;
+                Indirect.FullFallback = [&]() -> std::span<const FLocalShadows::FShadowDrawItem> {
+                    if (!FullReady) {
+                        BuildCasters(AllItems, FullCasters);
+                        FullReady = true;
+                        ++CpuStatsBuilding.GpuLocalFullListBuilds;
+                        CpuStatsBuilding.GpuLocalFullListItems = static_cast<u32>(FullCasters.size());
+                    }
+                    return FullCasters;
+                };
+                Indirect.Build = [this, FrameSlot, CommandList](u32 View, const Vec4* Planes,
+                    const Vec3& LightPos, f32 Radius) -> const FGpuIndirectMainView* {
+                    FGpuMainViewCull Cull{};
+                    Cull.PlaneCount = 6;
+                    std::copy_n(Planes, 6, Cull.Planes.begin());
+                    Cull.SphereEnabled = true;
+                    Cull.LightSphere = {LightPos.X, LightPos.Y, LightPos.Z, Radius};
+                    const FGpuIndirectPassSignature Pass{LocalShadows.IndirectSignature(), GpuPipelineClassOpaqueOneSided};
+                    const u32 Result = IndirectLocal.RecordView(CommandList, FrameSlot, View, Backend->SRVHeap,
+                        MaterialTable, MeshTable, InstanceTable, std::span(&Pass, 1), Cull);
+                    return Result == GpuMainViewOk ? &IndirectLocal : nullptr;
+                };
+            }
             {
                 FGpuScope Scope(Backend->DirectProfiler, CommandList, "Sombras — locais");
                 // Terreno tambem projeta nas luzes locais. Sem isto o terreno era iluminado
@@ -1484,6 +1520,7 @@ namespace Smile {
                                                     LightPos, Radius);
                     };
                 FCpuScopeTimer SubmitTimer(CpuStatsBuilding.SubmitMs);
+                const u64 ChainsBefore = IndirectLocal.Stats().ChainsRecorded;
                 LocalShadows.RecordDepthPass(CommandList, Backend->SRVHeap, FrameSlot,
                                              LocalCasters.data(), LocalCasters.size(),
                                              LocalShadowJobs.data(),
@@ -1493,7 +1530,9 @@ namespace Smile {
                                              ShadowBindless, MaterialTableSrv,
                                              ShadowVsBindless, TransformTableSrv,
                                              TerrainCasters,
-                                             &CpuStatsBuilding.Pass(ESubmitPass::LocalShadows));
+                                             &CpuStatsBuilding.Pass(ESubmitPass::LocalShadows),
+                                             _Ctx.GpuIndirectLocal ? &Indirect : nullptr);
+                CpuStatsBuilding.GpuLocalViews = static_cast<u32>(IndirectLocal.Stats().ChainsRecorded - ChainsBefore);
             }
 
             auto SceneRTV = Targets.HDRRTVHeap.CpuHandle(0);
@@ -2196,7 +2235,7 @@ namespace Smile {
         auto& AllItems = _Ctx.All;
         const auto PublishedMaterials = MaterialTable.PublishedRows();
         const auto PublishedMeshes = MeshTable.PublishedRows();
-        const bool PartitionIndirect = _Ctx.GpuIndirectMainView || _Ctx.GpuIndirectSun;
+        const bool PartitionIndirect = _Ctx.GpuIndirectMainView || _Ctx.GpuIndirectSun || _Ctx.GpuIndirectLocal;
 
         u32             SelectedSlot  = kInvalidSlot;
         const FGpuMesh* SelectedMesh  = nullptr;
@@ -2253,11 +2292,16 @@ namespace Smile {
                 }
                 const FDrawItem Item{ &R, Mat, Slot, static_cast<u32>(si), Eligible };
                 AllItems.push_back(Item);
-                if (_Ctx.GpuIndirectSun && (!Mat || !Mat->Blend)) {
-                    if (!Eligible) _Ctx.SunCpuFallback.push_back(Item);
-                    else if (R.Mobility == EMobility::Dynamic ||
-                             R.Id == SceneState->DraggingRenderableId) ++_Ctx.SunIndirectDynamic;
-                    else ++_Ctx.SunIndirectStatic;
+                if ((_Ctx.GpuIndirectSun || _Ctx.GpuIndirectLocal) && (!Mat || !Mat->Blend)) {
+                    if (!Eligible) _Ctx.ShadowCpuFallback.push_back(Item);
+                    else {
+                        if (_Ctx.GpuIndirectLocal) ++_Ctx.LocalIndirectCandidates;
+                        if (_Ctx.GpuIndirectSun) {
+                            if (R.Mobility == EMobility::Dynamic || R.Id == SceneState->DraggingRenderableId)
+                                ++_Ctx.SunIndirectDynamic;
+                            else ++_Ctx.SunIndirectStatic;
+                        }
+                    }
                 }
             }
         }

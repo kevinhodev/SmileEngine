@@ -260,6 +260,13 @@ namespace Smile {
         // Frame-local CPU lists: complement normally, full scene only on CPU refusal (or OFF).
         u32 GpuSunCpuListItems = 0, GpuSunFullListBuilds = 0, GpuSunFullListItems = 0;
         u32 GpuSunStaticCandidates = 0, GpuSunDynamicCandidates = 0;
+        bool GpuLocalActive = false;
+        u64 GpuLocalChains = 0;
+        u32 GpuLocalLastReason = 0, GpuLocalValidViews = 0, GpuLocalReason = 0;
+        u32 GpuLocalViews = 0, LocalSpotJobs = 0, LocalCubeJobs = 0;
+        u32 GpuLocalCpuListItems = 0, GpuLocalFullListBuilds = 0, GpuLocalFullListItems = 0;
+        u32 GpuLocalCandidates = 0;
+        u64 GpuLocalResident = 0, GpuLocalStaging = 0, GpuLocalUpload = 0, GpuLocalReadback = 0;
 
         // Frame de onde esta amostra saiu. O FrameIndex geral ja avancou quando o MCP le o
         // ultimo frame FECHADO, entao sem identidade propria uma automacao correlacionaria CPU
@@ -274,6 +281,8 @@ namespace Smile {
             ObjectConstantBytes = 0;
             GpuIndirectMainViewActive = false;
             GpuSunCpuListItems = GpuSunFullListBuilds = GpuSunFullListItems = 0;
+            GpuLocalCpuListItems = GpuLocalFullListBuilds = GpuLocalFullListItems = 0;
+            GpuLocalViews = LocalSpotJobs = LocalCubeJobs = 0;
             for (u32 i = 0; i < kPassCount; ++i) Passes[i].Reset();
         }
 

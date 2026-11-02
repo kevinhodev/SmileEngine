@@ -149,6 +149,8 @@ namespace Smile {
                                  Backend->Device.SupportsDirectHeapIndexing());
         IndirectMainView.Initialize(Backend->Device.Native());
         IndirectSun.Initialize(Backend->Device.Native(), 8, FGpuIndirectMainView::EResources::Sun);
+        IndirectLocal.Initialize(Backend->Device.Native(), FLocalShadows::kIndirectViews,
+                                 FGpuIndirectMainView::EResources::Local);
         Targets.SceneColorMipPSO.Initialize(Backend->Device.Native(), "WaterSceneColorMip.cs_6_0.cso", false);
 
         ReportInitProgress("Alocando G-Buffer e alvos de cena", {}, 0.40f);
@@ -655,6 +657,7 @@ namespace Smile {
         // range ao heap.
         IndirectMainView.Release(Backend->SRVHeap);
         IndirectSun.Release(Backend->SRVHeap);
+        IndirectLocal.Release(Backend->SRVHeap);
         Backend->Shutdown();
         Nrd.Shutdown();
         NrdDirect.Shutdown();

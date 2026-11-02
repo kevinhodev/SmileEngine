@@ -862,6 +862,8 @@ namespace Smile {
                                      Backend->DirectQueue.List()) == GpuMainViewOk;
         const bool SunPrepared = UseGpuIndirectSun && UseSunShadows && Settings().GetGpuIndirectSun() &&
             IndirectSun.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List()) == GpuMainViewOk;
+        const bool LocalPrepared = UseGpuIndirectLocal && Settings().GetGpuIndirectLocal() &&
+            IndirectLocal.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List()) == GpuMainViewOk;
 
         // RECONCILIACAO do ObjectCB, ANTES de abrir a command list (Fase 4).
         //
@@ -897,6 +899,7 @@ namespace Smile {
 
         Backend->DirectQueue.BeginFrame();
         IndirectSun.CollectFrame(Backend->DirectQueue.FrameIndex());
+        IndirectLocal.CollectFrame(Backend->DirectQueue.FrameIndex());
 
         Backend->DirectProfiler.BeginFrame(Backend->DirectQueue.FrameIndex(),
                                            FrameState->FrameIndex);
@@ -1007,6 +1010,7 @@ namespace Smile {
         CommandList->SetGraphicsRootConstantBufferView(0, Ctx.FrameCB);
 
         const FLocalShadowJobs ShadowJobs = PackDirectLights(Ctx, MappedCB);
+        Ctx.GpuIndirectLocal = LocalPrepared && (!ShadowJobs.Spot.empty() || !ShadowJobs.Cube.empty());
 
         // Zera o balde do frame AQUI, imediatamente antes do primeiro produtor. Zerar no topo do
         // RenderFrame deixaria os passes de compute que rodam antes fora de qualquer frame.
@@ -1195,6 +1199,21 @@ namespace Smile {
         CpuStatsBuilding.GpuSunStaging = IndirectSun.StagingBytes();
         CpuStatsBuilding.GpuSunUpload = IndirectSun.UploadBytes();
         CpuStatsBuilding.GpuSunReadback = IndirectSun.ReadbackBytes();
+        CpuStatsBuilding.GpuLocalActive = Ctx.GpuIndirectLocal;
+        CpuStatsBuilding.GpuLocalCandidates = Ctx.LocalIndirectCandidates;
+        CpuStatsBuilding.GpuLocalChains = IndirectLocal.Stats().ChainsRecorded;
+        CpuStatsBuilding.GpuLocalLastReason = IndirectLocal.Stats().LastReason;
+        CpuStatsBuilding.GpuLocalValidViews = CpuStatsBuilding.GpuLocalReason = 0;
+        for (u32 View = 0; View < FLocalShadows::kIndirectViews; ++View) {
+            const auto& Counters = IndirectLocal.ViewCounters(View);
+            if (!Counters.Valid) continue;
+            ++CpuStatsBuilding.GpuLocalValidViews;
+            CpuStatsBuilding.GpuLocalReason |= Counters.Reason;
+        }
+        CpuStatsBuilding.GpuLocalResident = IndirectLocal.ResidentBytes();
+        CpuStatsBuilding.GpuLocalStaging = IndirectLocal.StagingBytes();
+        CpuStatsBuilding.GpuLocalUpload = IndirectLocal.UploadBytes();
+        CpuStatsBuilding.GpuLocalReadback = IndirectLocal.ReadbackBytes();
         // Antes do ++ do FrameIndex la embaixo: aqui ele ainda e o indice do frame que acabou
         // de ser submetido, que e exatamente o frame que estes numeros descrevem.
         CpuStatsBuilding.SourceFrameIndex = FrameState->FrameIndex;

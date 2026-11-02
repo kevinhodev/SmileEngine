@@ -279,7 +279,7 @@ namespace {
         bool Independent = false;
         u32 FirstView = 0, SecondView = 7;
 
-        void Construir(u32 PassCapacity = 2) {
+        void Construir(u32 PassCapacity = 2, bool Local = false) {
             wrl::ComPtr<ID3D12Debug> Debug;
             if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&Debug)))) Debug->EnableDebugLayer();
             wrl::ComPtr<IDXGIFactory4> Factory;
@@ -349,8 +349,9 @@ namespace {
             PasseSemSignature[0] = { nullptr, GpuPipelineClassOpaqueOneSided };
 
             SunResources = PassCapacity > 2;
-            View.Initialize(Device.Get(), PassCapacity, SunResources
-                ? FGpuIndirectMainView::EResources::Sun : FGpuIndirectMainView::EResources::MainView);
+            LocalResources = Local;
+            View.Initialize(Device.Get(), PassCapacity, Local ? FGpuIndirectMainView::EResources::Local :
+                SunResources ? FGpuIndirectMainView::EResources::Sun : FGpuIndirectMainView::EResources::MainView);
             Drenar("construcao");
         }
 
@@ -374,6 +375,7 @@ namespace {
 
         // Um Setup da cadeia troca os recursos: o que a GPU tinha antes nao vale mais como imagem.
         bool SunResources = false;
+        bool LocalResources = false;
         void Montar(u32 _Slots, u32 _Pools) {
             View.Setup(Device.Get(), Heap, _Slots, _Pools);
             // Real tracker data, after Setup returned: a temporary concatenated c_str() is
@@ -382,7 +384,8 @@ namespace {
             for (const char* Suffix : {"Candidates", "Ranges", "RangeBases", "Regions", "ExpandedSlots",
                 "ExpandCounters", "BatchCounts", "ClassifyCounters", "IndirectArgs", "BatchCursors",
                 "ScatterCounters", "DrawCounts", "Status"}) {
-                const std::string Expected = std::string(SunResources ? "GpuSun" : "GpuMainView") + Suffix;
+                const std::string Expected = std::string(LocalResources ? "GpuLocal" :
+                    SunResources ? "GpuSun" : "GpuMainView") + Suffix;
                 Check(std::any_of(Labels.begin(), Labels.end(), [&](const auto& Entry) {
                     return Expected == Entry.Label;
                 }), ("tracked resource label survives Setup: " + Expected).c_str());
@@ -1094,6 +1097,55 @@ int main() try {
         C.Drenar("shadow end");
     }
 
+    {
+        FRig C;
+        C.Construir(39, true);
+        C.Montar(C.Instances.Capacity(), 2);
+        C.Independent = true;
+        C.FirstView = 38; // final transition-cube face, not merely the first light
+        auto Put = [&](u64 Id, Vec3 Position, f32 Extent = 0.1f) {
+            auto& R = C.R(Id);
+            R.Transform.Position = Position;
+            R.LocalAABBMin = {-Extent,-Extent,-Extent}; R.LocalAABBMax = {Extent,Extent,Extent};
+            R.RefreshWorldBounds(); C.Scene.BumpStaticCastersVersion(C.Indice(Id));
+        };
+        Put(C.IdOpaco[0], {0,0,2});
+        Put(C.IdOpaco[1], {0,0,-2}); // inside sphere, behind perspective near
+        Put(C.IdOpaco[2], {4,0,4}); // inside all planes, outside sphere
+        Put(C.IdTroca[0], {3.5f,0,0.1f}, 0.25f); // overlaps the near plane
+        Put(C.IdTroca[1], {20,0,2});
+        Put(C.IdOpacoB, {0,0,4.01f}); // center outside radius; AABB still intersects
+        Put(C.IdMascarado, {0,0,2});
+        FGpuMainViewCull Local{};
+        Local.PlaneCount = 6;
+        Local.Planes = {{{1,0,0,10},{-1,0,0,10},{0,1,0,10},{0,-1,0,10},{0,0,1,-0.05f},{0,0,-1,10}}};
+        Local.SphereEnabled = true; Local.LightSphere = {0,0,0,4};
+        C.Cull = &Local;
+        C.Rejected = {{C.R(C.IdOpaco[1]).GpuHandle.Slot,0xFFFFFFFEu},
+                      {C.R(C.IdOpaco[2]).GpuHandle.Slot,0xFFFFFFFEu},
+                      {C.R(C.IdTroca[1]).GpuHandle.Slot,0xFFFFFFFEu}};
+        C.Frame(C.Passe, "local shadow six planes plus sphere");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],3,"local AABB/sphere intersection is conservative");
+        Local.LightSphere.W = 0;
+        C.Rejected.clear();
+        for (const auto& R : C.Scene.Renderables()) C.Rejected.emplace_back(R.GpuHandle.Slot,0xFFFFFFFEu);
+        C.Frame(C.Passe,"zero-radius sphere is enabled, not silently disabled");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],0,"zero-radius sphere excludes distant AABBs");
+        auto& Large = C.R(C.IdOpaco[0]);
+        Large.Transform.Position = {100000016.0f,0,2};
+        Large.LocalAABBMin = {-16,-0.1f,-0.1f}; Large.LocalAABBMax = {8,0.1f,0.1f};
+        Large.RefreshWorldBounds(); C.Scene.BumpStaticCastersVersion(C.Indice(Large.Id));
+        Local.LightSphere = {100000000.0f,0,2,2};
+        Check(Large.AABBMin.X == Local.LightSphere.X,"large-origin fixture contains the light center");
+        Local.Planes[0].W = Local.Planes[1].W = 1e9f;
+        C.Rejected.clear();
+        for(const auto& R:C.Scene.Renderables()) if(R.Id!=Large.Id)
+            C.Rejected.emplace_back(R.GpuHandle.Slot,0xFFFFFFFEu);
+        C.Frame(C.Passe,"sphere remains conservative after center/extent rounding at a large origin");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],1,"large-origin AABB containing the light is not rejected");
+        C.View.Release(C.Heap);
+        C.Drenar("local shadow end");
+    }
     if (Failures == 0) std::cout << "  OK\n";
     return Failures == 0 ? 0 : 1;
 } catch (const std::exception& E) {

@@ -74,6 +74,7 @@ namespace SmileEditor {
         Out.GpuIndirectMainView          = Settings.GetGpuIndirectMainView();
         Out.GpuCulling                   = Settings.GetGpuCulling();
         Out.GpuIndirectSun               = Settings.GetGpuIndirectSun();
+        Out.GpuIndirectLocal             = Settings.GetGpuIndirectLocal();
         Out.FrustumCulling               = Settings.GetFrustumCulling();
         Out.OcclusionCulling             = Settings.GetOcclusionCulling();
         Out.GpuIndirectMainViewAvailable = Settings.GpuIndirectMainViewAvailable();
@@ -289,6 +290,8 @@ namespace SmileEditor {
             if (_Overrides.GpuCulling)
                 Settings.SetGpuCulling(*_Overrides.GpuCulling);
             if (_Overrides.GpuIndirectSun) Settings.SetGpuIndirectSun(*_Overrides.GpuIndirectSun);
+            if (_Overrides.GpuIndirectLocal) Settings.SetGpuIndirectLocal(*_Overrides.GpuIndirectLocal);
+            if (_Overrides.ReSTIRDI) Settings.SetUseReSTIRDI(*_Overrides.ReSTIRDI);
             if (_Overrides.FrustumCulling) Settings.SetFrustumCulling(*_Overrides.FrustumCulling);
             if (_Overrides.OcclusionCulling) Settings.SetOcclusionCulling(*_Overrides.OcclusionCulling);
             if (_Overrides.DerivedTemporalTransforms)
@@ -400,6 +403,14 @@ namespace SmileEditor {
         Out.GpuSunFullListBuilds = S.GpuSunFullListBuilds; Out.GpuSunFullListItems = S.GpuSunFullListItems;
         Out.GpuSunStaticCandidates = S.GpuSunStaticCandidates;
         Out.GpuSunDynamicCandidates = S.GpuSunDynamicCandidates;
+        Out.GpuLocalActive = S.GpuLocalActive; Out.GpuLocalChains = S.GpuLocalChains;
+        Out.GpuLocalLastReason = S.GpuLocalLastReason; Out.GpuLocalValidViews = S.GpuLocalValidViews;
+        Out.GpuLocalReason = S.GpuLocalReason; Out.GpuLocalViews = S.GpuLocalViews;
+        Out.LocalSpotJobs = S.LocalSpotJobs; Out.LocalCubeJobs = S.LocalCubeJobs;
+        Out.GpuLocalCpuListItems = S.GpuLocalCpuListItems; Out.GpuLocalFullListBuilds = S.GpuLocalFullListBuilds;
+        Out.GpuLocalFullListItems = S.GpuLocalFullListItems; Out.GpuLocalCandidates = S.GpuLocalCandidates;
+        Out.GpuLocalResident = S.GpuLocalResident; Out.GpuLocalStaging = S.GpuLocalStaging;
+        Out.GpuLocalUpload = S.GpuLocalUpload; Out.GpuLocalReadback = S.GpuLocalReadback;
         // TODOS os passes, inclusive os zerados: uma serie temporal com conjunto de chaves
         // variavel obrigaria o agente a tratar ausencia como zero, e ausencia tambem poderia
         // significar "passe removido". Zero explicito nao tem essa ambiguidade.

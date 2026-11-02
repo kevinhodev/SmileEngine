@@ -69,6 +69,7 @@ namespace SmileEditor {
         bool   GpuIndirectMainView          = false;
         bool   GpuCulling                   = false;
         bool   GpuIndirectSun               = false;
+        bool   GpuIndirectLocal             = false;
         bool   FrustumCulling               = true;
         bool   OcclusionCulling             = true;
         bool   GpuIndirectMainViewAvailable = false;
@@ -115,6 +116,8 @@ namespace SmileEditor {
         std::optional<bool> GpuIndirectMainView;
         std::optional<bool> GpuCulling;
         std::optional<bool> GpuIndirectSun;
+        std::optional<bool> GpuIndirectLocal;
+        std::optional<bool> ReSTIRDI;
         std::optional<bool> FrustumCulling;
         std::optional<bool> OcclusionCulling;
         std::optional<bool> DerivedTemporalTransforms;
@@ -230,6 +233,12 @@ namespace SmileEditor {
         quint64 GpuSunResident = 0, GpuSunStaging = 0, GpuSunUpload = 0, GpuSunReadback = 0;
         quint32 GpuSunCpuListItems = 0, GpuSunFullListBuilds = 0, GpuSunFullListItems = 0;
         quint32 GpuSunStaticCandidates = 0, GpuSunDynamicCandidates = 0;
+        bool GpuLocalActive = false;
+        quint64 GpuLocalChains = 0;
+        quint32 GpuLocalLastReason = 0, GpuLocalValidViews = 0, GpuLocalReason = 0;
+        quint32 GpuLocalViews = 0, LocalSpotJobs = 0, LocalCubeJobs = 0;
+        quint32 GpuLocalCpuListItems = 0, GpuLocalFullListBuilds = 0, GpuLocalFullListItems = 0, GpuLocalCandidates = 0;
+        quint64 GpuLocalResident = 0, GpuLocalStaging = 0, GpuLocalUpload = 0, GpuLocalReadback = 0;
 
         QVector<FCpuSubmitPassSnapshot> Passes;
     };

@@ -45,7 +45,8 @@ import path from "node:path";
 // 15: current-frame GPU frustum/HiZ A/B and separate rejection counters.
 // 16: independent CSM streams, delayed diagnostics, footprint and static refresh mask.
 // 17: CPU shadow complement and lazy full fallback, required in samples and summary.
-const PROTOCOL_VERSION = 17;
+// 18: local shadows, physical view banks and an explicit raster-direct profiling override.
+const PROTOCOL_VERSION = 18;
 const DEFAULT_PIPE_NAME = "SmileEngine-MCP-v1";
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_INLINE_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -231,6 +232,12 @@ export interface CpuProfileStats {
     uploadBytes: number;
     readbackBytes: number;
   };
+  localIndirect: {
+    active: boolean; chainsRecorded: number; lastReason: number; validViews: number; gpuReason: number;
+    viewsRecorded: number; spotJobs: number; cubeJobs: number;
+    cpuListItems: number; fullListBuilds: number; fullListItems: number; candidates: number;
+    residentBytes: number; stagingBytes: number; uploadBytes: number; readbackBytes: number;
+  };
   sunIndirect: {
     active: boolean; chainsRecorded: number; lastReason: number; validViews: number;
     gpuReason: number; staticRefreshMask: number; residentBytes: number; stagingBytes: number;
@@ -408,6 +415,8 @@ export interface ProfileOverrides {
   gpuIndirectMainView?: boolean;
   gpuCulling?: boolean;
   gpuIndirectSun?: boolean;
+  gpuIndirectLocal?: boolean;
+  restirDI?: boolean;
   frustumCulling?: boolean;
   occlusionCulling?: boolean;
   derivedTemporalTransforms?: boolean;
@@ -763,6 +772,16 @@ export class SmileEditorBridge {
       }
     }
     const sun = cpu.sunIndirect;
+    const local = cpu.localIndirect;
+    if (!local || typeof local !== "object" || typeof local.active !== "boolean")
+      throw new Error("Snapshot sem cpu.localIndirect.active valido (protocolo 18).");
+    for (const key of ["lastReason", "validViews", "gpuReason", "viewsRecorded", "spotJobs", "cubeJobs",
+                       "cpuListItems", "fullListBuilds", "fullListItems", "candidates"] as const)
+      if (!Number.isInteger(local[key]) || local[key] < 0 || local[key] > kU32Max)
+        throw new Error(`Snapshot com cpu.localIndirect.${key} invalido.`);
+    for (const key of ["chainsRecorded", "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes"] as const)
+      if (!Number.isSafeInteger(local[key]) || local[key] < 0)
+        throw new Error(`Snapshot com cpu.localIndirect.${key} invalido.`);
     if (!sun || typeof sun !== "object" || typeof sun.active !== "boolean")
       throw new Error("Snapshot sem cpu.sunIndirect.active valido (protocolo 17).");
     for (const key of ["lastReason", "validViews", "gpuReason", "staticRefreshMask", "cpuListItems",

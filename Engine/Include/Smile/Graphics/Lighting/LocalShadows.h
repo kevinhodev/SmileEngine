@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 #include <functional>
 #include <vector>
+#include <span>
 #include <cassert>
 
 namespace Smile {
@@ -16,6 +17,7 @@ namespace Smile {
     class FTextureSRVHeap;
     class FGpuMesh;
     class FMaterial;
+    class FGpuIndirectMainView;
 
     // Sombras das luzes LOCAIS. Modelado no FSunShadows; mesmos shaders de depth do CSM
     // (ShadowDepth.vs/ps: alpha-test de folhagem de graca). Dois caminhos:
@@ -119,6 +121,7 @@ namespace Smile {
     };
 
     class FLocalShadows {
+        friend struct FRendererIdentityTestAccess;
     public:
         // Slices FISICOS vs teto de SELECAO: sempre sobra um slice de cada tipo como espaco de
         // manobra. Sem ele a troca e sequencial — o perdedor precisa terminar de sumir pra
@@ -140,6 +143,8 @@ namespace Smile {
         static constexpr u32 kMaterialRootIndex = 4;
         // CBV b2 do caster nesta root signature propria. Nao e o 4 do raster.
         static constexpr u32 kObjectCBRootIndex = 3;
+        static constexpr u32 kIndirectViews = kMaxShadows + kMaxCubeShadows * 6;
+        static_assert(kIndirectViews <= 64);
 
         // Politica de selecao (item 4). Incumbente vale kHysteresis a mais no ranking: sem isso
         // duas luzes de importancia parecida trocam de slot todo frame e a sombra pisca — o
@@ -202,6 +207,12 @@ namespace Smile {
         bool TransformBindlessReady() const {
             return BindlessReady() && OpaqueVsBindlessPSO && MaskedVsBindlessPSO;
         }
+        ID3D12CommandSignature* IndirectSignature() const { return IndirectSignature_.Get(); }
+        struct FIndirectCasters {
+            std::function<const FGpuIndirectMainView*(u32, const Vec4*, const Vec3&, f32)> Build;
+            std::function<std::span<const FShadowDrawItem>()> FullFallback;
+            bool HasCandidates = false;
+        };
 
         void RecordDepthPass(ID3D12GraphicsCommandList* CommandList, FTextureSRVHeap& SRVHeap,
                              u32 FrameSlot, const FShadowDrawItem* Items, size_t Count,
@@ -209,7 +220,8 @@ namespace Smile {
                              const FCubeShadowJob* CubeJobs, u32 CubeJobCount,
                              bool BindlessMaterials, u32 MaterialTableSrv,
                              bool BindlessTransforms, u32 TransformTableSrv,
-                             const FExtraLocalDraw& ExtraDraw, FDrawSubmitStats* Stats);
+                             const FExtraLocalDraw& ExtraDraw, FDrawSubmitStats* Stats,
+                             const FIndirectCasters* Indirect = nullptr);
 
         // Slot persistente por luz (ver TShadowSlotCache). Em LOTE: a selecao inteira do frame
         // de uma vez, senao a alocacao remapeia em cascata. Slot kNoSlot = ficou sem sombra.
@@ -265,6 +277,7 @@ namespace Smile {
         void TransitionCube(ID3D12GraphicsCommandList* CommandList, D3D12_RESOURCE_STATES After);
 
         Microsoft::WRL::ComPtr<ID3D12Resource>      DepthArray;
+        Microsoft::WRL::ComPtr<ID3D12CommandSignature> IndirectSignature_;
         FDescriptorHeap                             DSVHeap;
         u32                                         ShadowSRVSlot_ = 0xFFFFFFFFu;
         D3D12_RESOURCE_STATES                       ArrayState = D3D12_RESOURCE_STATE_DEPTH_WRITE;
@@ -289,6 +302,7 @@ namespace Smile {
         // Broad phase por luz: indices em Items dentro da esfera de influencia. Membro (e nao
         // local) so pra nao realocar por slice — as 6 faces do point reusam a MESMA lista.
         std::vector<u32>                            CullScratch;
+        std::vector<u32>                            FullCullScratch; // only after CPU refusal
 
         f32  DepthBias   = 0.02f; // bias constante em METROS (o shader converte pra NDC pelo
                                   // caminho linear; + termo relativo por distancia no shader).

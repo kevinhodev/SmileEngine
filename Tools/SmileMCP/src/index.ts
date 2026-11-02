@@ -218,6 +218,7 @@ function summarizeProfile(snapshots: ProfileSnapshot[], includeSamples: boolean)
           readbackBytes: cpuStats.at(-1)?.indirectMainView.readbackBytes ?? null,
         },
         sunIndirect: cpuStats.at(-1)?.sunIndirect ?? null,
+        localIndirect: cpuStats.at(-1)?.localIndirect ?? null,
         passes: [...passKeys].map((key) => {
           const rows = cpuStats
             .map((cpu) => cpu.passes.find((pass) => pass.key === key))
@@ -959,6 +960,12 @@ server.registerTool(
       ),
       gpuIndirectSun: z.boolean().nullish().describe(
         "A/B Fase 7: CSM opaco por ExecuteIndirect; preserva cache estatico. Exige material/transform bindless. Primeiro uso aloca buffers sob dreno de editor.",
+      ),
+      gpuIndirectLocal: z.boolean().nullish().describe(
+        "A/B Fase 7: opacos spot/point por ExecuteIndirect, esfera e seis planos; exige shaders/tabelas bindless.",
+      ),
+      restirDI: z.boolean().nullish().describe(
+        "Override depois do preset. false usa a direta raster, necessario para provar consumo dos mapas de sombras locais.",
       ),
       frustumCulling: z.boolean().nullish().describe("Ativa o teste de frustum no braço corrente."),
       occlusionCulling: z.boolean().nullish().describe("Ativa HiZ: atual na GPU ou legado por readback no braço CPU."),

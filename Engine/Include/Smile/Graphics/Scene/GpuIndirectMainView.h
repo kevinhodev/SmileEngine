@@ -98,6 +98,8 @@ namespace Smile {
         u32 Mobility = 0; // 0 all, 1 static, 2 dynamic
         u32 ForcedDynamicSlot = 0xFFFFFFFFu;
         f32 MinCasterExtent = 0.0f;
+        bool SphereEnabled = false;
+        Vec4 LightSphere{}; // xyz center, w radius; local shadows retain the perspective near plane
     };
 
     // Um passe que vai gravar `ExecuteIndirect` com a saida da cadeia: a command signature dele, criada
@@ -175,7 +177,7 @@ namespace Smile {
 
     class FGpuIndirectMainView {
     public:
-        enum class EResources { MainView, Sun };
+        enum class EResources { MainView, Sun, Local };
         static constexpr u32 kMaxPasses = 64;
         FGpuIndirectMainView() { DescriptorBase_.fill(0xFFFFFFFFu); }
         static constexpr u32 kFrameSlots = FGpuTableStorage::kFrameSlots;

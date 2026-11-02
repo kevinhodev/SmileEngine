@@ -235,6 +235,30 @@ namespace Smile {
             R.SunShadows.IndirectSignature();
     }
 
+    void FRenderSettings::SetGpuIndirectLocal(bool _Use) {
+        if (!_Use) { R.UseGpuIndirectLocal = false; return; }
+        if (!R.GpuIndirectMainViewReady() || !R.LocalShadows.IndirectSignature()) {
+            LogError("GPU local stream refused: bindless shaders/tables unavailable");
+            return;
+        }
+        if (!R.IndirectLocal.IsBuilt()) {
+            R.Backend->DirectQueue.Flush();
+            R.Backend->ComputeQueue.WaitIdle();
+            try {
+                R.IndirectLocal.Setup(R.Backend->Device.Native(), R.Backend->SRVHeap,
+                    R.InstanceTable.Capacity(), static_cast<u32>(R.MeshTable.GeometryPools().size()));
+            } catch (const std::exception& Error) {
+                LogError(std::string("GPU local stream allocation refused: ") + Error.what());
+                return;
+            }
+        }
+        R.UseGpuIndirectLocal = true;
+    }
+    bool FRenderSettings::GetGpuIndirectLocal() const {
+        return R.UseGpuIndirectLocal && R.GpuIndirectMainViewReady() && R.IndirectLocal.IsBuilt() &&
+            R.LocalShadows.IndirectSignature();
+    }
+
     void FRenderSettings::SetDerivedTemporalTransforms(bool _Use) {
         const bool Available = DerivedTemporalTransformsAvailable();
         if (!_Use) {

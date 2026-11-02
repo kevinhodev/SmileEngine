@@ -116,6 +116,7 @@ namespace Smile {
         bool                        GpuIndirectMainView = false;
         bool                        GpuCulling = false;
         bool                        GpuIndirectSun = false;
+        bool                        GpuIndirectLocal = false;
 
         // Fence da fila de COMPUTE assincrona. 0 = o DDGI rodou na fila direta neste frame (async
         // desligado, ou relocacao de sondas pedindo ordem estrita). Diferente do resto do
@@ -134,8 +135,9 @@ namespace Smile {
         std::vector<FVisibleItem> CpuFallback;
         // Complemento do CSM, particionado no laco que ja produz All. Uma recusa CPU da cadeia
         // pede a lista completa sob demanda; o caminho normal so percorre as excecoes.
-        std::vector<FDrawItem> SunCpuFallback;
+        std::vector<FDrawItem> ShadowCpuFallback;
         u32 SunIndirectStatic = 0, SunIndirectDynamic = 0;
+        u32 LocalIndirectCandidates = 0;
         FSelectionDraw            Selection;
 
         // Endereco do ObjectConstants de um item. O `* 256` do ObjectConstants e o stride real;

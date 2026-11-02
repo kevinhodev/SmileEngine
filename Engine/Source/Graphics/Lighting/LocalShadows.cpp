@@ -1,5 +1,6 @@
 #include "Smile/Graphics/Renderer/CpuFrameStats.h"
 #include "Smile/Graphics/Lighting/LocalShadows.h"
+#include "Smile/Graphics/Scene/GpuIndirectMainView.h"
 #include "Smile/Graphics/Backend/D3D12/PipelineState.h"
 #include "Smile/Graphics/Backend/D3D12/GpuResources.h"
 #include "Smile/Graphics/Backend/D3D12/TextureSRVHeap.h"
@@ -159,6 +160,9 @@ namespace Smile {
         }
         SMILE_HR(_Device->CreateRootSignature(0, Blob->GetBufferPointer(), Blob->GetBufferSize(),
                                               IID_PPV_ARGS(&RootSig)));
+        D3D12_INDIRECT_ARGUMENT_DESC Arguments[3]{};
+        const auto Signature = MakeIndirectDrawSignatureDesc(Arguments, kMaterialRootIndex);
+        SMILE_HR(_Device->CreateCommandSignature(&Signature, RootSig.Get(), IID_PPV_ARGS(&IndirectSignature_)));
     }
 
     void FLocalShadows::BuildPSOs(ID3D12Device* _Device) {
@@ -327,7 +331,7 @@ namespace Smile {
                                         bool _BindlessMaterials, u32 _MaterialTableSrv,
                                         bool _BindlessTransforms, u32 _TransformTableSrv,
                                         const FExtraLocalDraw& _ExtraDraw,
-                                        FDrawSubmitStats* _Stats) {
+                                        FDrawSubmitStats* _Stats, const FIndirectCasters* _Indirect) {
         if (!Initialized) return;
         if (_JobCount == 0 && _CubeJobCount == 0) { EnsureReadable(_CommandList); return; }
         const bool BindlessMaterials = _BindlessMaterials && BindlessReady() &&
@@ -336,18 +340,20 @@ namespace Smile {
         const bool BindlessTransforms = _BindlessTransforms && BindlessMaterials &&
             TransformBindlessReady() && _TransformTableSrv != FTextureSRVHeap::kInvalidSlot;
 
-        // Broad phase por LUZ (uma varredura da cena, AABB vs esfera de influencia). As views
+        // Broad phase por LUZ (complemento CPU no indireto; cena inteira no classico/recusa).
+        // AABB vs esfera de influencia. As views
         // que vem depois — 1 slice do spot, 6 faces do point — refinam com o proprio frustum
         // SO em cima desta lista curta. Antes cada face repetia o teste de esfera na cena
         // inteira e mandava o resto pro clipper: ate 32*N testes de CPU por frame e draws que
         // so morriam na GPU. Duas fases e o que Cry e Flax fazem (broad phase por luz, depois
         // um contexto/frustum por face).
-        auto BroadPhase = [&](const Vec3& _LightPos, f32 _Radius) {
-            CullScratch.clear();
+        auto BroadPhase = [&](std::span<const FShadowDrawItem> Items, const Vec3& _LightPos,
+                              f32 _Radius, std::vector<u32>& Scratch) {
+            Scratch.clear();
             const f32 R2 = _Radius * _Radius;
             const f32 P[3] = { _LightPos.X, _LightPos.Y, _LightPos.Z };
-            for (u32 k = 0; k < static_cast<u32>(_Count); ++k) {
-                const FShadowDrawItem& It = _Items[k];
+            for (u32 k = 0; k < static_cast<u32>(Items.size()); ++k) {
+                const FShadowDrawItem& It = Items[k];
                 if (!It.Mesh) continue;
                 const f32 Lo[3] = { It.AABBMin.X, It.AABBMin.Y, It.AABBMin.Z };
                 const f32 Hi[3] = { It.AABBMax.X, It.AABBMax.Y, It.AABBMax.Z };
@@ -356,14 +362,41 @@ namespace Smile {
                     if (P[a] < Lo[a])      { const f32 d = Lo[a] - P[a]; D2 += d * d; }
                     else if (P[a] > Hi[a]) { const f32 d = P[a] - Hi[a]; D2 += d * d; }
                 }
-                if (D2 <= R2) CullScratch.push_back(k);
+                if (D2 <= R2) Scratch.push_back(k);
             }
         };
 
         // Narrow phase + draws desta view (DSV/CB ja setados pelo chamador).
-        auto DrawView = [&](const Mat44& _ViewProj) {
+        bool FullBroadReady = false;
+        auto DrawView = [&](u32 View, const Mat44& _ViewProj, const Vec3& LightPos, f32 Radius,
+                            D3D12_GPU_VIRTUAL_ADDRESS ViewCB) {
             Vec4 Planes[6];
             ExtractFrustumPlanes(_ViewProj, Planes);
+            bool IndirectDrawn = false;
+            if (_Indirect && _Indirect->HasCandidates && BindlessTransforms) {
+                if (const auto* Stream = _Indirect->Build(View, Planes, LightPos, Radius)) {
+                    BindRoot(_CommandList, _SRVHeap, BindlessMaterials, _MaterialTableSrv,
+                             BindlessTransforms, _TransformTableSrv);
+                    _CommandList->SetGraphicsRootConstantBufferView(0, ViewCB);
+                    _CommandList->SetPipelineState(OpaqueVsBindlessPSO.Get());
+                    _CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    const FGpuIndirectDrawTargets Targets{IndirectSignature_.Get(), Stream->IndirectArgs(), Stream->DrawCounts()};
+                    u32 Calls = 0;
+                    IndirectDrawn = GpuRecordIndirectDraws(_CommandList, Stream->Layout(),
+                        GpuPipelineClassOpaqueOneSided, Stream->PoolViews(), Targets, Calls) == GpuIndirectRecordOk;
+                    if (_Stats && IndirectDrawn) _Stats->IndirectCalls += Calls;
+                }
+            }
+            std::span<const FShadowDrawItem> CpuItems(_Items, _Count);
+            const auto* Scratch = &CullScratch;
+            if (_Indirect && _Indirect->HasCandidates && !IndirectDrawn) {
+                CpuItems = _Indirect->FullFallback();
+                if (!FullBroadReady) {
+                    BroadPhase(CpuItems, LightPos, Radius, FullCullScratch);
+                    FullBroadReady = true;
+                }
+                Scratch = &FullCullScratch;
+            }
             ID3D12PipelineState* Cur = nullptr; // local: o ExtraDraw da view anterior trocou o PSO
             FDrawSubmitCache Submit;
             Submit.Stats             = _Stats;
@@ -374,9 +407,9 @@ namespace Smile {
             Submit.TransformRootIndex     = kObjectCBRootIndex;
             Submit.DrawConstantsRootIndex = kMaterialRootIndex;
             _CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            for (u32 k : CullScratch) {
+            for (u32 k : *Scratch) {
                 if (_Stats) ++_Stats->Considered;
-                const FShadowDrawItem& It = _Items[k];
+                const FShadowDrawItem& It = CpuItems[k];
                 if (AABBOutsidePlanes(Planes, It.AABBMin, It.AABBMax)) continue;
                 const bool AlphaTested = It.Mat && (It.Mat->Constants.AlphaTest != 0);
                 ID3D12PipelineState* Want = AlphaTested
@@ -429,8 +462,9 @@ namespace Smile {
                 _CommandList->ClearDepthStencilView(DSV, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
                 _CommandList->SetGraphicsRootConstantBufferView(0, SliceCBAddr);
 
-                BroadPhase(Job.LightPos, Job.Radius);
-                DrawView(Job.ViewProj);
+                FullBroadReady = false;
+                BroadPhase({_Items, _Count}, Job.LightPos, Job.Radius, CullScratch);
+                DrawView(Slice, Job.ViewProj, Job.LightPos, Job.Radius, SliceCBAddr);
 
                 if (_ExtraDraw)
                     _ExtraDraw(_CommandList, SliceCBAddr, Job.ViewProj, Job.LightPos, Job.Radius);
@@ -470,7 +504,8 @@ namespace Smile {
                 const Mat44 Proj = Mat44::PerspectiveFovLH(kHalfPi, 1.0f, kPointNear, FarP);
 
                 // Uma broad phase para as SEIS faces: a esfera de influencia e a mesma.
-                BroadPhase(Job.LightPos, FarP);
+                FullBroadReady = false;
+                BroadPhase({_Items, _Count}, Job.LightPos, FarP, CullScratch);
 
                 for (u32 f = 0; f < 6; ++f) {
                     const Mat44 FaceVP =
@@ -489,7 +524,7 @@ namespace Smile {
                     _CommandList->ClearDepthStencilView(DSV, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
                     _CommandList->SetGraphicsRootConstantBufferView(0, FaceCBAddr);
 
-                    DrawView(FaceVP);
+                    DrawView(CBSlot, FaceVP, Job.LightPos, FarP, FaceCBAddr);
 
                     if (_ExtraDraw)
                         _ExtraDraw(_CommandList, FaceCBAddr, FaceVP, Job.LightPos, FarP);
