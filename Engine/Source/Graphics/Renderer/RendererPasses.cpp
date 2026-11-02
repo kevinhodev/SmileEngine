@@ -1336,6 +1336,7 @@ namespace Smile {
                 // sombras locais: os dois sao preparacao de sombra, e a Fase 7 os substitui
                 // juntos por um stream gerado na GPU.
                 std::vector<FSunShadows::FShadowDrawItem> Casters;
+                FSunShadows::FIndirectCasters Indirect;
                 {
                 // Escopo FECHADO antes da submissao: o timer mede montagem + sort, nao o
                 // RecordDepthPass. Deixar o RAII ate o fim do if somaria submissao dentro de
@@ -1353,6 +1354,17 @@ namespace Smile {
                                         ObjectCBBase + static_cast<u64>(A.Slot) * sizeof(ObjectConstants),
                                         A.R->GpuHandle.Slot,
                                         A.R->AABBMin, A.R->AABBMax, Dyn });
+                    if (_Ctx.GpuIndirectSun) {
+                        FGpuSceneInstanceMeta Meta{};
+                        const auto Mats = MaterialTable.PublishedRows();
+                        const auto Meshes = MeshTable.PublishedRows();
+                        const bool Eligible = InstanceTable.MetaFor(A.R->GpuHandle, Meta) &&
+                            Meta.MaterialId < Mats.size() && Meta.MeshId < Meshes.size() &&
+                            GpuIndirectEligible(Mats[Meta.MaterialId].PipelineClass, Meshes[Meta.MeshId].Flags);
+                        Casters.back().GpuIndirect = Eligible;
+                        if (Eligible && Dyn) Indirect.HasDynamic = true;
+                        if (Eligible && !Dyn) Indirect.HasStatic = true;
+                    }
                 }
                 // Mobilidade separa as metades cacheada/dinamica; material reduz trocas de PSO.
                 std::sort(Casters.begin(), Casters.end(),
@@ -1367,6 +1379,24 @@ namespace Smile {
                           });
                 AssignMaterialRows(Casters);
                 } // fim do escopo cronometrado da lista
+                if (_Ctx.GpuIndirectSun) {
+                    Indirect.Stream = &IndirectSun;
+                    Indirect.Build = [this, FrameSlot, CommandList](u32 Cascade, bool Dynamic,
+                        const Vec4* Planes, f32 MinExtent) -> const FGpuIndirectMainView* {
+                        FGpuMainViewCull Cull{};
+                        Cull.PlaneCount = 5;
+                        std::copy_n(Planes, 5, Cull.Planes.begin());
+                        Cull.Mobility = Dynamic ? 2u : 1u;
+                        Cull.MinCasterExtent = MinExtent;
+                        if (const auto* Drag = SceneState->Scene.FindRenderable(SceneState->DraggingRenderableId))
+                            Cull.ForcedDynamicSlot = Drag->GpuHandle.Slot;
+                        const FGpuIndirectPassSignature Pass{SunShadows.IndirectSignature(), GpuPipelineClassOpaqueOneSided};
+                        const u32 Result = IndirectSun.RecordView(CommandList, FrameSlot,
+                            Cascade * 2u + (Dynamic ? 1u : 0u), Backend->SRVHeap,
+                            MaterialTable, MeshTable, InstanceTable, std::span(&Pass, 1), Cull);
+                        return Result == GpuMainViewOk ? &IndirectSun : nullptr;
+                    };
+                }
                 {
                     FGpuScope Scope(Backend->DirectProfiler, CommandList, "Sombras — sol (CSM)");
                     FSunShadows::FExtraCascadeDraw TerrainCasters;
@@ -1381,7 +1411,8 @@ namespace Smile {
                                                ShadowBindless, MaterialTableSrv,
                                                ShadowVsBindless, TransformTableSrv,
                                                TerrainCasters, &Backend->DirectProfiler,
-                                               &CpuStatsBuilding.Pass(ESubmitPass::SunShadows));
+                                               &CpuStatsBuilding.Pass(ESubmitPass::SunShadows),
+                                               _Ctx.GpuIndirectSun ? &Indirect : nullptr);
                 }
 
                 auto SceneRTV = Targets.HDRRTVHeap.CpuHandle(0);

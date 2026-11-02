@@ -6,9 +6,13 @@ cbuffer CullCB : register(b0) {
     row_major float4x4 ViewProjection;
     uint4 Params; // outputs, bounds capacity, frustum enabled, occlusion enabled
     float4 Screen; // render width, height, mip count, reverse-Z bias
+    float4 Planes[6];
+    uint4 Shadow; // shadow mode, plane count (5 for CSM: no near), mobility, dragged slot
+    float4 ShadowLimits; // minimum full AABB extent in world units
 };
 StructuredBuffer<GpuInstanceBounds> Bounds : register(t0);
 Texture2D<float> HZB : register(t1);
+StructuredBuffer<GpuInstanceMeta> Meta : register(t2);
 RWStructuredBuffer<uint> Slots : register(u0);
 
 [numthreads(64, 1, 1)]
@@ -16,9 +20,36 @@ void main(uint3 Tid : SV_DispatchThreadID) {
     if (Tid.x >= Params.x) return;
     uint Slot = Slots[Tid.x];
     if (Slot >= Params.y) return; // invalid slots remain canaries for classify
+    if (Shadow.x != 0u) {
+        bool Dynamic = (Meta[Slot].Flags & SMILE_INSTANCE_FLAG_DYNAMIC) != 0u || Slot == Shadow.w;
+        if ((Shadow.z == 1u && Dynamic) || (Shadow.z == 2u && !Dynamic)) {
+            Slots[Tid.x] = 0xFFFFFFFCu;
+            return;
+        }
+    }
     float3 C = Bounds[Slot].Center.xyz;
     float3 E = Bounds[Slot].Extent.xyz;
     if (!all(isfinite(C)) || !all(isfinite(E)) || any(E < 0.0) || all(E == 0.0)) return;
+    if (Shadow.x != 0u) {
+        if (max(max(E.x, E.y), E.z) * 2.0 < ShadowLimits.x) {
+            Slots[Tid.x] = 0xFFFFFFFBu;
+            return;
+        }
+        for (uint P = 0; P < Shadow.y; ++P) {
+            float4 Plane = Planes[P];
+            // Exactly the CPU positive-vertex test. CSM deliberately supplies no near plane:
+            // hardware pancaking must retain casters behind the near plane of the light view.
+            float3 Positive = C + float3(Plane.x >= 0.0 ? E.x : -E.x,
+                Plane.y >= 0.0 ? E.y : -E.y, Plane.z >= 0.0 ? E.z : -E.z);
+            const float Roundoff = 8.0 * 1.192092896e-7 *
+                (dot(abs(Plane.xyz), abs(C) + E) + abs(Plane.w) + 1.0);
+            if (dot(Plane.xyz, Positive) + Plane.w < -Roundoff) {
+                Slots[Tid.x] = 0xFFFFFFFEu;
+                return;
+            }
+        }
+        return;
+    }
 
     float3 Lo = 1e30, Hi = -1e30;
     bool OutsideLeft = true, OutsideRight = true, OutsideTop = true, OutsideBottom = true;

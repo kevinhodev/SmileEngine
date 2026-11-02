@@ -253,6 +253,10 @@ namespace Smile {
         u64  GpuIndirectStagingBytes   = 0;
         u64  GpuIndirectUploadBytes    = 0;
         u64  GpuIndirectReadbackBytes  = 0;
+        bool GpuSunActive = false;
+        u64 GpuSunChains = 0;
+        u32 GpuSunLastReason = 0, GpuSunValidViews = 0, GpuSunReason = 0, SunRefreshMask = 0;
+        u64 GpuSunResident = 0, GpuSunStaging = 0, GpuSunUpload = 0, GpuSunReadback = 0;
 
         // Frame de onde esta amostra saiu. O FrameIndex geral ja avancou quando o MCP le o
         // ultimo frame FECHADO, entao sem identidade propria uma automacao correlacionaria CPU

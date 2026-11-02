@@ -609,6 +609,17 @@ namespace Smile {
             LogError(std::string("GPU main view indisponivel; mantendo submissao CPU: ") +
                      Error.what());
         }
+        // Shadow transient memory is opt-in; changing a scene already owns the queue drain.
+        IndirectSun.Release(Backend->SRVHeap);
+        if (UseGpuIndirectSun) {
+            try {
+                IndirectSun.Setup(Backend->Device.Native(), Backend->SRVHeap, InstanceTable.Capacity(),
+                    static_cast<u32>(MeshTable.GeometryPools().size()));
+            } catch (const std::exception& Error) {
+                UseGpuIndirectSun = false;
+                LogError(std::string("GPU sun stream unavailable: ") + Error.what());
+            }
+        }
     }
 
     void Renderer::SetCameraPose(const Vec3& _Pos, f32 _PitchDeg, f32 _YawDeg,

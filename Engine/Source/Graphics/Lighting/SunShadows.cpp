@@ -1,5 +1,6 @@
 #include "Smile/Graphics/Renderer/CpuFrameStats.h"
 #include "Smile/Graphics/Lighting/SunShadows.h"
+#include "Smile/Graphics/Scene/GpuIndirectMainView.h"
 #include "Smile/Graphics/Backend/D3D12/GpuResources.h"
 #include "Smile/Graphics/Debug/GpuProfiler.h"
 #include "Smile/Graphics/Backend/D3D12/TextureSRVHeap.h"
@@ -161,6 +162,9 @@ namespace Smile {
         }
         SMILE_HR(_Device->CreateRootSignature(0, Blob->GetBufferPointer(), Blob->GetBufferSize(),
                                               IID_PPV_ARGS(&RootSig)));
+        D3D12_INDIRECT_ARGUMENT_DESC Arguments[3]{};
+        const auto Signature = MakeIndirectDrawSignatureDesc(Arguments, kMaterialRootIndex);
+        SMILE_HR(_Device->CreateCommandSignature(&Signature, RootSig.Get(), IID_PPV_ARGS(&IndirectSignature_)));
     }
 
     void FSunShadows::BuildPSOs(ID3D12Device* _Device) {
@@ -688,8 +692,29 @@ namespace Smile {
                                  FTextureSRVHeap& _SRVHeap, const FShadowDrawItem* _Items,
                                  size_t _Begin, size_t _End, u32 _Cascade, FCascadeStats* _St,
                                  bool _BindlessMaterials, bool _BindlessTransforms,
-                                 FDrawSubmitStats* _Stats) {
+                                 FDrawSubmitStats* _Stats, bool _Dynamic,
+                                 const FIndirectCasters* _Indirect, u32 _MaterialTableSrv,
+                                 u32 _TransformTableSrv) {
         const f32 MinExtent = MinCasterTexels * (&CPUConstants.CascadeTexelWorld.X)[_Cascade];
+        bool IndirectDrawn = false;
+        u32 Calls = 0;
+        if (_Indirect && _BindlessTransforms &&
+            (_Dynamic ? _Indirect->HasDynamic : _Indirect->HasStatic)) {
+            const auto* Stream = _Indirect->Build(_Cascade, _Dynamic, CullPlanes[_Cascade], MinExtent);
+            if (Stream) {
+                BindRoot(_CommandList, _SRVHeap, _BindlessMaterials, _MaterialTableSrv,
+                         _BindlessTransforms, _TransformTableSrv);
+                _CommandList->SetGraphicsRootConstantBufferView(0, CascadeCBAddr(_Cascade));
+                _CommandList->SetPipelineState(OpaqueVsBindlessPSO.Get());
+                _CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                const FGpuIndirectDrawTargets Targets{IndirectSignature_.Get(), Stream->IndirectArgs(), Stream->DrawCounts()};
+                IndirectDrawn = GpuRecordIndirectDraws(_CommandList, Stream->Layout(),
+                    GpuPipelineClassOpaqueOneSided, Stream->PoolViews(), Targets, Calls) == GpuIndirectRecordOk;
+                if (_Stats && IndirectDrawn) _Stats->IndirectCalls += Calls;
+            }
+        }
+        if (_Dynamic) Stats[_Cascade].IndirectDynamicCalls = IndirectDrawn ? Calls : 0;
+        else Stats[_Cascade].IndirectStaticCalls = IndirectDrawn ? Calls : 0;
         // Cur/LastMat zeram por CHAMADA de proposito: entre duas fases o chamador troca de DSV
         // e re-liga a root signature, o que invalida as descriptor tables — o primeiro
         // material precisa religar mesmo que seja o mesmo do fim da fase anterior.
@@ -708,6 +733,7 @@ namespace Smile {
         for (size_t k = _Begin; k < _End; ++k) {
             if (_Stats) ++_Stats->Considered;
             const FShadowDrawItem& It = _Items[k];
+            if (IndirectDrawn && It.GpuIndirect) continue;
             if (!CasterVisible(It, _Cascade, MinExtent, _St)) continue;
             ++Drawn;
             const bool AlphaTested = It.Mat && (It.Mat->Constants.AlphaTest != 0);
@@ -738,7 +764,7 @@ namespace Smile {
                                       bool _BindlessTransforms, u32 _TransformTableSrv,
                                       const FExtraCascadeDraw& _ExtraDraw,
                                       FGpuProfiler* _Profiler,
-                                      FDrawSubmitStats* _Stats) {
+                                      FDrawSubmitStats* _Stats, const FIndirectCasters* _Indirect) {
         const bool BindlessMaterials = _BindlessMaterials && BindlessReady() &&
             _MaterialTableSrv != FTextureSRVHeap::kInvalidSlot;
         // Exige o de material LIGADO neste frame, e nao so disponivel: a PSO masked de transform
@@ -746,6 +772,15 @@ namespace Smile {
         // alpha-test lendo uma tabela que ninguem publicou.
         const bool BindlessTransforms = _BindlessTransforms && BindlessMaterials &&
             TransformBindlessReady() && _TransformTableSrv != FTextureSRVHeap::kInvalidSlot;
+        for (u32 C = 0; C < kNumCascades; ++C) {
+            Stats[C].GpuStatic = Stats[C].GpuDynamic = 0;
+            if (_Indirect && _Indirect->Stream) {
+                const auto& Static = _Indirect->Stream->ViewCounters(C * 2);
+                const auto& Dynamic = _Indirect->Stream->ViewCounters(C * 2 + 1);
+                Stats[C].GpuStatic = Static.Valid ? Static.Classify[GpuClassifyIndirect] : 0;
+                Stats[C].GpuDynamic = Dynamic.Valid ? Dynamic.Classify[GpuClassifyIndirect] : 0;
+            }
+        }
         D3D12_VIEWPORT VP{ 0.0f, 0.0f, static_cast<FLOAT>(kResolution),
                            static_cast<FLOAT>(kResolution), 0.0f, 1.0f };
         D3D12_RECT     SC{ 0, 0, static_cast<LONG>(kResolution), static_cast<LONG>(kResolution) };
@@ -791,10 +826,12 @@ namespace Smile {
                 // dinamico, que e a medida que interessa. Sao contiguas, entao nao ha custo.
                 St.SubmittedStatic  = DrawCasters(_CommandList, _SRVHeap, _Items,
                                                   0, FirstDynamic, c, &St,
-                                                  BindlessMaterials, BindlessTransforms, _Stats);
+                                                  BindlessMaterials, BindlessTransforms, _Stats,
+                                                  false, _Indirect, _MaterialTableSrv, _TransformTableSrv);
                 St.SubmittedDynamic = DrawCasters(_CommandList, _SRVHeap, _Items,
                                                   FirstDynamic, _Count, c, nullptr,
-                                                  BindlessMaterials, BindlessTransforms, _Stats);
+                                                  BindlessMaterials, BindlessTransforms, _Stats,
+                                                  true, _Indirect, _MaterialTableSrv, _TransformTableSrv);
                 St.Submitted        = St.SubmittedStatic + St.SubmittedDynamic;
                 LastDynamicCount[c] = St.SubmittedDynamic;
                 if (_ExtraDraw)
@@ -825,7 +862,8 @@ namespace Smile {
             // Copia quando: o mapa estatico foi refeito (o runtime tem de recebe-lo), ha
             // dinamico agora (o runtime precisa voltar a ser so o estatico antes de recebe-lo)
             // ou HAVIA dinamico antes (apagar de onde ele estava).
-            if (StaticRefresh || DynVisible[c] > 0 || LastDynamicCount[c] > 0)
+            if (StaticRefresh || DynVisible[c] > 0 || LastDynamicCount[c] > 0 ||
+                (_Indirect && _Indirect->HasDynamic) || HadGpuDynamic[c])
                 CopyMask |= (1u << c);
             if (CopyMask & (1u << c)) UpdateMask |= (1u << c);
         }
@@ -847,7 +885,8 @@ namespace Smile {
 
                 St.SubmittedStatic = DrawCasters(_CommandList, _SRVHeap, _Items,
                                                  0, FirstDynamic, c, &St,
-                                                 BindlessMaterials, BindlessTransforms, _Stats);
+                                                 BindlessMaterials, BindlessTransforms, _Stats,
+                                                 false, _Indirect, _MaterialTableSrv, _TransformTableSrv);
                 // O terreno e caster estatico por definicao e entra AQUI, no mapa cacheado.
                 // Antes ele redesenhava em toda cascata que acordava — e nas cascatas 2 e 3 da
                 // Bistro ele e praticamente o unico conteudo do mapa.
@@ -883,6 +922,7 @@ namespace Smile {
         // ponto desse caminho e justamente custar zero nesse caso.
         u32 AnyDynamic = 0;
         for (u32 c = 0; c < kNumCascades; ++c) AnyDynamic |= DynVisible[c];
+        if (_Indirect && _Indirect->HasDynamic) AnyDynamic = 1;
         if (AnyDynamic) TransitionArray(_CommandList, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         for (u32 c = 0; c < kNumCascades; ++c) {
             // O escopo abre SEMPRE, inclusive na cascata que nao fez nada. Antes ele ficava
@@ -891,7 +931,7 @@ namespace Smile {
             if (_Profiler) _Profiler->Begin(_CommandList, CascadeScopes[c]);
             FCascadeStats& St = Stats[c];
             St.SubmittedDynamic = 0;
-            if (DynVisible[c] > 0) {
+            if (DynVisible[c] > 0 || (_Indirect && _Indirect->HasDynamic)) {
                 BindRoot(_CommandList, _SRVHeap, BindlessMaterials, _MaterialTableSrv,
                          BindlessTransforms, _TransformTableSrv);
                 auto DSV = DSVHeap.CpuHandle(c);
@@ -899,12 +939,14 @@ namespace Smile {
                 _CommandList->SetGraphicsRootConstantBufferView(0, CascadeCBAddr(c));
                 St.SubmittedDynamic = DrawCasters(_CommandList, _SRVHeap, _Items,
                                                   FirstDynamic, _Count, c, nullptr,
-                                                  BindlessMaterials, BindlessTransforms, _Stats);
+                                                  BindlessMaterials, BindlessTransforms, _Stats,
+                                                  true, _Indirect, _MaterialTableSrv, _TransformTableSrv);
             }
             // Recomposto do retido, nunca acumulado: SubmittedStatic so muda quando o mapa
             // estatico e refeito, e somar o dinamico nele cresceria sem limite.
             St.Submitted = St.SubmittedStatic + St.SubmittedDynamic;
             LastDynamicCount[c] = St.SubmittedDynamic;
+            HadGpuDynamic[c] = _Indirect && _Indirect->HasDynamic;
             if (_Profiler) _Profiler->End(_CommandList);
         }
 

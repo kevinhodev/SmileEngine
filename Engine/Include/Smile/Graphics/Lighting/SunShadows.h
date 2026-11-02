@@ -16,6 +16,7 @@ namespace Smile {
     class FGpuProfiler;
     class FGpuMesh;
     class FMaterial;
+    class FGpuIndirectMainView;
 
     struct alignas(256) CSMConstants {
         Mat44 WorldToShadow[4];  // 4*64 = 256 bytes
@@ -71,6 +72,7 @@ namespace Smile {
             // Linha da tabela canonica. So e preenchida quando o A/B bindless esta ligado;
             // opacos nao a consomem, masked publica pelo root param b4.
             u32                       MaterialRow = 0;
+            bool                      GpuIndirect = false;
         };
 
         // Contadores por cascata. Existem para MEDIR: a decisao de separar casters em
@@ -91,6 +93,9 @@ namespace Smile {
             // nao refazem o estatico.
             u32  SubmittedStatic  = 0;
             u32  SubmittedDynamic = 0; // redesenhado todo frame, seja qual for a taxa do cache
+            // Submitted* count CPU draws; GPU counts are delayed telemetry, never a cache decision.
+            u32 GpuStatic = 0, GpuDynamic = 0;
+            u32 IndirectStaticCalls = 0, IndirectDynamicCalls = 0;
             u32  CulledPlanes     = 0; // fora do volume da fatia em espaco de luz
             u32  CulledSize       = 0; // menores que MinCasterTexels
             // Bit 0 = frame mais recente. Deslocado uma vez por frame no UpdatePerFrame,
@@ -129,6 +134,14 @@ namespace Smile {
         bool TransformBindlessReady() const {
             return BindlessReady() && OpaqueVsBindlessPSO && MaskedVsBindlessPSO;
         }
+        ID3D12CommandSignature* IndirectSignature() const { return IndirectSignature_.Get(); }
+
+        struct FIndirectCasters {
+            // Builds a stream; this pass restores its own root/PSO before ExecuteIndirect.
+            std::function<const FGpuIndirectMainView*(u32, bool, const Vec4*, f32)> Build;
+            const FGpuIndirectMainView* Stream = nullptr;
+            bool HasStatic = false, HasDynamic = false;
+        };
 
         // StaticCastersVersion vem do FScene: muda quando o CONTEUDO do mapa estatico muda
         // (estatico se move, aparece, some, e ocultado, ou troca de mobilidade). E o sinal que
@@ -150,7 +163,8 @@ namespace Smile {
                              bool BindlessTransforms, u32 TransformTableSrv,
                              const FExtraCascadeDraw& ExtraDraw = {},
                              FGpuProfiler* Profiler = nullptr,
-                             FDrawSubmitStats* Stats = nullptr);
+                             FDrawSubmitStats* Stats = nullptr,
+                             const FIndirectCasters* Indirect = nullptr);
 
         void EnsureReadable(ID3D12GraphicsCommandList* CommandList);
         // Leitura tambem em compute (volumetric fog): PIXEL | NON_PIXEL.
@@ -180,6 +194,7 @@ namespace Smile {
         // Cache de cascatas distantes (round-robin) + filtro de caster pequeno + bias por cascata.
         void SetCascadeCache(bool On)   { CacheEnabled = On; InvalidateCache(); }
         bool GetCascadeCache() const    { return CacheEnabled; }
+        u32 StaticRefreshBits() const   { return StaticRefreshMask; }
         void SetMinCasterTexels(f32 T)  { MinCasterTexels = T; }
         f32  GetMinCasterTexels() const { return MinCasterTexels; }
         void SetCascadeBiasScale(u32 C, f32 S) { if (C < kNumCascades) CascadeBiasScale[C] = S; }
@@ -214,7 +229,9 @@ namespace Smile {
                          // silencio e o Stats caia no default. Foi o que aconteceu no caminho
                          // com cache, onde o flag virou `(_Stats != nullptr)` e as estatisticas
                          // da fase estatica sumiam. Sem default, vira erro de arity.
-                         bool BindlessTransforms, FDrawSubmitStats* Stats);
+                         bool BindlessTransforms, FDrawSubmitStats* Stats,
+                         bool Dynamic, const FIndirectCasters* Indirect, u32 MaterialTableSrv,
+                         u32 TransformTableSrv);
         // `TransformTableSrv` e o descritor da coluna Transform da tabela canonica; kInvalidSlot
         // significa "sem tabela", e nesse caso o caminho de transform cai no classico inteiro.
         void BindRoot(ID3D12GraphicsCommandList* CommandList, FTextureSRVHeap& SRVHeap,
@@ -247,6 +264,7 @@ namespace Smile {
         D3D12_RESOURCE_STATES                       StaticState = D3D12_RESOURCE_STATE_DEPTH_WRITE;
 
         Microsoft::WRL::ComPtr<ID3D12RootSignature> RootSig;
+        Microsoft::WRL::ComPtr<ID3D12CommandSignature> IndirectSignature_;
         Microsoft::WRL::ComPtr<ID3D12PipelineState> OpaquePSO; 
         Microsoft::WRL::ComPtr<ID3D12PipelineState> MaskedPSO; 
         Microsoft::WRL::ComPtr<ID3D12PipelineState> MaskedBindlessPSO;
@@ -321,6 +339,7 @@ namespace Smile {
         // sao 0 e antes tambem eram, e o estatico nao mudou, o alvo de runtime ja esta certo e
         // a cascata nao custa NADA — nem a copia. E o caso da cena 100% estatica.
         u32  LastDynamicCount[kNumCascades] = {};
+        bool HadGpuDynamic[kNumCascades] = {};
         // Sol girando rapido demais para qualquer cache sobreviver a um frame: manter o mapa
         // estatico so paga custo sem colher nada, entao ele e abandonado e o passe volta a
         // rasterizar tudo direto no alvo de runtime — exatamente o caminho de antes do cache.

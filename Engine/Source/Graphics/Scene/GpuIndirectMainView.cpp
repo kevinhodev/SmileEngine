@@ -32,8 +32,8 @@ namespace Smile {
         constexpr FPasso kClassify { 6u, 4u, 10u, 2u };
         constexpr FPasso kScatter  { 12u, 6u, 18u, 3u };
         constexpr FPasso kFinalize { 21u, 6u, 27u, 2u };
-        constexpr FPasso kCull     { 29u, 2u, 31u, 1u };
-        constexpr u32 kDescriptorsPerSlot = 32u;
+        constexpr FPasso kCull     { 29u, 3u, 32u, 1u };
+        constexpr u32 kDescriptorsPerSlot = 33u;
         static_assert(kExpand.Uav == kExpand.Srv + kExpand.NumSrv &&
                       kClassify.Srv == kExpand.Uav + kExpand.NumUav &&
                       kClassify.Uav == kClassify.Srv + kClassify.NumSrv &&
@@ -54,9 +54,13 @@ namespace Smile {
             Mat44 ViewProjection;
             u32 Outputs, BoundsCapacity, Frustum, Occlusion;
             f32 Width, Height, Mips, Bias;
+            std::array<Vec4, 6> Planes;
+            u32 Shadow, PlaneCount, Mobility, ForcedDynamicSlot;
+            f32 MinCasterExtent, Pad[3];
         };
-        static_assert(sizeof(FCullConstants) == 96 && offsetof(FCullConstants, Outputs) == 64 &&
-                      offsetof(FCullConstants, Width) == 80);
+        static_assert(sizeof(FCullConstants) == 224 && offsetof(FCullConstants, Outputs) == 64 &&
+                      offsetof(FCullConstants, Width) == 80 && offsetof(FCullConstants, Planes) == 96 &&
+                      offsetof(FCullConstants, Shadow) == 192 && offsetof(FCullConstants, MinCasterExtent) == 208);
 
         constexpr u64 kStatusBytes   = 2u * sizeof(u32);
         constexpr u64 kExpandBytes   = GpuExpandCounterCount * sizeof(u32);
@@ -99,7 +103,11 @@ namespace Smile {
         }
     }
 
-    void FGpuIndirectMainView::Initialize(ID3D12Device* _Device) {
+    void FGpuIndirectMainView::Initialize(ID3D12Device* _Device, u32 _PassCapacity, const char* _Prefix) {
+        if (Built_ || _PassCapacity < 2 || _PassCapacity > kMaxPasses)
+            throw std::invalid_argument("indirect pass capacity must be [2,64], before Setup");
+        PassCapacity_ = _PassCapacity;
+        ResourcePrefix_ = _Prefix;
         Initialized_ = false;
         ExpandPipeline_.Initialize(_Device, "ExpandInstanceRanges.cs_6_0.cso", kExpand.NumSrv,
                                    kExpand.NumUav);
@@ -130,31 +138,32 @@ namespace Smile {
             if (GpuClassifyBatchBufferSlots(_PoolCount, Lotes) != GpuClassifyPreflightOk) Lotes = 0;
             const u32 LinhasDeLote = std::max(Lotes, 1u);
 
+            auto Name = [&](const char* Suffix) { return ResourcePrefix_ + Suffix; };
             CandidateStorage_.Create(_Device, _SRVHeap, sizeof(FGpuCandidateId), Slots,
-                                     "GpuMainViewCandidates");
+                                     Name("Candidates").c_str());
             RangeStorage_.Create(_Device, _SRVHeap, sizeof(FInstanceRange), kRangeCapacity,
-                                 "GpuMainViewRanges");
-            BaseStorage_.Create(_Device, _SRVHeap, sizeof(u32), kRangeCapacity, "GpuMainViewRangeBases");
+                                 Name("Ranges").c_str());
+            BaseStorage_.Create(_Device, _SRVHeap, sizeof(u32), kRangeCapacity, Name("RangeBases").c_str());
             RegionStorage_.Create(_Device, _SRVHeap, sizeof(FGpuIndirectRegion), LinhasDeLote,
-                                  "GpuMainViewRegions");
+                                  Name("Regions").c_str());
 
             // Cada um NASCE no seu estado de repouso: a primeira barreira da primeira cadeia parte dele.
             auto Uav = [&](u64 _Bytes, D3D12_RESOURCE_STATES _Repouso, const char* _Rotulo) {
                 return GpuResources::CreateBuffer(_Device, _Bytes,
                                                   D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, _Repouso,
-                                                  EVramCategory::Misc, _Rotulo);
+                                                  EVramCategory::Misc, Name(_Rotulo).c_str());
             };
             const u64 BytesDeLote = static_cast<u64>(LinhasDeLote) * sizeof(u32);
             ExpandedSlots_    = Uav(static_cast<u64>(Slots) * sizeof(u32), kExpandedRestState,
-                                    "GpuMainViewExpandedSlots");
-            ExpandCounters_   = Uav(kExpandBytes, kCountersRestState, "GpuMainViewExpandCounters");
-            BatchCounts_      = Uav(BytesDeLote, kBatchRestState, "GpuMainViewBatchCounts");
-            ClassifyCounters_ = Uav(kClassifyBytes, kCountersRestState, "GpuMainViewClassifyCounters");
-            IndirectArgs_     = Uav(GpuScatterArgsBytes(Slots), kArgsRestState, "GpuMainViewIndirectArgs");
-            BatchCursors_     = Uav(BytesDeLote, kBatchRestState, "GpuMainViewBatchCursors");
-            ScatterCounters_  = Uav(kScatterBytes, kCountersRestState, "GpuMainViewScatterCounters");
-            DrawCounts_       = Uav(BytesDeLote, kDrawCountsRestState, "GpuMainViewDrawCounts");
-            Status_           = Uav(kStatusBytes, kCountersRestState, "GpuMainViewStatus");
+                                    "ExpandedSlots");
+            ExpandCounters_   = Uav(kExpandBytes, kCountersRestState, "ExpandCounters");
+            BatchCounts_      = Uav(BytesDeLote, kBatchRestState, "BatchCounts");
+            ClassifyCounters_ = Uav(kClassifyBytes, kCountersRestState, "ClassifyCounters");
+            IndirectArgs_     = Uav(GpuScatterArgsBytes(Slots), kArgsRestState, "IndirectArgs");
+            BatchCursors_     = Uav(BytesDeLote, kBatchRestState, "BatchCursors");
+            ScatterCounters_  = Uav(kScatterBytes, kCountersRestState, "ScatterCounters");
+            DrawCounts_       = Uav(BytesDeLote, kDrawCountsRestState, "DrawCounts");
+            Status_           = Uav(kStatusBytes, kCountersRestState, "Status");
 
             // Zeros do tamanho do maior acumulador: o reset copia daqui. Conteudo imutavel, entao um so
             // serve os dois frame slots.
@@ -163,11 +172,11 @@ namespace Smile {
             std::memset(Zeros_.Mapped, 0, static_cast<size_t>(BytesDeZero));
 
             ConstantBuffers_ = GpuResources::CreateUploadBuffer(_Device, sizeof(FCullConstants),
-                                                                kCbsPerSlot * kFrameSlots * 2, true);
+                                                                kCbsPerSlot * kFrameSlots * PassCapacity_, true);
             std::memset(ConstantBuffers_.Mapped, 0,
                         static_cast<size_t>(ConstantBuffers_.SliceBytes * ConstantBuffers_.SliceCount));
 
-            Readback_ = GpuResources::CreateReadbackBuffer(_Device, kReadbackPerSlot * kFrameSlots * 2);
+            Readback_ = GpuResources::CreateReadbackBuffer(_Device, kReadbackPerSlot * kFrameSlots * PassCapacity_);
             u8* Mapeado = nullptr;
             SMILE_HR(Readback_->Map(0, nullptr, reinterpret_cast<void**>(&Mapeado)));
             ReadbackMapped_ = Mapeado;
@@ -185,7 +194,8 @@ namespace Smile {
                 _Device->CreateUnorderedAccessView(_R, nullptr, &D, _SRVHeap.CpuHandle(_Indice));
             };
             const u32 Dword = sizeof(u32);
-            for (u32& Base : DescriptorBase_) {
+            for (u32 Bank = 0; Bank < kFrameSlots * PassCapacity_; ++Bank) {
+                u32& Base = DescriptorBase_[Bank];
                 Base = _SRVHeap.Allocate(kDescriptorsPerSlot);
                 UavView(ExpandedSlots_.Get(), Slots, Dword, Base + kExpand.Uav + 0u);
                 UavView(ExpandCounters_.Get(), GpuExpandCounterCount, Dword, Base + kExpand.Uav + 1u);
@@ -264,6 +274,9 @@ namespace Smile {
         ReadbackMapped_ = nullptr;
         ReadbackPending_.fill(false);
         LastGpuCounters_ = {};
+        ViewCounters_ = {};
+        ViewsPrepared_ = false;
+        RecordedViews_ = 0;
         // O teto sai junto: a lista da cena descrevia buffers que nao existem mais. A fonte de versoes do
         // layout NAO: ela vive pela vida do objeto, para nenhuma tabela antiga coincidir com um layout novo.
         Candidates_.Reset();
@@ -298,6 +311,8 @@ namespace Smile {
         Prepared_     = false;
         PreparedList_ = nullptr;
         LateList_     = nullptr;
+        ViewsPrepared_ = false;
+        RecordedViews_ = 0;
         if (!Built_) return Refuse(GpuMainViewNotBuilt);
         if (!_CommandList) return Refuse(GpuMainViewNoCommandList);
 
@@ -345,6 +360,7 @@ namespace Smile {
         PreparedPools_   = NumPools;
         PreparedList_    = _CommandList;
         Prepared_        = true;
+        ViewsPrepared_   = true;
         return GpuMainViewOk;
     }
 
@@ -359,6 +375,7 @@ namespace Smile {
         std::memcpy(C.Classify.data(), P + kReadClassify, kClassifyBytes);
         std::memcpy(C.Scatter.data(), P + kReadScatter, kScatterBytes);
         LastGpuCounters_         = C;
+        ViewCounters_[_Slot / kFrameSlots] = C;
         ReadbackPending_[_Slot] = false;
     }
 
@@ -368,8 +385,41 @@ namespace Smile {
                                      const FGpuSceneInstanceTable& _Instances,
                                      std::span<const FGpuIndirectPassSignature> _Passes,
                                      const FGpuMainViewCull* _Cull, bool _Late) noexcept {
+        if (RecordedViews_ != 0) return Refuse(GpuMainViewNotPrepared);
+        ViewsPrepared_ = false;
+        return RecordImpl(_CommandList, _FrameSlot, _SRVHeap, _Materials, _Meshes, _Instances,
+                          _Passes, _Cull, _Late, _Late ? 1u : 0u);
+    }
+
+    void FGpuIndirectMainView::CollectFrame(u32 _FrameSlot) noexcept {
+        for (u32 View = 0; View < PassCapacity_; ++View)
+            CollectGpuCounters((_FrameSlot % kFrameSlots) + View * kFrameSlots);
+    }
+
+    u32 FGpuIndirectMainView::RecordView(ID3D12GraphicsCommandList* _List, u32 _Slot, u32 _View,
+        FTextureSRVHeap& _Heap, const FGpuMaterialTable& _Materials, const FGpuMeshTable& _Meshes,
+        const FGpuSceneInstanceTable& _Instances, std::span<const FGpuIndirectPassSignature> _Passes,
+        const FGpuMainViewCull& _Cull) noexcept {
+        if (!ViewsPrepared_ || _View >= PassCapacity_ || !_List || _List != PreparedList_ ||
+            (RecordedViews_ & (1ull << _View)) != 0 ||
+            (RecordedViews_ != 0 && ViewsFrameSlot_ != _Slot % kFrameSlots))
+            return Refuse(GpuMainViewNotPrepared);
+        Prepared_ = true;
+        const u32 Result = RecordImpl(_List, _Slot, _Heap, _Materials, _Meshes, _Instances,
+                                      _Passes, &_Cull, false, _View);
+        if (Result == GpuMainViewOk) {
+            RecordedViews_ |= 1ull << _View;
+            ViewsFrameSlot_ = _Slot % kFrameSlots;
+        }
+        return Result;
+    }
+
+    u32 FGpuIndirectMainView::RecordImpl(ID3D12GraphicsCommandList* _CommandList, u32 _FrameSlot,
+        FTextureSRVHeap& _SRVHeap, const FGpuMaterialTable& _Materials, const FGpuMeshTable& _Meshes,
+        const FGpuSceneInstanceTable& _Instances, std::span<const FGpuIndirectPassSignature> _Passes,
+        const FGpuMainViewCull* _Cull, bool _Late, u32 _View) noexcept {
         const u32 Slot = _FrameSlot % kFrameSlots;
-        const u32 Bank = Slot + (_Late ? kFrameSlots : 0u);
+        const u32 Bank = Slot + _View * kFrameSlots;
         // O uso anterior deste slot ja executou — o BeginFrame esperou a fence dele —, entao o readback
         // que ele gravou esta completo. Telemetria: nada abaixo o consulta.
         CollectGpuCounters(Bank);
@@ -383,6 +433,9 @@ namespace Smile {
         if (_Cull && (_Instances.BoundsSrv() == kInvalidSlot ||
             (_Cull->Occlusion && (_Cull->HzbSrv == kInvalidSlot || !_Cull->Mips || !_Cull->Width || !_Cull->Height))))
             return Refuse(GpuMainViewNotBuilt);
+        if (_Cull && (_Cull->PlaneCount > 6 || _Cull->Mobility > 2 ||
+            (_Cull->Mobility != 0 && _Cull->PlaneCount == 0)))
+            return Refuse(GpuMainViewNotPrepared);
 
         // ---- PORTAS: todas antes do primeiro comando da cadeia ----
 
@@ -494,9 +547,12 @@ namespace Smile {
             const FCullConstants C{ _Cull->ViewProjection, Saidas, _Instances.Capacity(),
                 _Cull->Frustum ? 1u : 0u, _Cull->Occlusion ? 1u : 0u,
                 static_cast<f32>(_Cull->Width), static_cast<f32>(_Cull->Height),
-                static_cast<f32>(_Cull->Mips), 1e-5f };
+                static_cast<f32>(_Cull->Mips), 1e-5f, _Cull->Planes,
+                _Cull->PlaneCount ? 1u : 0u, _Cull->PlaneCount, _Cull->Mobility,
+                _Cull->ForcedDynamicSlot, _Cull->MinCasterExtent, {} };
             std::memcpy(ConstantBuffers_.Slice(CbBase + kCbCull), &C, sizeof(C));
             Copiar(kCull.Srv, _Instances.BoundsSrv());
+            Copiar(kCull.Srv + 2u, MetaSrv);
             if (_Cull->Occlusion) Copiar(kCull.Srv + 1u, _Cull->HzbSrv);
         }
 
@@ -645,11 +701,11 @@ namespace Smile {
     }
 
     u64 FGpuIndirectMainView::ReadbackBytes() const {
-        return Readback_ ? kReadbackPerSlot * kFrameSlots * 2 : 0u;
+        return Readback_ ? kReadbackPerSlot * kFrameSlots * PassCapacity_ : 0u;
     }
 
     u32 FGpuIndirectMainView::DescriptorCount() const {
         // Os quatro SRVs dos buffers que sobem, e a tabela de cada frame slot.
-        return Built_ ? 4u + kDescriptorsPerSlot * kFrameSlots * 2 : 0u;
+        return Built_ ? 4u + kDescriptorsPerSlot * kFrameSlots * PassCapacity_ : 0u;
     }
 }

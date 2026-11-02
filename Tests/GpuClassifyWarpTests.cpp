@@ -2654,7 +2654,8 @@ int main() try {
             Check(GpuClassifyOutcomeIsCanary(O) ==
                       (O != GpuClassifyIndirect && O != GpuClassifyNotEligible &&
                        O != GpuClassifyMeshUnusable && O != GpuClassifyFrustumRejected &&
-                       O != GpuClassifyOcclusionRejected),
+                       O != GpuClassifyOcclusionRejected && O != GpuClassifyPassRejected &&
+                       O != GpuClassifySizeRejected),
                   std::string("particao politica/canario em ") + NomeDesfecho(O));
     }
 

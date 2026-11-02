@@ -1096,6 +1096,7 @@ namespace Smile {
         // a visao raster CPU-driven; HiZ e os historicos CPU ja derivam desta fonte na Fase 2.
         FGpuSceneInstanceTable InstanceTable;
         FGpuIndirectMainView   IndirectMainView;
+        FGpuIndirectMainView   IndirectSun;
 
         FRaytracingScene RaytracingScene;
         // Recursos neutros quando nao existe volume DDGI.
@@ -1182,6 +1183,7 @@ namespace Smile {
         // Submissao indireta do main view (Fase 5), desligada por default para preservar o A/B.
         bool              UseGpuIndirectMainView = false;
         bool              UseGpuCulling = false;
+        bool              UseGpuIndirectSun = false;
 
         FHiZOcclusion     HiZ; // occlusion culling HZB (build + teste + readback ring)
         bool              UseOcclusionCulling = true;

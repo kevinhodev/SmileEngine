@@ -94,7 +94,9 @@ void main() {
                                  K == SMILE_CLASSIFY_NOT_ELIGIBLE ||
                                  K == SMILE_CLASSIFY_MESH_UNUSABLE ||
                                  K == SMILE_CLASSIFY_FRUSTUM_REJECTED ||
-                                 K == SMILE_CLASSIFY_OCCLUSION_REJECTED;
+                                 K == SMILE_CLASSIFY_OCCLUSION_REJECTED ||
+                                 K == SMILE_CLASSIFY_PASS_REJECTED ||
+                                 K == SMILE_CLASSIFY_SIZE_REJECTED;
         if (!MantemFrame && ClassifyCounters[K] != 0u)
             Motivo |= SMILE_FINALIZE_CLASSIFY_CANARY;
     }

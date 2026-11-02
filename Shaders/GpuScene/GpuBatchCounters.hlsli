@@ -32,7 +32,9 @@
 #define SMILE_CLASSIFY_OVERFLOW            8u
 #define SMILE_CLASSIFY_FRUSTUM_REJECTED    9u
 #define SMILE_CLASSIFY_OCCLUSION_REJECTED  10u
-#define SMILE_CLASSIFY_OUTCOME_COUNT       11u
+#define SMILE_CLASSIFY_PASS_REJECTED       11u
+#define SMILE_CLASSIFY_SIZE_REJECTED       12u
+#define SMILE_CLASSIFY_OUTCOME_COUNT       13u
 
 // A REGIAO de um lote em `IndirectArgs`: `[Offset, Offset + Capacity)`. Espelha FGpuIndirectRegion.
 //

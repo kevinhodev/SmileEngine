@@ -68,6 +68,8 @@ GpuClassifyResult GpuClassifyOne(uint _Slot, uint _MetaCount, uint _MaterialCoun
 
     if (_Slot == SMILE_CULL_FRUSTUM_ID) { R.Outcome = SMILE_CLASSIFY_FRUSTUM_REJECTED; return R; }
     if (_Slot == SMILE_CULL_OCCLUSION_ID) { R.Outcome = SMILE_CLASSIFY_OCCLUSION_REJECTED; return R; }
+    if (_Slot == 0xFFFFFFFCu) { R.Outcome = SMILE_CLASSIFY_PASS_REJECTED; return R; }
+    if (_Slot == 0xFFFFFFFBu) { R.Outcome = SMILE_CLASSIFY_SIZE_REJECTED; return R; }
     if (_Slot == SMILE_CLASSIFY_NO_SLOT_ID) { R.Outcome = SMILE_CLASSIFY_NO_SLOT;      return R; }
     if (_Slot >= _MetaCount)                { R.Outcome = SMILE_CLASSIFY_INVALID_SLOT; return R; }
 

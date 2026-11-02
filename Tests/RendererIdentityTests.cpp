@@ -462,6 +462,51 @@ int wmain(int Argc, wchar_t** Argv) try {
             Settings.SetGpuCulling(false);
             Settings.SetGpuIndirectMainView(false);
 
+            Settings.SetUseSunShadows(true);
+            Settings.SetShadowCascadeCache(false);
+            Settings.SetGpuIndirectSun(true);
+            Require(Settings.GetGpuIndirectSun(), "GPU sun stream unavailable");
+            Frames(R, 6);
+            Require(R.CpuStats().GpuSunActive && R.CpuStats().GpuSunLastReason == 0 &&
+                R.CpuStats().GpuSunValidViews >= 4 && R.CpuStats().GpuSunReason == 0,
+                "sun stream did not execute four valid cascade views");
+            const auto SunPass = static_cast<u32>(ESubmitPass::SunShadows);
+            Require(R.CpuStats().Passes[SunPass].IndirectCalls > 0, "sun stream never reached ExecuteIndirect");
+            Settings.SetShadowCascadeCache(true);
+            Frames(R, 6);
+            const u64 CachedChains = R.CpuStats().GpuSunChains;
+            Frames(R, 4);
+            Require(R.CpuStats().SunRefreshMask == 0 && R.CpuStats().GpuSunChains == CachedChains &&
+                R.CpuStats().Passes[SunPass].IndirectCalls == 0,
+                "GPU sun stream broke idle static CSM cache");
+            FRenderable* MovingCaster = nullptr;
+            for (auto& Candidate : Scene.Renderables()) {
+                if (Candidate.Visible && !Candidate.RaytracingOnly && Candidate.Mesh && Candidate.Material &&
+                    !Candidate.Material->Blend && !Candidate.Material->IsTwoSidedForRT()) {
+                    MovingCaster = &Candidate; break;
+                }
+            }
+            Require(MovingCaster != nullptr, "test requires an opaque one-sided dynamic caster");
+            const u64 MovingId = MovingCaster->Id;
+            MovingCaster->Mobility = EMobility::Dynamic;
+            Scene.BumpStaticCastersVersion(static_cast<u32>(Scene.IndexOfRenderable(MovingId)));
+            Frames(R, 6);
+            Require(R.CpuStats().Passes[SunPass].IndirectCalls > 0 && R.CpuStats().GpuSunValidViews == 8 &&
+                R.CpuStats().GpuSunReason == 0, "dynamic CSM views did not execute");
+            MovingCaster->Transform.Position.X += 2.0f;
+            MovingCaster->RefreshWorldBounds();
+            Scene.BumpTransformsVersion(static_cast<u32>(Scene.IndexOfRenderable(MovingId)));
+            Frames(R, 4);
+            Require(R.CpuStats().GpuSunReason == 0, "moving dynamic caster invalidated stream");
+            MovingCaster->Mobility = EMobility::Static;
+            Scene.BumpStaticCastersVersion(static_cast<u32>(Scene.IndexOfRenderable(MovingId)));
+            Frames(R, 6);
+            const u64 Settled = R.CpuStats().GpuSunChains;
+            Frames(R, 4);
+            Require(R.CpuStats().GpuSunChains == Settled && R.CpuStats().SunRefreshMask == 0,
+                "removing last dynamic caster left CSM updating forever");
+            Settings.SetGpuIndirectSun(false);
+
             Settings.SetBindlessTransforms(false);
             Settings.SetBindlessMaterials(false);
         }

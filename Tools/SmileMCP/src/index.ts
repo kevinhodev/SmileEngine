@@ -217,6 +217,7 @@ function summarizeProfile(snapshots: ProfileSnapshot[], includeSamples: boolean)
           uploadBytes: cpuStats.at(-1)?.indirectMainView.uploadBytes ?? null,
           readbackBytes: cpuStats.at(-1)?.indirectMainView.readbackBytes ?? null,
         },
+        sunIndirect: cpuStats.at(-1)?.sunIndirect ?? null,
         passes: [...passKeys].map((key) => {
           const rows = cpuStats
             .map((cpu) => cpu.passes.find((pass) => pass.key === key))
@@ -955,6 +956,9 @@ server.registerTool(
         ),
       gpuCulling: z.boolean().nullish().describe(
         "Fase 6: frustum GPU antes do depth e HZB do frame atual antes do G-buffer. Exige gpuIndirectMainView; readback serve somente a telemetria.",
+      ),
+      gpuIndirectSun: z.boolean().nullish().describe(
+        "A/B Fase 7: CSM opaco por ExecuteIndirect; preserva cache estatico. Exige material/transform bindless. Primeiro uso aloca buffers sob dreno de editor.",
       ),
       frustumCulling: z.boolean().nullish().describe("Ativa o teste de frustum no braço corrente."),
       occlusionCulling: z.boolean().nullish().describe("Ativa HiZ: atual na GPU ou legado por readback no braço CPU."),

@@ -1737,6 +1737,11 @@ comportamento conservador.
 
 ## Fase 7 — Pass masks, shadows, alpha test e fallback endurecido
 
+> **2026-11-01 — em implementação, não promovida.** A primeira fatia adiciona streams indiretos
+> opt-in para casters opacos one-sided do CSM, preservando o cache estático. Lista CPU integral,
+> sombras locais, pass masks compartilhadas e masked/two-sided ainda estão pendentes. Contratos,
+> evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
+
 ### Objetivo
 
 Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline completo.

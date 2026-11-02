@@ -108,6 +108,8 @@ function snapshotValido() {
       instanceTable: { rows: 8, residentBytes: 23040, stagingBytes: 46080,
                        rowsDirty: 0, bytesDirty: 0, copyRegions: 0, rowsScanned: 0,
                        bytesUploadedTotal: 1440 },
+      sunIndirect: { active: false, chainsRecorded: 0, lastReason: 0, validViews: 0, gpuReason: 0,
+        staticRefreshMask: 0, residentBytes: 0, stagingBytes: 0, uploadBytes: 0, readbackBytes: 0 },
       indirectMainView: {
         active: true, chainsRecorded: 9, lastReason: 0, lastDetail: 0,
         outputs: 8, commands: 4, countersValid: true, gpuStatus: 1, gpuReason: 0,
@@ -150,7 +152,7 @@ async function comEditorFalso(payload, body) {
               // que ele queria provar.
               payload.replace("__ID__", JSON.stringify(pedido.id))
             : JSON.stringify({
-                version: 15,
+                version: 16,
                 id: pedido.id,
                 ok: true,
                 result: typeof payload === "function" ? payload(pedido) : payload,
@@ -254,7 +256,7 @@ for (const campo of ["capacity", "live", "retired", "exhausted"]) {
 //     para ele aqui -- o que chega no lugar e null, ja coberto acima.
 {
   const cru =
-    '{"version":15,"id":__ID__,"ok":true,"result":' +
+    '{"version":16,"id":__ID__,"ok":true,"result":' +
     JSON.stringify(snapshotValido()).replace('"capacity":8', '"capacity":1e400') +
     "}";
   await esperaErro(cru, "capacity", "capacity = 1e400 (Infinity na borda JSON)");
@@ -382,6 +384,22 @@ for (const campo of ["chainsRecorded", "residentBytes", "stagingBytes", "uploadB
   const p = snapshotValido();
   delete p.cpu.passes[0].key;
   await esperaErro(p, "passes", "passe sem chave");
+}
+
+for (const key of ["active", "chainsRecorded", "lastReason", "validViews", "gpuReason", "staticRefreshMask",
+                   "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes"]) {
+  const p = snapshotValido(); delete p.cpu.sunIndirect[key];
+  await esperaErro(p, key, `sunIndirect.${key} ausente`);
+}
+for (const key of ["chainsRecorded", "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes"]) {
+  const p = snapshotValido(); p.cpu.sunIndirect[key] = 2 ** 32;
+  await esperaOk(p, `sunIndirect.${key} acima de u32 ainda exato`);
+  p.cpu.sunIndirect[key] = Number.MAX_SAFE_INTEGER + 1;
+  await esperaErro(p, key, `sunIndirect.${key} inexato`);
+}
+for (const key of ["lastReason", "validViews", "gpuReason", "staticRefreshMask"]) {
+  const p = snapshotValido(); p.cpu.sunIndirect[key] = 2 ** 32;
+  await esperaErro(p, key, `sunIndirect.${key} acima de u32`);
 }
 
 // 7b. Estado IMPOSSIVEL: os draws COM material — pela tabela ou pelo bind por item — nao podem

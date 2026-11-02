@@ -860,6 +860,8 @@ namespace Smile {
             UseGpuIndirectMainView && GpuIndirectMainViewReady() &&
             IndirectMainView.Prepare(SceneState->Scene, MeshTable,
                                      Backend->DirectQueue.List()) == GpuMainViewOk;
+        const bool SunPrepared = UseGpuIndirectSun && UseSunShadows && Settings().GetGpuIndirectSun() &&
+            IndirectSun.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List()) == GpuMainViewOk;
 
         // RECONCILIACAO do ObjectCB, ANTES de abrir a command list (Fase 4).
         //
@@ -894,6 +896,7 @@ namespace Smile {
         }
 
         Backend->DirectQueue.BeginFrame();
+        IndirectSun.CollectFrame(Backend->DirectQueue.FrameIndex());
 
         Backend->DirectProfiler.BeginFrame(Backend->DirectQueue.FrameIndex(),
                                            FrameState->FrameIndex);
@@ -981,6 +984,7 @@ namespace Smile {
         FPassContext Ctx = MakePassContext(Modes, Policy, Vw, Lt, Amb, FrameSlot);
         Ctx.GpuIndirectMainView = IndirectActive;
         Ctx.GpuCulling = IndirectActive && UseGpuCulling;
+        Ctx.GpuIndirectSun = SunPrepared;
         // Aliases sobre o contexto — NAO copias. Sobrevivem a migracao porque os poucos blocos que
         // continuam inline aqui embaixo sao estrutura de FRAME, nao passe: a espera do fence da
         // fila assincrona, o clear dos alvos de instrumentacao e os dois ganchos de debug. Nenhum
@@ -1174,6 +1178,21 @@ namespace Smile {
         CpuStatsBuilding.GpuIndirectStagingBytes  = IndirectMainView.StagingBytes();
         CpuStatsBuilding.GpuIndirectUploadBytes   = IndirectMainView.UploadBytes();
         CpuStatsBuilding.GpuIndirectReadbackBytes = IndirectMainView.ReadbackBytes();
+        CpuStatsBuilding.GpuSunActive = Ctx.GpuIndirectSun;
+        CpuStatsBuilding.GpuSunChains = IndirectSun.Stats().ChainsRecorded;
+        CpuStatsBuilding.GpuSunLastReason = IndirectSun.Stats().LastReason;
+        CpuStatsBuilding.GpuSunValidViews = CpuStatsBuilding.GpuSunReason = 0;
+        for (u32 View = 0; View < 8; ++View) {
+            const auto& Counters = IndirectSun.ViewCounters(View);
+            if (!Counters.Valid) continue;
+            ++CpuStatsBuilding.GpuSunValidViews;
+            CpuStatsBuilding.GpuSunReason |= Counters.Reason;
+        }
+        CpuStatsBuilding.SunRefreshMask = SunShadows.StaticRefreshBits();
+        CpuStatsBuilding.GpuSunResident = IndirectSun.ResidentBytes();
+        CpuStatsBuilding.GpuSunStaging = IndirectSun.StagingBytes();
+        CpuStatsBuilding.GpuSunUpload = IndirectSun.UploadBytes();
+        CpuStatsBuilding.GpuSunReadback = IndirectSun.ReadbackBytes();
         // Antes do ++ do FrameIndex la embaixo: aqui ele ainda e o indice do frame que acabou
         // de ser submetido, que e exatamente o frame que estes numeros descrevem.
         CpuStatsBuilding.SourceFrameIndex = FrameState->FrameIndex;

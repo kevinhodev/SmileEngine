@@ -73,6 +73,7 @@ namespace SmileEditor {
         Out.BindlessTransformsAvailable = Settings.BindlessTransformsAvailable();
         Out.GpuIndirectMainView          = Settings.GetGpuIndirectMainView();
         Out.GpuCulling                   = Settings.GetGpuCulling();
+        Out.GpuIndirectSun               = Settings.GetGpuIndirectSun();
         Out.FrustumCulling               = Settings.GetFrustumCulling();
         Out.OcclusionCulling             = Settings.GetOcclusionCulling();
         Out.GpuIndirectMainViewAvailable = Settings.GpuIndirectMainViewAvailable();
@@ -287,6 +288,7 @@ namespace SmileEditor {
                 Settings.SetGpuIndirectMainView(*_Overrides.GpuIndirectMainView);
             if (_Overrides.GpuCulling)
                 Settings.SetGpuCulling(*_Overrides.GpuCulling);
+            if (_Overrides.GpuIndirectSun) Settings.SetGpuIndirectSun(*_Overrides.GpuIndirectSun);
             if (_Overrides.FrustumCulling) Settings.SetFrustumCulling(*_Overrides.FrustumCulling);
             if (_Overrides.OcclusionCulling) Settings.SetOcclusionCulling(*_Overrides.OcclusionCulling);
             if (_Overrides.DerivedTemporalTransforms)
@@ -389,6 +391,11 @@ namespace SmileEditor {
         Out.GpuIndirectStagingBytes   = S.GpuIndirectStagingBytes;
         Out.GpuIndirectUploadBytes    = S.GpuIndirectUploadBytes;
         Out.GpuIndirectReadbackBytes  = S.GpuIndirectReadbackBytes;
+        Out.GpuSunActive = S.GpuSunActive; Out.GpuSunChains = S.GpuSunChains;
+        Out.GpuSunLastReason = S.GpuSunLastReason; Out.GpuSunValidViews = S.GpuSunValidViews;
+        Out.GpuSunReason = S.GpuSunReason; Out.SunRefreshMask = S.SunRefreshMask;
+        Out.GpuSunResident = S.GpuSunResident; Out.GpuSunStaging = S.GpuSunStaging;
+        Out.GpuSunUpload = S.GpuSunUpload; Out.GpuSunReadback = S.GpuSunReadback;
         // TODOS os passes, inclusive os zerados: uma serie temporal com conjunto de chaves
         // variavel obrigaria o agente a tratar ausencia como zero, e ausencia tambem poderia
         // significar "passe removido". Zero explicito nao tem essa ambiguidade.

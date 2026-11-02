@@ -43,7 +43,8 @@ import path from "node:path";
 // only executable arm; false is refused because the classic TransformBuffer no longer exists.
 // 14: main-view indirect A/B, per-pass ExecuteIndirect calls and delayed chain telemetry.
 // 15: current-frame GPU frustum/HiZ A/B and separate rejection counters.
-const PROTOCOL_VERSION = 15;
+// 16: independent CSM streams, delayed diagnostics, footprint and static refresh mask.
+const PROTOCOL_VERSION = 16;
 const DEFAULT_PIPE_NAME = "SmileEngine-MCP-v1";
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_INLINE_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -229,6 +230,11 @@ export interface CpuProfileStats {
     uploadBytes: number;
     readbackBytes: number;
   };
+  sunIndirect: {
+    active: boolean; chainsRecorded: number; lastReason: number; validViews: number;
+    gpuReason: number; staticRefreshMask: number; residentBytes: number; stagingBytes: number;
+    uploadBytes: number; readbackBytes: number;
+  };
   passes: CpuSubmitPass[];
 }
 
@@ -398,6 +404,7 @@ export interface ProfileOverrides {
   bindlessTransforms?: boolean;
   gpuIndirectMainView?: boolean;
   gpuCulling?: boolean;
+  gpuIndirectSun?: boolean;
   frustumCulling?: boolean;
   occlusionCulling?: boolean;
   derivedTemporalTransforms?: boolean;
@@ -752,6 +759,15 @@ export class SmileEditorBridge {
         throw new Error(`Snapshot de perfil com cpu.indirectMainView.${campo} invalido.`);
       }
     }
+    const sun = cpu.sunIndirect;
+    if (!sun || typeof sun !== "object" || typeof sun.active !== "boolean")
+      throw new Error("Snapshot sem cpu.sunIndirect.active valido (protocolo 16).");
+    for (const key of ["lastReason", "validViews", "gpuReason", "staticRefreshMask"] as const)
+      if (!Number.isInteger(sun[key]) || sun[key] < 0 || sun[key] > kU32Max)
+        throw new Error(`Snapshot com cpu.sunIndirect.${key} invalido.`);
+    for (const key of ["chainsRecorded", "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes"] as const)
+      if (!Number.isSafeInteger(sun[key]) || sun[key] < 0)
+        throw new Error(`Snapshot com cpu.sunIndirect.${key} invalido.`);
     // Os DOIS numeros do gate do ObjectCB (protocolo 12). Entraram no tipo e no resumo sem
     // entrar aqui: apagar `objectConstantBytesReserved` do payload atravessava o cast, e o
     // resumo publicava `undefined` no campo que decide a fase. Mesma falha que fez o gpuSlots

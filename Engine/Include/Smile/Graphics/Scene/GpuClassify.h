@@ -108,7 +108,9 @@ namespace Smile {
         GpuClassifyOverflow          = 8, // lote fora da capacidade de BatchCounts — CANARIO
         GpuClassifyFrustumRejected   = 9,
         GpuClassifyOcclusionRejected = 10,
-        GpuClassifyOutcomeCount      = 11,
+        GpuClassifyPassRejected      = 11,
+        GpuClassifySizeRejected      = 12,
+        GpuClassifyOutcomeCount      = 13,
     };
 
     // CANARIO e tudo o que NAO esta na lista fechada dos desfechos que mantem o frame: o comando e as
@@ -117,7 +119,8 @@ namespace Smile {
     inline bool GpuClassifyOutcomeIsCanary(u32 _Outcome) {
         return _Outcome != GpuClassifyIndirect && _Outcome != GpuClassifyNotEligible &&
                _Outcome != GpuClassifyMeshUnusable && _Outcome != GpuClassifyFrustumRejected &&
-               _Outcome != GpuClassifyOcclusionRejected;
+               _Outcome != GpuClassifyOcclusionRejected && _Outcome != GpuClassifyPassRejected &&
+               _Outcome != GpuClassifySizeRejected;
     }
 
     // O lote a que um comando pertence.
@@ -191,6 +194,8 @@ namespace Smile {
                                     FGpuClassifyCommand& _Out) {
         if (_Slot == 0xFFFFFFFEu) return GpuClassifyFrustumRejected;
         if (_Slot == 0xFFFFFFFDu) return GpuClassifyOcclusionRejected;
+        if (_Slot == 0xFFFFFFFCu) return GpuClassifyPassRejected;
+        if (_Slot == 0xFFFFFFFBu) return GpuClassifySizeRejected;
         if (_Slot == kGpuExpandNoSlot) return GpuClassifyNoSlot;
         if (_Slot >= _Meta.size())     return GpuClassifyInvalidSlot;
 

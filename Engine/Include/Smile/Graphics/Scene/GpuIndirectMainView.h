@@ -61,6 +61,11 @@
 //
 // Os buffers DEFAULT sao um conjunto so: a fila direta executa as listas na ordem gravada, entao a cadeia
 // do frame seguinte so escreve depois de os draws do anterior lerem.
+//
+// Fase 7: um segundo owner usa RecordView para as oito metades do CSM. DEFAULT continua unico por
+// owner, consumido antes de gravar a proxima view; CBs, descritores e readbacks sao por view/frame slot.
+// Nao misturar RecordView com o par depth/late de Record na mesma preparacao. CollectFrame so pode
+// ler o slot cuja fence o BeginFrame acabou de esperar, inclusive quando o cache nao despacha nada.
 
 #include "Smile/Core/Types.h"
 #include "Smile/Graphics/Backend/D3D12/ComputePipeline.h"
@@ -73,6 +78,7 @@
 
 #include <array>
 #include <span>
+#include <string>
 #include <vector>
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -87,6 +93,12 @@ namespace Smile {
         bool Occlusion = false;
         u32 Width = 1, Height = 1, Mips = 0;
         u32 HzbSrv = 0xFFFFFFFFu;
+        // Shadow mode uses world-space planes, without inferring a near plane from the matrix.
+        std::array<Vec4, 6> Planes{};
+        u32 PlaneCount = 0;
+        u32 Mobility = 0; // 0 all, 1 static, 2 dynamic
+        u32 ForcedDynamicSlot = 0xFFFFFFFFu;
+        f32 MinCasterExtent = 0.0f;
     };
 
     // Um passe que vai gravar `ExecuteIndirect` com a saida da cadeia: a command signature dele, criada
@@ -164,6 +176,8 @@ namespace Smile {
 
     class FGpuIndirectMainView {
     public:
+        static constexpr u32 kMaxPasses = 64;
+        FGpuIndirectMainView() { DescriptorBase_.fill(0xFFFFFFFFu); }
         static constexpr u32 kFrameSlots = FGpuTableStorage::kFrameSlots;
         static_assert(kFrameSlots == 2, "DescriptorBase_ e inicializado para dois frame slots");
         // Ranges que os buffers comportam. A cena plana emite um; o produtor por celula (Fase 8) e quem
@@ -183,7 +197,7 @@ namespace Smile {
         static constexpr D3D12_RESOURCE_STATES kCountersRestState   = D3D12_RESOURCE_STATE_COPY_SOURCE;
 
         // Root signatures e PSOs da cadeia, incluindo o culling opcional. Lanca se faltar shader.
-        void Initialize(ID3D12Device* Device);
+        void Initialize(ID3D12Device* Device, u32 PassCapacity = 2, const char* ResourcePrefix = "GpuMainView");
 
         // Os buffers da cadeia para uma cena de ate `SlotCapacity` slots de instancia e `PoolCount` pools.
         // A capacidade vem da TABELA de instancias — candidatos, saidas da expansao e comandos sao todos
@@ -206,6 +220,17 @@ namespace Smile {
                    const FGpuSceneInstanceTable& Instances,
                    std::span<const FGpuIndirectPassSignature> Passes,
                    const FGpuMainViewCull* Cull = nullptr, bool Late = false) noexcept;
+
+        // Independent views share DEFAULT args/counts in direct-queue order. Each view can be
+        // recorded once per Prepare, and has its own CB/descriptors/readback in each frame slot.
+        // Do not mix this API with the depth/late Record pair in the same preparation.
+        u32 RecordView(ID3D12GraphicsCommandList* CommandList, u32 FrameSlot, u32 ViewIndex,
+                       FTextureSRVHeap& SRVHeap, const FGpuMaterialTable& Materials,
+                       const FGpuMeshTable& Meshes, const FGpuSceneInstanceTable& Instances,
+                       std::span<const FGpuIndirectPassSignature> Passes,
+                       const FGpuMainViewCull& Cull) noexcept;
+        void CollectFrame(u32 FrameSlot) noexcept;
+        const FGpuMainViewGpuCounters& ViewCounters(u32 View) const { return ViewCounters_[View]; }
 
         // Late=true pode ser usado uma vez depois do depth Record aceito, na mesma lista/slot,
         // sem Prepare extra. Recursos DEFAULT sao reutilizados apos os draws de depth; CBs,
@@ -246,6 +271,10 @@ namespace Smile {
         u32 DescriptorCount() const;
 
     private:
+        u32 RecordImpl(ID3D12GraphicsCommandList*, u32, FTextureSRVHeap&,
+                       const FGpuMaterialTable&, const FGpuMeshTable&,
+                       const FGpuSceneInstanceTable&, std::span<const FGpuIndirectPassSignature>,
+                       const FGpuMainViewCull*, bool Late, u32 ViewIndex) noexcept;
         u32  Refuse(u32 Reason, u32 Detail = 0) noexcept;
         void CollectGpuCounters(u32 Slot) noexcept;
 
@@ -278,10 +307,15 @@ namespace Smile {
         GpuResources::FUploadBuffer            ConstantBuffers_; // 4 por frame slot
         Microsoft::WRL::ComPtr<ID3D12Resource> Readback_;
         const u8*                              ReadbackMapped_ = nullptr;
-        std::array<bool, kFrameSlots * 2>      ReadbackPending_{};
+        std::array<bool, kFrameSlots * kMaxPasses> ReadbackPending_{};
         // A tabela de descritores de cada frame slot; invalida ate o Setup.
-        std::array<u32, kFrameSlots * 2>       DescriptorBase_{ 0xFFFFFFFFu, 0xFFFFFFFFu,
-                                                              0xFFFFFFFFu, 0xFFFFFFFFu };
+        std::array<u32, kFrameSlots * kMaxPasses> DescriptorBase_{};
+        std::array<FGpuMainViewGpuCounters, kMaxPasses> ViewCounters_{};
+        u32 PassCapacity_ = 2;
+        std::string ResourcePrefix_ = "GpuMainView";
+        bool ViewsPrepared_ = false;
+        u64 RecordedViews_ = 0;
+        u32 ViewsFrameSlot_ = 0;
 
         FGpuSceneCandidates     Candidates_;
         FGpuIndirectLayoutState LayoutState_;

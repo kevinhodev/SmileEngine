@@ -148,6 +148,7 @@ namespace Smile {
         PipelineState.Initialize(Backend->Device.Native(),
                                  Backend->Device.SupportsDirectHeapIndexing());
         IndirectMainView.Initialize(Backend->Device.Native());
+        IndirectSun.Initialize(Backend->Device.Native(), 8, "GpuSun");
         Targets.SceneColorMipPSO.Initialize(Backend->Device.Native(), "WaterSceneColorMip.cs_6_0.cso", false);
 
         ReportInitProgress("Alocando G-Buffer e alvos de cena", {}, 0.40f);
@@ -653,6 +654,7 @@ namespace Smile {
         // enquanto ambos ainda existem; depois de Backend->Shutdown seria tarde para devolver o
         // range ao heap.
         IndirectMainView.Release(Backend->SRVHeap);
+        IndirectSun.Release(Backend->SRVHeap);
         Backend->Shutdown();
         Nrd.Shutdown();
         NrdDirect.Shutdown();

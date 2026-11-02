@@ -39,7 +39,8 @@ namespace SmileEditor {
         // 14: A/B do main view indireto, chamadas ExecuteIndirect por passe e o bloco de
         // telemetria da cadeia. Um cliente 13 nao consegue distinguir fallback CPU de cadeia
         // ativa e portanto nao pode validar o gate da Fase 5.
-        constexpr int kProtocolVersion = 15;
+        // 16: toggle do CSM indireto e cpu.sunIndirect, incluindo cache e memoria por owner.
+        constexpr int kProtocolVersion = 16;
         constexpr qsizetype kMaxRequestBytes = 64 * 1024;
 
         bool ReadInteger(const QJsonObject& _Object, const char* _Name,
@@ -214,6 +215,7 @@ namespace SmileEditor {
                 { QStringLiteral("bindlessTransforms"), _Settings.BindlessTransforms },
                 { QStringLiteral("gpuIndirectMainView"), _Settings.GpuIndirectMainView },
                 { QStringLiteral("gpuCulling"), _Settings.GpuCulling },
+                { QStringLiteral("gpuIndirectSun"), _Settings.GpuIndirectSun },
                 { QStringLiteral("frustumCulling"), _Settings.FrustumCulling },
                 { QStringLiteral("occlusionCulling"), _Settings.OcclusionCulling },
                 { QStringLiteral("derivedTemporalTransforms"),
@@ -385,6 +387,18 @@ namespace SmileEditor {
                       static_cast<double>(_Cpu.GpuIndirectUploadBytes) },
                     { QStringLiteral("readbackBytes"),
                       static_cast<double>(_Cpu.GpuIndirectReadbackBytes) },
+                } },
+                { QStringLiteral("sunIndirect"), QJsonObject{
+                    { QStringLiteral("active"), _Cpu.GpuSunActive },
+                    { QStringLiteral("chainsRecorded"), static_cast<double>(_Cpu.GpuSunChains) },
+                    { QStringLiteral("lastReason"), static_cast<double>(_Cpu.GpuSunLastReason) },
+                    { QStringLiteral("validViews"), static_cast<double>(_Cpu.GpuSunValidViews) },
+                    { QStringLiteral("gpuReason"), static_cast<double>(_Cpu.GpuSunReason) },
+                    { QStringLiteral("staticRefreshMask"), static_cast<double>(_Cpu.SunRefreshMask) },
+                    { QStringLiteral("residentBytes"), static_cast<double>(_Cpu.GpuSunResident) },
+                    { QStringLiteral("stagingBytes"), static_cast<double>(_Cpu.GpuSunStaging) },
+                    { QStringLiteral("uploadBytes"), static_cast<double>(_Cpu.GpuSunUpload) },
+                    { QStringLiteral("readbackBytes"), static_cast<double>(_Cpu.GpuSunReadback) },
                 } },
                 { QStringLiteral("passes"), Passes },
             };
@@ -859,6 +873,7 @@ namespace SmileEditor {
             ReadOptionalBool(_Arguments, "gpuIndirectMainView",
                              Overrides.GpuIndirectMainView) &&
             ReadOptionalBool(_Arguments, "gpuCulling", Overrides.GpuCulling) &&
+            ReadOptionalBool(_Arguments, "gpuIndirectSun", Overrides.GpuIndirectSun) &&
             ReadOptionalBool(_Arguments, "frustumCulling", Overrides.FrustumCulling) &&
             ReadOptionalBool(_Arguments, "occlusionCulling", Overrides.OcclusionCulling) &&
             ReadOptionalBool(_Arguments, "derivedTemporalTransforms",

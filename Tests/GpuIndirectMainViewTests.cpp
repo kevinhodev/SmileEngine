@@ -275,8 +275,10 @@ namespace {
         const FGpuMainViewCull* LateCull = nullptr;
         std::vector<std::pair<u32, u32>> Rejected;
         wrl::ComPtr<ID3D12Resource> DepthDrawReadback;
+        bool Independent = false;
+        u32 FirstView = 0, SecondView = 7;
 
-        void Construir() {
+        void Construir(u32 PassCapacity = 2) {
             wrl::ComPtr<ID3D12Debug> Debug;
             if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&Debug)))) Debug->EnableDebugLayer();
             wrl::ComPtr<IDXGIFactory4> Factory;
@@ -345,7 +347,7 @@ namespace {
             Passe[0]             = { Signature.Get(), GpuPipelineClassOpaqueOneSided };
             PasseSemSignature[0] = { nullptr, GpuPipelineClassOpaqueOneSided };
 
-            View.Initialize(Device.Get());
+            View.Initialize(Device.Get(), PassCapacity);
             Drenar("construcao");
         }
 
@@ -474,7 +476,26 @@ namespace {
             u64 Alocacoes = 0;
             {
                 FContagemDeAlocacoes Contagem;
-                Res.Gravacao = View.Record(L, _Slot, Heap, Materials, Meshes, Instances, _Passes, Cull);
+                if (Independent) {
+                    auto MissingPlanes = *Cull;
+                    MissingPlanes.PlaneCount = 0;
+                    CheckEq(View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances,
+                        _Passes, MissingPlanes), GpuMainViewNotPrepared,
+                        "mobility selection without shadow planes refuses before recording");
+                }
+                Res.Gravacao = Independent
+                    ? View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances, _Passes, *Cull)
+                    : View.Record(L, _Slot, Heap, Materials, Meshes, Instances, _Passes, Cull);
+                if (Independent) {
+                    CheckEq(View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances,
+                        _Passes, *Cull), GpuMainViewNotPrepared, "a view cannot overwrite its live CB bank");
+                    CheckEq(View.RecordView(L, _Slot, 64, Heap, Materials, Meshes, Instances,
+                        _Passes, *Cull), GpuMainViewNotPrepared, "view index outside capacity refuses");
+                    CheckEq(View.RecordView(L, _Slot + 1, 6, Heap, Materials, Meshes, Instances,
+                        _Passes, *Cull), GpuMainViewNotPrepared, "views cannot use an unfenced frame slot");
+                    CheckEq(View.Record(L, _Slot, Heap, Materials, Meshes, Instances, _Passes, Cull),
+                        GpuMainViewNotPrepared, "main pair cannot overwrite independent view banks");
+                }
                 if (LateCull && DepthDrawReadback) {
                     D3D12_RESOURCE_BARRIER B{};
                     B.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -485,16 +506,18 @@ namespace {
                     std::swap(B.Transition.StateBefore, B.Transition.StateAfter);
                     L->ResourceBarrier(1, &B);
                 }
-                if (LateCull && Res.Gravacao == GpuMainViewOk)
-                    Res.Gravacao = View.Record(L, _Slot, Heap, Materials, Meshes, Instances,
-                                              _Passes, LateCull, true);
+                if (LateCull && Res.Gravacao == GpuMainViewOk) {
+                    Res.Gravacao = Independent
+                        ? View.RecordView(L, _Slot, SecondView, Heap, Materials, Meshes, Instances, _Passes, *LateCull)
+                        : View.Record(L, _Slot, Heap, Materials, Meshes, Instances, _Passes, LateCull, true);
+                }
                 Alocacoes    = Contagem.Total();
             }
             CheckEq64(Alocacoes, 0ull, "gravar a cadeia nao aloca");
             ++GravacoesContadas;
 
             // A telemetria coletada no inicio da gravacao e a da cadeia ANTERIOR deste slot.
-            if (CadeiaNoSlot[_Slot] && !LateCull) {
+            if (CadeiaNoSlot[_Slot] && !LateCull && !Independent) {
                 const FGpuMainViewGpuCounters& T = View.LastGpuCounters();
                 const FEsperado&               E = TelemetriaEsperada[_Slot];
                 Check(T.Valid, "telemetria: a cadeia anterior do slot foi coletada");
@@ -1000,6 +1023,60 @@ int main() try {
         C.View.Release(C.Heap);
         C.Heap.Free(Srv);
         C.Drenar("culling end");
+    }
+
+    {
+        FRig C;
+        C.Construir(8);
+        C.Montar(C.Instances.Capacity(), 2);
+        C.Independent = true;
+        auto Put = [&](u64 Id, Vec3 Position, bool Dynamic, f32 Extent = 1.0f) {
+            auto& R = C.R(Id);
+            R.Transform.Position = Position;
+            R.LocalAABBMin = {-Extent, -Extent, -Extent};
+            R.LocalAABBMax = {Extent, Extent, Extent};
+            R.Mobility = Dynamic ? EMobility::Dynamic : EMobility::Static;
+            R.RefreshWorldBounds();
+            C.Scene.BumpStaticCastersVersion(C.Indice(Id));
+        };
+        Put(C.IdOpaco[0], {0,0,0}, false, 0.1f); // too small
+        Put(C.IdOpaco[1], {0,0,0}, true);
+        Put(C.IdOpaco[2], {10,0,0}, false); // outside a side plane
+        Put(C.IdTroca[0], {0,0,-100}, false); // behind light near: pancaking must retain
+        Put(C.IdTroca[1], {10,0,0}, true);
+        Put(C.IdOpacoB, {0,0,0}, false); // dragged static object becomes dynamic
+        FGpuMainViewCull Static{};
+        Static.Planes = {{{1,0,0,2}, {-1,0,0,2}, {0,1,0,2}, {0,-1,0,2}, {0,0,-1,4}, {}}};
+        Static.PlaneCount = 5; Static.Mobility = 1; Static.MinCasterExtent = 0.5f;
+        Static.ForcedDynamicSlot = C.R(C.IdOpacoB).GpuHandle.Slot;
+        FGpuMainViewCull Dynamic = Static; Dynamic.Mobility = 2;
+        C.Cull = &Static;
+        C.Rejected = {{C.R(C.IdOpaco[0]).GpuHandle.Slot, 0xFFFFFFFBu},
+                      {C.R(C.IdOpaco[1]).GpuHandle.Slot, 0xFFFFFFFCu},
+                      {C.R(C.IdOpaco[2]).GpuHandle.Slot, 0xFFFFFFFEu},
+                      {C.R(C.IdTroca[1]).GpuHandle.Slot, 0xFFFFFFFCu},
+                      {C.R(C.IdOpacoB).GpuHandle.Slot, 0xFFFFFFFCu}};
+        C.Frame(C.Passe, "static shadow view with no near-plane culling");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect], 1, "pancaked caster remains in static stream");
+        C.LateCull = &Dynamic;
+        C.DepthDrawReadback = GpuResources::CreateReadbackBuffer(C.Device.Get(), C.View.DrawCounts()->GetDesc().Width);
+        C.Rejected = {{C.R(C.IdOpaco[0]).GpuHandle.Slot, 0xFFFFFFFCu},
+                      {C.R(C.IdOpaco[2]).GpuHandle.Slot, 0xFFFFFFFCu},
+                      {C.R(C.IdTroca[0]).GpuHandle.Slot, 0xFFFFFFFCu},
+                      {C.R(C.IdTroca[1]).GpuHandle.Slot, 0xFFFFFFFEu},
+                      {C.R(C.IdMascarado).GpuHandle.Slot, 0xFFFFFFFCu}};
+        C.Frame(C.Passe, "independent static/dynamic shadow views");
+        u32* Counts = nullptr;
+        Hr(C.DepthDrawReadback->Map(0, nullptr, reinterpret_cast<void**>(&Counts)), "shadow count map");
+        CheckEq(Counts[0] + Counts[1], 1, "static view CB survives dynamic view recording");
+        C.DepthDrawReadback->Unmap(0, nullptr);
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect], 2, "dynamic and dragged caster emitted exactly once");
+        C.View.CollectFrame(1);
+        Check(C.View.ViewCounters(0).Valid && C.View.ViewCounters(7).Valid, "idle views expose completed telemetry");
+        CheckEq(C.View.ViewCounters(0).Classify[GpuClassifyIndirect], 1, "static telemetry independent of dynamic");
+        CheckEq(C.View.ViewCounters(7).Classify[GpuClassifyIndirect], 2, "dynamic telemetry independent of static");
+        C.View.Release(C.Heap);
+        C.Drenar("shadow end");
     }
 
     if (Failures == 0) std::cout << "  OK\n";

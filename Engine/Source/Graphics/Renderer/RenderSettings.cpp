@@ -210,6 +210,31 @@ namespace Smile {
         return R.UseGpuCulling && GetGpuIndirectMainView();
     }
 
+    void FRenderSettings::SetGpuIndirectSun(bool _Use) {
+        if (!_Use) { R.UseGpuIndirectSun = false; return; }
+        if (!R.GpuIndirectMainViewReady() || !R.SunShadows.IndirectSignature()) {
+            LogError("GPU sun stream refused: bindless shaders/tables unavailable");
+            return;
+        }
+        if (!R.IndirectSun.IsBuilt()) {
+            // Editor action, not steady-state rendering. No allocation/drain in a shadow pass.
+            R.Backend->DirectQueue.Flush();
+            R.Backend->ComputeQueue.WaitIdle();
+            try {
+                R.IndirectSun.Setup(R.Backend->Device.Native(), R.Backend->SRVHeap,
+                    R.InstanceTable.Capacity(), static_cast<u32>(R.MeshTable.GeometryPools().size()));
+            } catch (const std::exception& Error) {
+                LogError(std::string("GPU sun stream allocation refused: ") + Error.what());
+                return;
+            }
+        }
+        R.UseGpuIndirectSun = true;
+    }
+    bool FRenderSettings::GetGpuIndirectSun() const {
+        return R.UseGpuIndirectSun && R.GpuIndirectMainViewReady() && R.IndirectSun.IsBuilt() &&
+            R.SunShadows.IndirectSignature();
+    }
+
     void FRenderSettings::SetDerivedTemporalTransforms(bool _Use) {
         const bool Available = DerivedTemporalTransformsAvailable();
         if (!_Use) {

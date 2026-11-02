@@ -244,9 +244,11 @@ namespace SmileEditor {
             QVariantMap Row;
             Row.insert(QStringLiteral("name"), QStringLiteral("Cascata %1").arg(C));
             Row.insert(QStringLiteral("text"),
-                       QStringLiteral("%1 · %2")
+                       QStringLiteral("CPU e%1/d%2 · GPU último e%3/d%4")
                            .arg(Loc.toString(static_cast<int>(S.SubmittedStatic)))
-                           .arg(Loc.toString(static_cast<int>(S.SubmittedDynamic))));
+                           .arg(Loc.toString(static_cast<int>(S.SubmittedDynamic)))
+                           .arg(Loc.toString(static_cast<int>(S.GpuStatic)))
+                           .arg(Loc.toString(static_cast<int>(S.GpuDynamic))));
             Row.insert(QStringLiteral("shareText"),
                        QStringLiteral("%1/64 fr").arg(Updates));
             Row.insert(QStringLiteral("cullText"),
@@ -261,14 +263,14 @@ namespace SmileEditor {
 
         // Um objeto pode contribuir com um draw em cada cascata.
         QVariantMap Total;
-        Total.insert(QStringLiteral("name"), QStringLiteral("Draws de sombra/frame"));
+        Total.insert(QStringLiteral("name"), QStringLiteral("Draws CPU de sombra/frame"));
         Total.insert(QStringLiteral("text"), Loc.toString(MeanPerFrame, 'f', 0));
         Total.insert(QStringLiteral("shareText"),
                      QStringLiteral("de %1").arg(
                          Loc.toString(Submitted * static_cast<int>(
                              Smile::FSunShadows::kNumCascades))));
         QVariantMap Floor;
-        Floor.insert(QStringLiteral("name"), QStringLiteral("Piso com cache"));
+        Floor.insert(QStringLiteral("name"), QStringLiteral("CPU dinâmica com cache"));
         Floor.insert(QStringLiteral("text"), Loc.toString(MeanDynamic, 'f', 0));
         Floor.insert(QStringLiteral("shareText"),
                      MeanPerFrame > 0.0
