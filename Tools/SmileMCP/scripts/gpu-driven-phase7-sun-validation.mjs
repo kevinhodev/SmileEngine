@@ -26,6 +26,7 @@ try{
   for(const scene of scenes){
     const r={...scene,cases:[],captures:[]};report.scenes.push(r);
     await call("smile_run_editor",{configuration:"Release",scenePath:scene.path,waitUntilReady:true,startupTimeoutSeconds:300});
+    let classicCasters;
     for(const [label,enabled,cache,sun] of [
       ["off_a",false,false,true],["on",true,false,true],["off_b",false,false,true],
       ["on_cached",true,true,true],["sun_off",true,true,false]]){
@@ -42,6 +43,7 @@ try{
       if(sun){
         const p=await call("smile_profile_gpu",{warmupSeconds:4,samples:16,intervalMs:200,includeSamples:true});
         r.cases.push({label,profile:p});
+        if(label==="off_a")classicCasters=p.samples[0].cpu.sunIndirect.cpuListItems;
         for(const sample of p.samples){
           const x=sample.cpu.sunIndirect;
           check(x.active===enabled,`${label}: active differs`);
@@ -49,8 +51,11 @@ try{
           if(enabled){
             check(x.fullListBuilds===0&&x.fullListItems===0,`${label}: rebuilt full CPU caster list`);
             check(x.staticCandidates+x.dynamicCandidates>0,`${label}: no migrated casters`);
-            check(x.cpuListItems<sample.cpu.scene.drawItems,`${label}: CPU list still includes migrated objects`);
-          }else check(x.fullListBuilds===1&&x.fullListItems===x.cpuListItems,`${label}: classic list not built`);
+            check(x.cpuListItems<classicCasters,`${label}: CPU list still includes migrated objects`);
+            check(x.cpuListItems+x.staticCandidates+x.dynamicCandidates===classicCasters,
+              `${label}: CPU/GPU partition differs from classic caster membership`);
+          }else check(x.fullListBuilds===1&&x.fullListItems===x.cpuListItems&&x.cpuListItems===classicCasters,
+            `${label}: classic list not built or membership changed`);
           const s=sample.cpu.passes.find(q=>q.key==="sunShadows");
           if(!cache)check(enabled?s.indirectCalls>0:s.indirectCalls===0,`${label}: wrong submission path`);
           if(cache)check(x.staticRefreshMask===0&&s.indirectCalls===0,`${label}: static cache woke up`);
