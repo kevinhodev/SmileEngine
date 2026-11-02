@@ -266,3 +266,44 @@ nos dois processos. O shakedown de 10k aprovou pixels/controle; a evidência lim
 
 Validação de código final, incluindo a margem em origem grande: build Release completo e
 **72/72**; editor Debug compila e renderer/WARP/classify passam nele (4/4 com o fixture).
+
+### Evidência limpa das locais
+
+Código/capturas **`6aed10c` sem `-dirty`**, RTX 3060 Ti, 1300x730, TOD 22h, bookmark interno,
+direta raster, CSM e indireto desligados. Sem builds/testes concorrentes. Relatórios:
+
+- `build/bin/Release/Captures/Validation/phase7-local/phase7-local-2026-11-02T16-52-36-623Z.json`
+- o mesmo nome com sufixo `-compared.json`.
+
+OFF-A -> ON -> OFF-B, com um spot e um point: sete views por frame, resultado concluído de
+sete views, canários/recusas zero. Em 10k, a partição foi **2.500 CPU + 7.500 GPU**; em 1M,
+**250.000 CPU + 750.000 GPU**. ON não construiu lista completa; OFF construiu uma por frame.
+No controle `castShadows:false`, nenhum job/cadeia novo foi gravado e `active` foi falso.
+
+Pixels passaram nos limites anteriores: diferença zero em 10k; em 1M meanAbs ON/média OFF de
+0,00001194, erro máximo de 2 níveis e nenhum pixel acima de 5. O controle sem sombras mudou
+9,82% dos pixels em 10k e 10,59% em 1M, confirmando o consumo dos mapas locais na direta raster.
+Os logs exigidos dos dois processos não tiveram erro D3D12/DXGI/device removal; ambos encerraram
+normalmente. Em 1M o owner usa 45.000.960 B DEFAULT de conteúdo, 18.001.632 B de staging,
+99.892 B de uploads auxiliares e 7.488 B de readback; o número de views não multiplica os args.
+
+Medianas em ms, OFF-A -> ON -> OFF-B:
+
+- montagem CPU de sombras: 10k **0,217 -> 0,037 -> 0,224**; 1M **38,648 -> 10,939 -> 36,240**;
+- submit CPU instrumentado em 1M: **29,177 -> 8,741 -> 28,612**;
+- preparação comum CPU em 1M: **144,373 -> 147,869 -> 142,616**;
+- escopo GPU local: 10k **0,296 -> 0,526 -> 0,297**; 1M **0,852 -> 12,942 -> 0,825**;
+- `Frame (GPU)` em 1M: mediana **56,458 -> 48,752 -> 63,000**, p95
+  **80,411 -> 97,209 -> 71,026**. Em 10k a mediana subiu **2,316 -> 2,558 -> 2,325**.
+
+**Correção funcional e redução de CPU aprovadas; promoção de custo não aprovada.** Repetir a
+cadeia sobre todos os candidatos por view ficou caro na GPU, e a cauda não melhorou. O caso
+medido tem só sete views, não o orçamento de 39. Continua opt-in: pass masks/broad phase GPU
+compartilhada entre views, masked/two-sided, orçamento máximo e o gate integrado permanecem
+abertos. A mediana de frame menor não apaga o aumento do escopo local nem do p95.
+
+A tentativa anterior `phase7-local-2026-11-02T16-45-20-885Z.json` foi interrompida e ficou
+`passed:false`. O Windows confirmou suspensão automática de 13:04 a 13:45 (São Paulo); o usuário
+também a confirmou. A repetição usou `SetThreadExecutionState` só durante o processo, restaurando
+o estado em `finally`, sem alterar o plano de energia. O mesmo método está versionado em
+`Tools/SmileMCP/scripts/validate-phase7-awake.ps1 -Pass local -Scale1M` para próximas rodadas.
