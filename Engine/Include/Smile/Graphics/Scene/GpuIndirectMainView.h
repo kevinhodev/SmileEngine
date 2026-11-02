@@ -100,6 +100,9 @@ namespace Smile {
         f32 MinCasterExtent = 0.0f;
         bool SphereEnabled = false;
         Vec4 LightSphere{}; // xyz center, w radius; local shadows retain the perspective near plane
+        // Local point faces sharing this key reuse one GPU sphere-compacted list. The owner
+        // caches only the consecutive group, within this Prepare; face planes remain independent.
+        u32 SharedSphereGroup = 0xFFFFFFFFu;
     };
 
     // Um passe que vai gravar `ExecuteIndirect` com a saida da cadeia: a command signature dele, criada
@@ -164,6 +167,8 @@ namespace Smile {
     // (regra 5 do plano).
     struct FGpuMainViewStats {
         u64 ChainsRecorded = 0;
+        u64 SphereCompactions = 0;
+        u64 SharedSphereViews = 0;
         std::array<u64, GpuMainViewReasonCount> Refusals{}; // por motivo; o indice Ok nao e usado
         u32 LastReason        = GpuMainViewNotBuilt;
         u32 LastDetail        = 0;
@@ -286,6 +291,8 @@ namespace Smile {
         FComputePipeline ClassifyPipeline_;
         FComputePipeline ScatterPipeline_;
         FComputePipeline FinalizePipeline_;
+        FComputePipeline CompactPipeline_, PrepareCompactPipeline_;
+        Microsoft::WRL::ComPtr<ID3D12CommandSignature> DispatchSignature_;
         bool Initialized_ = false;
 
         // Os quatro que SOBEM: DEFAULT + staging por frame slot + SRV, e o diff contra o shadow.
@@ -304,6 +311,11 @@ namespace Smile {
         Microsoft::WRL::ComPtr<ID3D12Resource> ScatterCounters_;
         Microsoft::WRL::ComPtr<ID3D12Resource> DrawCounts_;
         Microsoft::WRL::ComPtr<ID3D12Resource> Status_;
+        // Direct-queue scratch, reused sequentially between lights/faces. No per-face scene copy.
+        Microsoft::WRL::ComPtr<ID3D12Resource> CompactSlots_, CompactCount_, BroadCounters_;
+        Microsoft::WRL::ComPtr<ID3D12Resource> CompactConstants_, CompactDispatch_;
+        u32 SharedSphereGroup_ = 0xFFFFFFFFu;
+        Vec4 SharedSphere_{};
 
         GpuResources::FUploadBuffer            Zeros_;
         GpuResources::FUploadBuffer            ConstantBuffers_; // 4 por frame slot

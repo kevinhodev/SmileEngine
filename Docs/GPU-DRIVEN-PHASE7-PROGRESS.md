@@ -307,3 +307,50 @@ A tentativa anterior `phase7-local-2026-11-02T16-45-20-885Z.json` foi interrompi
 também a confirmou. A repetição usou `SetThreadExecutionState` só durante o processo, restaurando
 o estado em `finally`, sem alterar o plano de energia. O mesmo método está versionado em
 `Tools/SmileMCP/scripts/validate-phase7-awake.ps1 -Pass local -Scale1M` para próximas rodadas.
+
+### Broad phase compartilhada dos points
+
+Fatia seguinte, ainda opt-in e sem promover o gate: as seis faces de cada point compartilham
+uma lista compactada na GPU por esfera. Expand e teste da esfera rodam uma vez por luz; a
+compactação descarta somente a sentinela de rejeição espacial. Sentinelas inválidas continuam
+canários, e qualquer falha do expand invalida todas as faces que compartilham a fonte.
+
+Cada face lê a lista compacta imutável e escreve sua própria saída de culling. Não há cópia da
+lista inteira entre faces, nem readback de contagem. Um passo de GPU prepara quatro CBs DEFAULT
+(classify, scatter, finalização e cull) e os argumentos de `DispatchIndirect` a partir da mesma
+contagem. O frustum de seis planos e seu near continuam independentes por face. Os spots mantêm
+o caminho anterior nesta fatia.
+
+O cache guarda só a luz consecutiva, é invalidado por Prepare/Release e por uma view sem esse
+modo, e compara esfera além da chave. DEFAULT e CBs temporários são compartilhados sequencialmente
+na fila direta; templates UPLOAD e descritores permanecem separados por view/frame slot. As
+capacidades das regiões continuam derivadas da associação estável das linhas publicadas, não
+da visibilidade ou da contagem compactada. Nenhuma alocação ou recusa nova ocorre após a porta.
+
+A compactação reserva posições e soma rejeições por wave, sem um atomic global por objeto.
+Tem dois acumuladores (retidos/rejeitados), zerados por luz. Sua soma é conferida
+contra o número original de candidatos, além da âncora do expand. A finalização de cada face
+recebe uma âncora compactada e preserva a supressão de DrawCounts sob canário. Os contadores
+expand/classify das faces compactadas passam a descrever a lista compacta, não a cena inteira;
+`Stats().Outputs` continua sendo o tamanho original preparado na CPU. `SphereCompactions` e
+`SharedSphereViews` são acumulados do owner, disponíveis aos testes, sem alteração do protocolo.
+
+O WARP confere multiconjuntos exatos, faces opostas, esfera alterada com a mesma chave, raio zero,
+origem grande, canário do produtor e reset entre frames, além de ausência de alocação no Record.
+Com 137 candidatos e cinco sobreviventes da esfera, pipeline statistics da segunda face exige
+**194 CSInvocations**: três grupos de 64 (cull/classify/scatter), um prepare e um finalize. Isso
+distingue processamento compacto de relançar a cena inteira com early-out. O renderer compara
+os mapas D32 reais contra CPU, incluindo movimento e fallback forçado.
+
+Oito mutações temporárias foram restauradas após reprovar: refazer a compactação em toda face,
+ler a saída mutada da face anterior, relançar compute pelo tamanho da cena inteira, deixar o CB
+do classify ou do scatter com o tamanho original, e omitir o reset dos acumuladores da
+compactação. O negativo de dispatch completo preserva os pixels, mas dá **578**, em vez de
+194, invocações; o de refazer a broad phase dá **770**. Assim o teste cobre custo estrutural,
+além da equivalência dos argumentos. Os dois negativos da reserva por wave removem o prefixo
+entre lanes e incluem as lanes de cauda; o teste também exige 137 retidos quando a esfera larga
+abrange todos os candidatos, atravessando várias waves e um último grupo parcial.
+
+Build Release completo, suíte **72/72**; editor Debug compila e os quatro testes afetados
+(incluindo fixture) passam nele. A medição de custo desta fatia é registrada abaixo após o A/B;
+essas provas de correção e de invocações não promovem, sozinhas, o gate de performance.

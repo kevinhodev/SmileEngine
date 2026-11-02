@@ -196,6 +196,8 @@ smile_compile_shader(Scene/GpuSceneTablesProbe.cs.hlsl cs_6_0 main SHADER_OUTPUT
 # indexado -- os buffers chegam por descriptor table, como o dispatch de HZB.
 smile_compile_shader(GpuScene/ClassifyCandidates.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
 smile_compile_shader(GpuScene/CullCandidates.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
+smile_compile_shader(GpuScene/CompactShadowCandidates.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
+smile_compile_shader(GpuScene/PrepareCompactShadowView.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
 smile_compile_shader(GpuScene/ScatterIndirectArgs.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
 smile_compile_shader(GpuScene/FinalizeDrawCounts.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
 smile_compile_shader(GpuScene/ExpandInstanceRanges.cs.hlsl cs_6_0 main SHADER_OUTPUTS)

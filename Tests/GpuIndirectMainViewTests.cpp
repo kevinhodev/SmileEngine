@@ -275,6 +275,9 @@ namespace {
         const FGpuMainViewCull* Cull = nullptr;
         const FGpuMainViewCull* LateCull = nullptr;
         std::vector<std::pair<u32, u32>> Rejected;
+        std::vector<u32> SphereRejected; // literal sphere-only rejections, independent of face planes
+        wrl::ComPtr<ID3D12QueryHeap> SecondViewQuery;
+        wrl::ComPtr<ID3D12Resource> SecondViewStatistics;
         wrl::ComPtr<ID3D12Resource> DepthDrawReadback;
         bool Independent = false;
         u32 FirstView = 0, SecondView = 7;
@@ -420,6 +423,18 @@ namespace {
             const FGpuSceneCandidates& C    = View.Candidates();
             const auto                 Meta = Instances.PublishedMeta();
             E.Slots = ExpandirComoAGpu(C.Ranges(), C.InstanceIds(), Meta, E.Expand);
+            if (Cull && Cull->SharedSphereGroup != 0xFFFFFFFFu) {
+                const bool Bad = E.Expand[GpuExpandCounterInvalidSlot] || E.Expand[GpuExpandCounterRtOnly] ||
+                    E.Expand[GpuExpandCounterOverflow];
+                E.Expand.fill(0);
+                if (Bad) { E.Slots.clear(); E.Expand[GpuExpandCounterOverflow] = 1u; }
+                else {
+                    std::erase_if(E.Slots, [&](u32 Slot) {
+                        return std::find(SphereRejected.begin(), SphereRejected.end(), Slot) != SphereRejected.end();
+                    });
+                    E.Expand[GpuExpandCounterExpanded] = static_cast<u32>(E.Slots.size());
+                }
+            }
             for (u32& Slot : E.Slots)
                 for (const auto& [Id, Outcome] : Rejected)
                     if (Slot == Id) { Slot = Outcome; break; }
@@ -525,9 +540,15 @@ namespace {
                     L->ResourceBarrier(1, &B);
                 }
                 if (LateCull && Res.Gravacao == GpuMainViewOk) {
+                    if (SecondViewQuery) L->BeginQuery(SecondViewQuery.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
                     Res.Gravacao = Independent
                         ? View.RecordView(L, _Slot, SecondView, Heap, Materials, Meshes, Instances, _Passes, *LateCull)
                         : View.Record(L, _Slot, Heap, Materials, Meshes, Instances, _Passes, LateCull, true);
+                    if (SecondViewQuery) {
+                        L->EndQuery(SecondViewQuery.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
+                        L->ResolveQueryData(SecondViewQuery.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS,
+                            0, 1, SecondViewStatistics.Get(), 0);
+                    }
                 }
                 Alocacoes    = Contagem.Total();
             }
@@ -630,7 +651,13 @@ namespace {
             for (u32 K = 0; K < GpuScatterCounterCount; ++K)
                 CheckEq(U32(Lt.Scatter, K), E.Scatter[K],
                         C + ": contador do scatter " + std::to_string(K));
-            for (size_t I = 0; I < E.Slots.size(); ++I)
+            if (Cull && Cull->SharedSphereGroup != 0xFFFFFFFFu) {
+                auto Expected = E.Slots;
+                std::vector<u32> Actual(Expected.size());
+                for (size_t I = 0; I < Actual.size(); ++I) Actual[I] = U32(Lt.Slots, I);
+                std::sort(Expected.begin(), Expected.end()); std::sort(Actual.begin(), Actual.end());
+                Check(Actual == Expected, C + ": compact face slots preserve the exact multiset");
+            } else for (size_t I = 0; I < E.Slots.size(); ++I)
                 CheckEq(U32(Lt.Slots, I), E.Slots[I], C + ": saida da expansao " + std::to_string(I));
             for (u32 B = 0; B < E.Lotes; ++B) {
                 CheckEq(U32(Lt.Contagens, B), E.Contagens[B], C + ": contagem do lote " + std::to_string(B));
@@ -1126,9 +1153,63 @@ int main() try {
                       {C.R(C.IdTroca[1]).GpuHandle.Slot,0xFFFFFFFEu}};
         C.Frame(C.Passe, "local shadow six planes plus sphere");
         CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],3,"local AABB/sphere intersection is conservative");
+        Local.SharedSphereGroup = 4;
+        C.SphereRejected = {C.R(C.IdOpaco[2]).GpuHandle.Slot, C.R(C.IdTroca[1]).GpuHandle.Slot};
+        C.Frame(C.Passe, "compacted local sphere, with independent face near plane");
+        CheckEq(C.UltimaCadeia.Expand[GpuExpandCounterExpanded], 5, "only sphere survivors enter face work");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],3,"compaction preserves the three literal casters");
+        // More than two thread groups outside the sphere. Correct pixels alone cannot tell
+        // DispatchIndirect(compact count) from dispatching every scene slot again.
+        for (u32 I = 0; I < 130; ++I) {
+            const u64 Id = C.Adicionar(&C.MalhaA, &C.Opaco);
+            Put(Id, {100.0f + I, 0, 2}); C.SphereRejected.push_back(C.R(Id).GpuHandle.Slot);
+        }
+        C.Instances.SetupForScene(C.Device.Get(), C.Heap, C.Scene);
+        C.Montar(C.Instances.Capacity(), 2);
+        D3D12_QUERY_HEAP_DESC QueryDesc{};
+        QueryDesc.Type = D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS; QueryDesc.Count = 1;
+        Hr(C.Device->CreateQueryHeap(&QueryDesc, IID_PPV_ARGS(&C.SecondViewQuery)), "compact pipeline query");
+        C.SecondViewStatistics = GpuResources::CreateReadbackBuffer(C.Device.Get(), sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS));
+        FGpuMainViewCull Opposite = Local;
+        Opposite.Planes[4] = {0,0,-1,-0.05f}; Opposite.Planes[5] = {0,0,1,10};
+        C.LateCull = &Opposite; C.SecondView = 37;
+        C.DepthDrawReadback = GpuResources::CreateReadbackBuffer(C.Device.Get(), C.View.DrawCounts()->GetDesc().Width);
+        C.Rejected = {{C.R(C.IdOpaco[0]).GpuHandle.Slot,0xFFFFFFFEu},
+                      {C.R(C.IdOpacoB).GpuHandle.Slot,0xFFFFFFFEu},
+                      {C.R(C.IdMascarado).GpuHandle.Slot,0xFFFFFFFEu}};
+        const u64 Before = C.View.Stats().SphereCompactions;
+        C.Frame(C.Passe, "opposite faces reuse the immutable sphere list");
+        CheckEq64(C.View.Stats().SphereCompactions - Before, 1, "two faces compact only once per light");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],2,"opposite face sees the caster rejected by the first face");
+        D3D12_QUERY_DATA_PIPELINE_STATISTICS* Pipeline = nullptr;
+        Hr(C.SecondViewStatistics->Map(0, nullptr, reinterpret_cast<void**>(&Pipeline)), "compact pipeline statistics map");
+        CheckEq64(Pipeline->CSInvocations, 3u * 64u + 2u,
+            "second face launches only one compact group per cull/classify/scatter, plus prepare/finalize");
+        C.SecondViewStatistics->Unmap(0, nullptr);
+        u32* Counts = nullptr;
+        Hr(C.DepthDrawReadback->Map(0, nullptr, reinterpret_cast<void**>(&Counts)), "compact first-face count map");
+        CheckEq(Counts[0] + Counts[1], 3, "first face remains independent of the opposite planes");
+        C.DepthDrawReadback->Unmap(0, nullptr);
+        Opposite.LightSphere.W = 0;
+        C.SphereRejected.clear(); C.Rejected.clear();
+        for (const auto& R : C.Scene.Renderables()) C.SphereRejected.push_back(R.GpuHandle.Slot);
+        const u64 Changed = C.View.Stats().SphereCompactions;
+        C.Frame(C.Passe, "same key with a changed sphere rebuilds instead of reusing stale candidates");
+        CheckEq64(C.View.Stats().SphereCompactions - Changed, 2, "changed sphere is never reused by key alone");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],0,"changed sphere excludes all distant boxes");
+        C.LateCull = nullptr;
+        Local.LightSphere.W = 1000;
+        C.SphereRejected.clear(); C.Rejected.clear();
+        for (const auto& R : C.Scene.Renderables())
+            if (R.Id == C.IdOpaco[1] || R.Transform.Position.X > 10.0f)
+                C.Rejected.emplace_back(R.GpuHandle.Slot,0xFFFFFFFEu);
+        C.Frame(C.Passe,"compaction spans multiple waves and a partial final group");
+        CheckEq(C.UltimaCadeia.Expand[GpuExpandCounterExpanded],137,"every retained wave contributes to the same compact list");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],4,"wide sphere retains the extra original caster");
         Local.LightSphere.W = 0;
         C.Rejected.clear();
-        for (const auto& R : C.Scene.Renderables()) C.Rejected.emplace_back(R.GpuHandle.Slot,0xFFFFFFFEu);
+        C.SphereRejected.clear();
+        for (const auto& R : C.Scene.Renderables()) C.SphereRejected.push_back(R.GpuHandle.Slot);
         C.Frame(C.Passe,"zero-radius sphere is enabled, not silently disabled");
         CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],0,"zero-radius sphere excludes distant AABBs");
         auto& Large = C.R(C.IdOpaco[0]);
@@ -1139,10 +1220,20 @@ int main() try {
         Check(Large.AABBMin.X == Local.LightSphere.X,"large-origin fixture contains the light center");
         Local.Planes[0].W = Local.Planes[1].W = 1e9f;
         C.Rejected.clear();
+        C.SphereRejected.clear();
         for(const auto& R:C.Scene.Renderables()) if(R.Id!=Large.Id)
-            C.Rejected.emplace_back(R.GpuHandle.Slot,0xFFFFFFFEu);
+            C.SphereRejected.push_back(R.GpuHandle.Slot);
         C.Frame(C.Passe,"sphere remains conservative after center/extent rounding at a large origin");
         CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],1,"large-origin AABB containing the light is not rejected");
+        C.R(C.IdOpaco[1]).RaytracingOnly = true;
+        C.Scene.BumpTransformsVersion(C.Indice(C.IdOpaco[1])); // deliberately stale candidate list
+        Opposite = Local; C.LateCull = &Opposite;
+        C.Frame(C.Passe,"broad-phase canary suppresses every sharing face");
+        CheckEq(C.UltimaCadeia.Status,0,"compaction cannot hide a broad-phase canary");
+        for (u32 D : C.UltimaCadeia.Draw) CheckEq(D,0,"faulted compact source publishes zero draws");
+        Hr(C.DepthDrawReadback->Map(0, nullptr, reinterpret_cast<void**>(&Counts)), "faulted first-face count map");
+        CheckEq(Counts[0] + Counts[1],0,"first face is also suppressed by the source canary");
+        C.DepthDrawReadback->Unmap(0, nullptr);
         C.View.Release(C.Heap);
         C.Drenar("local shadow end");
     }

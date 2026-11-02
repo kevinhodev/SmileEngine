@@ -8,18 +8,20 @@ cbuffer CullCB : register(b0) {
     float4 Screen; // render width, height, mip count, reverse-Z bias
     float4 Planes[6];
     uint4 Shadow; // shadow mode, plane count (5 for CSM: no near), mobility, dragged slot
-    float4 ShadowLimits; // minimum full AABB extent, sphere enabled
+    float4 ShadowLimits; // minimum full AABB extent, sphere enabled, compact source enabled, reserved
     float4 LightSphere; // xyz center, w radius
 };
 StructuredBuffer<GpuInstanceBounds> Bounds : register(t0);
 Texture2D<float> HZB : register(t1);
 StructuredBuffer<GpuInstanceMeta> Meta : register(t2);
+StructuredBuffer<uint> CompactSlots : register(t3);
 RWStructuredBuffer<uint> Slots : register(u0);
 
 [numthreads(64, 1, 1)]
 void main(uint3 Tid : SV_DispatchThreadID) {
     if (Tid.x >= Params.x) return;
-    uint Slot = Slots[Tid.x];
+    uint Slot = ShadowLimits.z != 0.0 ? CompactSlots[Tid.x] : Slots[Tid.x];
+    if (ShadowLimits.z != 0.0) Slots[Tid.x] = Slot;
     if (Slot >= Params.y) return; // invalid slots remain canaries for classify
     if (Shadow.x != 0u) {
         bool Dynamic = (Meta[Slot].Flags & SMILE_INSTANCE_FLAG_DYNAMIC) != 0u || Slot == Shadow.w;

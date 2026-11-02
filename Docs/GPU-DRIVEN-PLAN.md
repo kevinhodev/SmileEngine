@@ -1741,6 +1741,8 @@ comportamento conservador.
 > opt-in para casters opacos one-sided do CSM, preservando o cache estático. Em 2026-11-02, o
 > complemento CPU passou a ser particionado no laço existente; a lista completa do CSM só volta
 > em recusa CPU. A terceira fatia aplica a mesma partição a spot/point, com esfera e seis planos.
+> A fatia seguinte compartilha a broad phase por esfera entre as seis faces do point, com lista
+> compactada e DispatchIndirect dimensionado na GPU; spots e CSM mantêm o fluxo anterior.
 > Pass masks compartilhadas, masked/two-sided e promoção de custo ainda estão pendentes. Contratos,
 > evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 
