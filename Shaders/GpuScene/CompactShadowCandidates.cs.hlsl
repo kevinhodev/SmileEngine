@@ -1,4 +1,5 @@
-// Sphere rejection already ran once for this light. Preserve every other sentinel: an
+// Spatial rejection ran for this light: sphere for points, sphere + planes for spots.
+// Preserve every other sentinel: an
 // invalid candidate must still reach the canary checks, never disappear in compaction.
 cbuffer CompactCB : register(b0) { uint4 Params; };
 StructuredBuffer<uint> Slots : register(t0);

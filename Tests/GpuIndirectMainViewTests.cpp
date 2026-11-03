@@ -423,14 +423,17 @@ namespace {
             const FGpuSceneCandidates& C    = View.Candidates();
             const auto                 Meta = Instances.PublishedMeta();
             E.Slots = ExpandirComoAGpu(C.Ranges(), C.InstanceIds(), Meta, E.Expand);
-            if (Cull && Cull->SharedSphereGroup != 0xFFFFFFFFu) {
+            const auto* FinalCull = LateCull ? LateCull : Cull;
+            if (FinalCull && FinalCull->SharedSphereGroup != 0xFFFFFFFFu) {
                 const bool Bad = E.Expand[GpuExpandCounterInvalidSlot] || E.Expand[GpuExpandCounterRtOnly] ||
                     E.Expand[GpuExpandCounterOverflow];
                 E.Expand.fill(0);
                 if (Bad) { E.Slots.clear(); E.Expand[GpuExpandCounterOverflow] = 1u; }
                 else {
                     std::erase_if(E.Slots, [&](u32 Slot) {
-                        return std::find(SphereRejected.begin(), SphereRejected.end(), Slot) != SphereRejected.end();
+                        return std::find(SphereRejected.begin(), SphereRejected.end(), Slot) != SphereRejected.end() ||
+                            (FinalCull->CompactSingleView && std::any_of(Rejected.begin(), Rejected.end(),
+                                [&](const auto& R) { return R.first == Slot && R.second == 0xFFFFFFFEu; }));
                     });
                     E.Expand[GpuExpandCounterExpanded] = static_cast<u32>(E.Slots.size());
                 }
@@ -515,6 +518,12 @@ namespace {
                     CheckEq(View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances,
                         _Passes, MissingPlanes), GpuMainViewNotPrepared,
                         "mobility selection without shadow planes refuses before recording");
+                    if (Cull->CompactSingleView) {
+                        auto MissingKey = *Cull; MissingKey.SharedSphereGroup = 0xFFFFFFFFu;
+                        CheckEq(View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances,
+                            _Passes, MissingKey), GpuMainViewNotPrepared,
+                            "single-view compaction without an enabled source refuses before recording");
+                    }
                 }
                 Res.Gravacao = Independent
                     ? View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances, _Passes, *Cull)
@@ -651,7 +660,8 @@ namespace {
             for (u32 K = 0; K < GpuScatterCounterCount; ++K)
                 CheckEq(U32(Lt.Scatter, K), E.Scatter[K],
                         C + ": contador do scatter " + std::to_string(K));
-            if (Cull && Cull->SharedSphereGroup != 0xFFFFFFFFu) {
+            const auto* FinalCull = LateCull ? LateCull : Cull;
+            if (FinalCull && FinalCull->SharedSphereGroup != 0xFFFFFFFFu) {
                 auto Expected = E.Slots;
                 std::vector<u32> Actual(Expected.size());
                 for (size_t I = 0; I < Actual.size(); ++I) Actual[I] = U32(Lt.Slots, I);
@@ -1158,6 +1168,45 @@ int main() try {
         C.Frame(C.Passe, "compacted local sphere, with independent face near plane");
         CheckEq(C.UltimaCadeia.Expand[GpuExpandCounterExpanded], 5, "only sphere survivors enter face work");
         CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],3,"compaction preserves the three literal casters");
+        // Last transition spot: unlike a point, its single view can compact AFTER all planes.
+        // The behind-near object is in the sphere, so only this ordering removes it pre-classify.
+        C.FirstView = 8;
+        Local.SharedSphereGroup = 13; Local.CompactSingleView = true;
+        C.Frame(C.Passe, "spot compacts both sphere and six planes before classify");
+        CheckEq(C.UltimaCadeia.Expand[GpuExpandCounterExpanded],4,"spot classify receives only spatial survivors");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyFrustumRejected],0,"spot classify does not repeat spatial rejection");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],3,"spot retains the same three literal casters");
+        C.R(C.IdOpaco[1]).RaytracingOnly = true;
+        C.Scene.BumpTransformsVersion(C.Indice(C.IdOpaco[1]));
+        C.Frame(C.Passe, "spot compaction cannot hide a canary behind the near plane");
+        CheckEq(C.UltimaCadeia.Status,0,"spot source canary suppresses the count buffer");
+        for (u32 D : C.UltimaCadeia.Draw) CheckEq(D,0,"spot canary leaves no stale commands executable");
+        C.R(C.IdOpaco[1]).RaytracingOnly = false;
+        C.Scene.BumpStaticCastersVersion(C.Indice(C.IdOpaco[1]));
+        FGpuMainViewCull SecondSpot = Local;
+        SecondSpot.Planes[4] = {0,0,-1,-0.05f}; SecondSpot.Planes[5] = {0,0,1,10};
+        C.SecondView = 7; C.LateCull = &SecondSpot;
+        C.Rejected = {{C.R(C.IdOpaco[0]).GpuHandle.Slot,0xFFFFFFFEu},
+                      {C.R(C.IdOpacoB).GpuHandle.Slot,0xFFFFFFFEu},
+                      {C.R(C.IdMascarado).GpuHandle.Slot,0xFFFFFFFEu}};
+        const u64 SpotsBefore = C.View.Stats().SphereCompactions;
+        C.Frame(C.Passe, "two spot views cannot reuse a plane-filtered source even with the same key and sphere");
+        CheckEq64(C.View.Stats().SphereCompactions - SpotsBefore,2,"each spot evaluates its own planes");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],2,"opposite spot retains its own two casters");
+        FGpuMainViewCull PointView = SecondSpot; PointView.CompactSingleView = false;
+        C.LateCull = &PointView;
+        const u64 SpotThenPoint = C.View.Stats().SphereCompactions;
+        C.Frame(C.Passe,"a point cannot reuse a preceding spot source with the same key and sphere");
+        CheckEq64(C.View.Stats().SphereCompactions - SpotThenPoint,2,"spot source never seeds a point cache");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],2,"point recovers the caster excluded by the preceding spot");
+        PointView.Planes = Local.Planes; C.Cull = &PointView; C.LateCull = &SecondSpot;
+        const u64 PointThenSpot = C.View.Stats().SphereCompactions;
+        C.Frame(C.Passe,"a spot must apply its own planes even after a point with the same key and sphere");
+        CheckEq64(C.View.Stats().SphereCompactions - PointThenSpot,2,"spot never borrows a sphere-only point source");
+        CheckEq(C.UltimaCadeia.Expand[GpuExpandCounterExpanded],2,"opposite spot compacts only its two survivors");
+        C.Cull = &Local;
+        C.LateCull = nullptr; C.FirstView = 38;
+        Local.CompactSingleView = false; Local.SharedSphereGroup = 4;
         // More than two thread groups outside the sphere. Correct pixels alone cannot tell
         // DispatchIndirect(compact count) from dispatching every scene slot again.
         for (u32 I = 0; I < 130; ++I) {

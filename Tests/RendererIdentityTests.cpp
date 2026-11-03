@@ -102,6 +102,14 @@ namespace Smile {
             return Out;
         }
         static void ResetLocalSlots(Renderer& R) { Drain(R); R.LocalShadows.ResetSlots(); }
+        static FGpuMainViewStats LocalStreamStats(const Renderer& R) { return R.IndirectLocal.Stats(); }
+        static u32 LocalSpotFrustumRejected(const Renderer& R) {
+            u32 Rejected = 0;
+            for (u32 S = 0; S < FLocalShadows::kMaxShadows; ++S)
+                if (R.LocalShadows.SpotOwnerAt(S))
+                    Rejected += R.IndirectLocal.ViewCounters(S).Classify[GpuClassifyFrustumRejected];
+            return Rejected;
+        }
         static void LocalBatchCapacity(Renderer& R, bool Refuse) {
             Drain(R);
             R.IndirectLocal.Setup(R.Backend->Device.Native(), R.Backend->SRVHeap,
@@ -731,6 +739,14 @@ int wmain(int Argc, wchar_t** Argv) try {
             const auto LocalPass = static_cast<u32>(ESubmitPass::LocalShadows);
             const u32 ClassicLocalDraws = R.CpuStats().Passes[LocalPass].Draws;
             Settings.SetGpuIndirectLocal(true); Frames(R,6);
+            const auto WorkBefore = FRendererIdentityTestAccess::LocalStreamStats(R);
+            Frames(R,1);
+            const auto WorkAfter = FRendererIdentityTestAccess::LocalStreamStats(R);
+            Require(WorkAfter.SphereCompactions - WorkBefore.SphereCompactions == 2 &&
+                WorkAfter.SharedSphereViews - WorkBefore.SharedSphereViews == 7,
+                "local renderer must compact one spot and one point, covering all seven views");
+            Require(FRendererIdentityTestAccess::LocalSpotFrustumRejected(R) == 0,
+                "spot classification still receives candidates outside its planes");
             const auto LocalExpected = ExpectedSun();
             Require(R.CpuStats().GpuLocalActive && R.CpuStats().GpuLocalViews == 7 &&
                 R.CpuStats().GpuLocalValidViews >= 7 && R.CpuStats().GpuLocalReason == 0 &&

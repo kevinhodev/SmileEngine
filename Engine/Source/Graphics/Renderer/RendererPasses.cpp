@@ -1497,6 +1497,11 @@ namespace Smile {
                     Cull.LightSphere = {LightPos.X, LightPos.Y, LightPos.Z, Radius};
                     if (View >= FLocalShadows::kMaxShadows)
                         Cull.SharedSphereGroup = (View - FLocalShadows::kMaxShadows) / 6u;
+                    else {
+                        // Disjoint keys: cubes [0,kMaxCubeShadows), spots thereafter.
+                        Cull.SharedSphereGroup = FLocalShadows::kMaxCubeShadows + View;
+                        Cull.CompactSingleView = true;
+                    }
                     const FGpuIndirectPassSignature Pass{LocalShadows.IndirectSignature(), GpuPipelineClassOpaqueOneSided};
                     const u32 Result = IndirectLocal.RecordView(CommandList, FrameSlot, View, Backend->SRVHeap,
                         MaterialTable, MeshTable, InstanceTable, std::span(&Pass, 1), Cull);

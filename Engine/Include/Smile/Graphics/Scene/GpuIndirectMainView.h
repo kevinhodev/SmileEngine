@@ -103,6 +103,9 @@ namespace Smile {
         // Local point faces sharing this key reuse one GPU sphere-compacted list. The owner
         // caches only the consecutive group, within this Prepare; face planes remain independent.
         u32 SharedSphereGroup = 0xFFFFFFFFu;
+        // One-view lights can apply all planes before compaction. No other view may reuse
+        // that filtered source; the compact face step only copies its surviving slots.
+        bool CompactSingleView = false;
     };
 
     // Um passe que vai gravar `ExecuteIndirect` com a saida da cadeia: a command signature dele, criada

@@ -390,3 +390,36 @@ Owner local em 1M: **49.502.020 B** DEFAULT de conteúdo, **18.001.632 B** stagi
 **119.860 B** uploads auxiliares e **7.488 B** readback. A diferença DEFAULT para a rodada anterior
 é 4.501.060 B: uma lista de slots compartilhada e controles/CBs pequenos, sem multiplicar args
 por seis faces. Essas contas são conteúdo; o alinhamento real das alocações permanece no tracker.
+
+### Compactação dos spots
+
+Fatia seguinte: o spot passa pelo mesmo armazenamento de compactação, sem recurso ou descritor
+adicional. Como tem uma view só, o primeiro culling aplica esfera **e os seis planos**, incluindo
+near, antes de compactar. O passo seguinte copia apenas os slots compactados; classify/scatter
+não percorrem a cena inteira nem recebem as rejeições espaciais do spot. Dispatch e âncoras
+continuam dimensionados pela GPU; capacidades estáveis e fallback CPU permanecem iguais.
+
+`CompactSingleView` é contrato explícito e recusa sem gravação se não houver fonte de
+compactação habilitada. Fonte filtrada por planos não entra no cache compartilhável. Um spot
+sempre reavalia os próprios planos, e um point posterior não pode herdar a fonte de um spot,
+mesmo com chave e esfera iguais. No renderer as chaves físicas são disjuntas: cubes primeiro,
+spots depois. O point continua compartilhando só a esfera entre suas faces.
+
+O WARP fixa três casters literais tanto no caminho anterior quanto no spot compacto: cinco
+sobrevivem à esfera, mas só quatro slots (três comandos e um masked) chegam ao classify após
+o near. Cobre o último slot de spot, dois cones opostos, spot->point e point->spot com chave
+igual, recusa de fonte ausente e canário atrás do near que deve suprimir todo o count buffer.
+O teste de renderer exige duas compactações e sete views em um frame com spot+point, além de
+zero rejeições de frustum no classify do spot e mapas D32 reais idênticos à CPU, inclusive
+depois de mover as luzes e de forçar fallback.
+
+Sete regressões temporárias ficaram vermelhas e foram restauradas: spot não conectado no
+renderer; spot compactando só esfera; planos omitidos antes da compactação; spot reutilizando
+fonte de point; point reutilizando fonte de spot; copy-only escapando para faces do point; e
+single-view aceito sem fonte habilitada. As duas primeiras são verificadas pelo renderer real;
+as demais confrontam a leitura GPU e/ou a recusa sem efeito com os casos WARP. As transições
+cruzadas testam cada proteção do cache separadamente, não só a queda das duas ao mesmo tempo.
+
+Build Release completo e suíte **72/72**; editor Debug compila e os quatro testes afetados
+(com fixture) passam. O protocolo continua 18 e a memória do owner não muda nesta fatia. A
+promoção de custo permanece aberta até a rodada de medição abaixo.

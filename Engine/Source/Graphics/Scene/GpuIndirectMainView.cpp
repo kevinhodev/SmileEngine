@@ -509,12 +509,15 @@ namespace Smile {
             !std::isfinite(_Cull->LightSphere.Z) || !std::isfinite(_Cull->LightSphere.W) ||
             _Cull->LightSphere.W < 0.0f)) return Refuse(GpuMainViewNotPrepared);
         const bool SharedSphere = _Cull && _Cull->SharedSphereGroup != kInvalidSlot;
+        if (_Cull && _Cull->CompactSingleView && !SharedSphere)
+            return Refuse(GpuMainViewNotPrepared);
         if (SharedSphere && (Resources_ != EResources::Local || _Late ||
             !_Cull->SphereEnabled || _Cull->PlaneCount != 6 || _Cull->Mobility != 0 ||
             _Cull->Occlusion || !CompactSlots_ || !DispatchSignature_))
             return Refuse(GpuMainViewNotPrepared);
         // A changed sphere with the same key is a new broad phase, never stale light data.
-        const bool ReuseSphere = SharedSphere && SharedSphereGroup_ == _Cull->SharedSphereGroup &&
+        const bool ReuseSphere = SharedSphere && !_Cull->CompactSingleView &&
+            SharedSphereGroup_ == _Cull->SharedSphereGroup &&
             std::memcmp(&SharedSphere_, &_Cull->LightSphere, sizeof(Vec4)) == 0;
 
         // ---- PORTAS: todas antes do primeiro comando da cadeia ----
@@ -634,12 +637,15 @@ namespace Smile {
             std::memcpy(ConstantBuffers_.Slice(CbBase + kCbCull), &C, sizeof(C));
             if (SharedSphere) {
                 FCullConstants Sphere = C;
-                Sphere.PlaneCount = 0;
-                Sphere.MinCasterExtent = 0;
+                if (!_Cull->CompactSingleView) {
+                    Sphere.PlaneCount = 0;
+                    Sphere.MinCasterExtent = 0;
+                }
                 std::memcpy(ConstantBuffers_.Slice(CbBase + kCbSphere), &Sphere, sizeof(Sphere));
                 FCullConstants Face = C;
                 Face.SphereEnabled = 0;
                 Face.Pad[0] = 1; // read the immutable compact list, write this face's slots
+                Face.Pad[1] = _Cull->CompactSingleView ? 1.0f : 0.0f; // already culled; copy only
                 std::memcpy(ConstantBuffers_.Slice(CbBase + kCbCull), &Face, sizeof(Face));
             }
             Copiar(kCull.Srv, _Instances.BoundsSrv());
@@ -737,7 +743,7 @@ namespace Smile {
             _CommandList->Dispatch(1, 1, 1);
             B.Transition(CompactConstants_.Get(), UAV, CB);
             B.Transition(CompactDispatch_.Get(), UAV, kArgsRestState); B.Flush(_CommandList);
-            SharedSphereGroup_ = _Cull->SharedSphereGroup;
+            SharedSphereGroup_ = _Cull->CompactSingleView ? kInvalidSlot : _Cull->SharedSphereGroup;
             SharedSphere_ = _Cull->LightSphere;
             ++Stats_.SharedSphereViews;
         } else {
