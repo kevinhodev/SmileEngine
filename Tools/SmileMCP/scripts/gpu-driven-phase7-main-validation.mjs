@@ -53,7 +53,7 @@ try{
           const pass=sample.cpu.passes.find(p=>p.key===key);
           check(pass,`${label}: ${key} absent`);
           if(enabled)check(pass.draws===0&&pass.indirectCalls>0,`${label}: ${key} omitted or duplicated a raster class`);
-          else check(pass.indirectCalls===0,`${label}: indirect draw in CPU control`);
+          else check(pass.indirectCalls===0&&pass.draws>0,`${label}: CPU control did not draw ${key}`);
         }
         if(enabled)check(chain.countersValid&&chain.gpuStatus===1&&chain.gpuReason===0&&
           chain.lastReason===0&&chain.gpuCommands>0,`${label}: invalid GPU stream`);

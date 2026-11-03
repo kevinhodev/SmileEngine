@@ -723,3 +723,67 @@ Build Release completo e suíte **72/72**; editor Debug compila e os cinco teste
 (6/6 incluindo o fixture). Os oito negativos foram repetidos com o Blend visível, restaurados
 e seguidos dessas verificações. Sintaxe Node/Python das ferramentas conferida. A evidência de
 runtime e o custo desta continuação são registrados abaixo, sem promover o gate da fase.
+
+### Evidência limpa do main view
+
+Código **`4be1ae0`**, manifestos sem `-dirty`, RTX 3060 Ti, Release, 1300x730 nativo, TOD 16h,
+GI/ReSTIR DI/CSM desligados. Relatório
+`build/bin/Release/Captures/Validation/phase7-main/phase7-main-2026-11-03T14-18-00-904Z.json`
+e seu `-compared.json`. Rodada de 03/11, **11:12–11:18 em São Paulo**, sem builds/testes
+concorrentes. Um editor conferido por vez, zero antes/depois; proteção contra suspensão
+restaurada. Logs exigidos: 233/212/213 linhas, nenhum erro nas três cenas.
+
+OFF-A/ON/OFF-B isolam a submissão com CPU culling. `on_culled` adiciona frustum + HZB na GPU.
+Todos os perfis contêm 16 frames CPU e GPU distintos. ON tem status/canários/recusas válidos,
+zero draws CPU nos três passes e chamadas indiretas em todos eles. OFF tem draws CPU reais
+nos três e zero chamadas indiretas; o coletor passou a exigir também essa pré-condição, e
+todos os samples já gravados foram reconferidos contra ela. Os contadores GPU exibidos em
+OFF-B pertencem à última execução ON, não significam trabalho novo do controle CPU.
+
+Na sintética sem GPU culling há **1.000.000 de comandos em cada amostra**, incluindo os masked.
+Com GPU culling o stream final tem aproximadamente **1.623** comandos na Emerald, **91.001**
+no bookmark interno e **941.949** no bookmark aberto. Na visão interna a mediana de rejeições
+é 901.618 por frustum e 7.369 por HZB; essas medianas são independentes, não devem ser somadas
+como se pertencessem ao mesmo frame. O caso aberto rejeita 58.051 pelo HZB e zero por frustum.
+
+Paridade de pixels, dentro dos mesmos limites OFF/OFF existentes:
+
+- Emerald: meanAbs ON/média OFF **0,00002476**, máximo **4**, nenhum pixel acima de cinco níveis.
+  Com GPU culling: meanAbs **0,00000018**, máximo **0,5**.
+- 1M interna: meanAbs ON **0,00052529**, máximo **23**, oito pixels acima de cinco níveis;
+  OFF/OFF máximo 13 com três pixels acima de cinco. Com GPU culling: meanAbs **0,00035529**,
+  máximo **7**, quatro pixels acima de cinco. O gate aplica a tolerância existente, não exige
+  igualdade exata da imagem final; a prova de recursos do fixture exige byte a byte.
+- 1M aberta: **diferença exata zero** nos dois braços ON e no OFF/OFF.
+
+Medianas em ms, OFF-A -> ON sem GPU culling -> OFF-B -> ON com GPU culling:
+
+- Submit CPU: Emerald **1,574 -> 0,014 -> 1,512 -> 0,016**; 1M interna
+  **17,663 -> 0,012 -> 18,618 -> 0,011**; 1M aberta **237,129 -> 0,011 -> 238,603 -> 0,011**.
+- Sort CPU do G-buffer em 1M aberta: **55,101 -> 0,0003 -> 54,086 -> 0,0003**.
+  Cull/sort CPU da mesma cena: **60,954 -> 56,501 -> 61,033 -> 1,308**.
+- Preparo geral CPU em 1M interna: **157,547 -> 160,737 -> 164,284 -> 138,679**;
+  em 1M aberta: **156,883 -> 162,035 -> 157,191 -> 139,330**. Esse laço ainda limita a escala.
+- Frame GPU: Emerald **7,009 -> 7,301 -> 7,070 -> 7,057**; 1M interna
+  **62,134 -> 78,938 -> 58,682 -> 51,764**; 1M aberta **79,528 -> 96,503 -> 79,937 -> 95,527**.
+- P95 do frame GPU: Emerald **7,126 -> 7,581 -> 7,127 -> 7,274**; 1M interna
+  **98,109 -> 79,393 -> 96,109 -> 55,969**; 1M aberta **93,907 -> 96,709 -> 94,248 -> 95,769**.
+
+O GPU culling custa aproximadamente **0,039 + 0,020 ms** nas duas cadeias da Emerald,
+**3,891 + 1,718 ms** na visão interna e **1,599 + 1,476 ms** na aberta. Na última, o controle
+CPU desenha 752.415 objetos no G-buffer; o stream GPU conservador deixa passar 941.949, e o
+prepass GPU inicial recebe o milhão inteiro. Há mais trabalho gráfico além do compute. Não
+afrouxei o culling para buscar o mesmo número de draws, nem atribuo todo o delta a esse fator.
+
+**Correção aprovada; custo não promovido.** Usando a regra de critical path da Fase 6 como
+referência (p95 OFF maior + drift das medianas OFF), os tetos são **7,188 / 101,561 / 94,657 ms**.
+O braço com GPU culling passa na visão interna e reprova na Emerald e na visão aberta. O braço
+sem GPU culling também continua caro em 1M. Estes ensaios comparam a implementação atual com
+o clássico, sem isolar o efeito deste commit contra o indireto anterior. O ganho de CPU não
+fecha sozinho o gate; a regressão de custo das sombras locais registrada acima também segue
+aberta. GPU-driven permanece opt-in.
+
+Owner principal em 1M: **45.000.960 B** DEFAULT de conteúdo, **18.001.632 B** staging,
+**6.196 B** uploads auxiliares e **384 B** readback. O buffer de argumentos já tinha capacidade
+por slot: ampliar as classes aumenta a emissão usada, sem aumentar a alocação. `ObjectCB`
+continua com zero bytes escritos/reservados nos quatro braços.
