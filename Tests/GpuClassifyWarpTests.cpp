@@ -2219,7 +2219,8 @@ namespace {
         // Nenhuma leitura entre a cadeia e este passe decide nada: o que o command processor executa
         // sai do count buffer que a GPU publicou. As leituras daqui sao so o oraculo do teste.
         FResultado Desenhar(FCadeia& _C, const FGpuIndirectLayout& _Gravacao,
-                            ID3D12Resource* _CountBuffer, std::span<const FGpuPoolViews> _Pools) {
+                            ID3D12Resource* _CountBuffer, std::span<const FGpuPoolViews> _Pools,
+                            std::span<const FGpuIndirectPipeline> Batches = {}) {
             FResultado O;
             auto IrSeen = [&](ID3D12GraphicsCommandList* _L, D3D12_RESOURCE_STATES _Novo) {
                 if (EstadoSeen == _Novo) return;
@@ -2256,8 +2257,11 @@ namespace {
 
                 L->BeginQuery(Queries.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
                 const FGpuIndirectDrawTargets Alvos{ Signature.Get(), _C.Args.Get(), _CountBuffer };
-                O.Motivo = GpuRecordIndirectDraws(L, _Gravacao, GpuPipelineClassOpaqueOneSided, _Pools,
-                                                  Alvos, O.Chamadas);
+                O.Motivo = Batches.empty() ?
+                    GpuRecordIndirectDraws(L, _Gravacao, GpuPipelineClassOpaqueOneSided, _Pools,
+                                           Alvos, O.Chamadas) :
+                    GpuRecordIndirectBatches(L, _Gravacao, _Pools, Alvos, Batches,
+                                             kGpuIndirectRasterClasses, O.Chamadas);
                 L->EndQuery(Queries.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
                 L->ResolveQueryData(Queries.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0, 1,
                                     LeituraStats.Get(), 0);
@@ -3148,6 +3152,30 @@ int main() try {
         CheckEq64(V.Stats.IAPrimitives, 40ull,
                   "desenho: 40 primitivas — 10 + 10 da malha 0 (slots 0 e 2) e 20 da malha 1 (slot 1)");
         ConferirVistos(V.Seen, "desenho valido");
+
+        // Todas as PSOs/classes sao conferidas antes da primeira chamada. O count buffer
+        // contem comandos validos: zerar apenas OutCalls depois de um draw parcial nao passa.
+        {
+            const FGpuIndirectPipeline Batches[] = {{0u, D.Pso.Get()}, {1u, D.Pso.Get()}, {2u, D.Pso.Get()}};
+            const auto All = D.Desenhar(C, Layout, C.Draw.Get(), D.Pools, Batches);
+            CheckEq(All.Motivo, GpuIndirectRecordOk, "lotes: conjunto completo aceito");
+            CheckEq64(All.Stats.IAPrimitives, 40ull, "lotes: geometria do conjunto completo");
+            ConferirVistos(All.Seen, "lotes completos");
+            auto Refused = [&](std::span<const FGpuIndirectPipeline> Set, u32 Reason, const char* Name) {
+                const auto X = D.Desenhar(C, Layout, C.Draw.Get(), D.Pools, Set);
+                CheckEq(X.Motivo, Reason, Name);
+                CheckEq(X.Chamadas, 0u, std::string(Name) + ": nenhuma chamada");
+                ConferirNada(X, Name);
+            };
+            FGpuIndirectPipeline Missing[] = {Batches[0], Batches[1], {2u, nullptr}};
+            Refused(Missing, GpuIndirectRecordMissingPipeline, "lotes: ultima PSO ausente");
+            Refused(std::span(Batches).first(2), GpuIndirectRecordIncompleteClassSet,
+                    "lotes: classe masked ausente");
+            FGpuIndirectPipeline Duplicate[] = {Batches[0], Batches[1], Batches[1]};
+            Refused(Duplicate, GpuIndirectRecordDuplicateClass, "lotes: classe duplicada");
+            FGpuIndirectPipeline Blend[] = {Batches[0], Batches[1], {3u, D.Pso.Get()}};
+            Refused(Blend, GpuIndirectRecordInvalidClass, "lotes: Blend nao e caster");
+        }
 
         // ---- views conferidas ANTES da primeira chamada ----
         //

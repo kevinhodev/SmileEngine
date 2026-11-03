@@ -10,7 +10,8 @@ namespace Smile {
 
     u32 FGpuIndirectLayoutState::Refresh(const FGpuLayoutInputs& _In) noexcept {
         if (Attempted_ && _In.MetaVersion == SeenMeta_ && _In.MaterialVersion == SeenMaterial_ &&
-            _In.MeshVersion == SeenMesh_ && _In.PoolCount == SeenPools_)
+            _In.MeshVersion == SeenMesh_ && _In.PoolCount == SeenPools_ &&
+            GpuIndirectClassMask(_In.PipelineClasses) == SeenClasses_)
             return LastReason_;
 
         // NO LUGAR: atribuir um layout vazio soltaria a reserva das regioes.
@@ -31,10 +32,11 @@ namespace Smile {
         SeenMaterial_ = _In.MaterialVersion;
         SeenMesh_     = _In.MeshVersion;
         SeenPools_    = _In.PoolCount;
+        SeenClasses_  = GpuIndirectClassMask(_In.PipelineClasses);
         ++RebuildAttempts_;
 
         const u32 Contagem = GpuCountRegionCapacities(_In.Meta, _In.Materials, _In.Meshes,
-                                                      _In.PoolCount, Capacities_);
+                                                      _In.PoolCount, Capacities_, _In.PipelineClasses);
         if (Contagem == GpuClassifyPreflightNoPools) return LastReason_ = GpuLayoutRefreshNoPools;
         if (Contagem != GpuClassifyPreflightOk) return LastReason_ = GpuLayoutRefreshTooManyPools;
 

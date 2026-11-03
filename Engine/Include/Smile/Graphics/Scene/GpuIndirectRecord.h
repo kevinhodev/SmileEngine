@@ -110,6 +110,10 @@ namespace Smile {
         GpuIndirectRecordBadVertexView = 10,
         // O mesmo para o indice: endereco nulo, formato que nao e R32_UINT, ou menos de um indice.
         GpuIndirectRecordBadIndexView  = 11,
+        GpuIndirectRecordMissingPipeline = 12,
+        GpuIndirectRecordDuplicateClass = 13,
+        GpuIndirectRecordNoCommandList = 14,
+        GpuIndirectRecordIncompleteClassSet = 15,
     };
 
     // A porta da gravacao. Consultada ANTES de gravar o compute do frame: recusada, o frame vai inteiro
@@ -135,4 +139,17 @@ namespace Smile {
     u32 GpuRecordIndirectDraws(ID3D12GraphicsCommandList* List, const FGpuIndirectLayout& Layout,
                                u32 PipelineClass, std::span<const FGpuPoolViews> Pools,
                                const FGpuIndirectDrawTargets& Targets, u32& OutCalls);
+
+    struct FGpuIndirectPipeline {
+        u32 PipelineClass = 0;
+        ID3D12PipelineState* Pipeline = nullptr;
+    };
+    // All classes/PSOs/pool views pass before the first draw. A refusal can therefore
+    // restore the full CPU list, without duplicating a class already submitted.
+    u32 GpuIndirectBatchesPreflight(const FGpuIndirectLayout& Layout,
+        std::span<const FGpuPoolViews> Pools, const FGpuIndirectDrawTargets& Targets,
+        std::span<const FGpuIndirectPipeline> Batches, u32 RequiredClasses);
+    u32 GpuRecordIndirectBatches(ID3D12GraphicsCommandList* List, const FGpuIndirectLayout& Layout,
+        std::span<const FGpuPoolViews> Pools, const FGpuIndirectDrawTargets& Targets,
+        std::span<const FGpuIndirectPipeline> Batches, u32 RequiredClasses, u32& OutCalls);
 }

@@ -191,7 +191,8 @@ namespace Smile {
                                     std::span<const FGpuMaterialRecord> _Materials,
                                     std::span<const FGpuMeshRecord> _Meshes,
                                     u32 _PoolCount,
-                                    FGpuClassifyCommand& _Out) {
+                                    FGpuClassifyCommand& _Out,
+                                    u32 _Classes = kGpuIndirectOpaqueClasses) {
         if (_Slot == 0xFFFFFFFEu) return GpuClassifyFrustumRejected;
         if (_Slot == 0xFFFFFFFDu) return GpuClassifyOcclusionRejected;
         if (_Slot == 0xFFFFFFFCu) return GpuClassifyPassRejected;
@@ -218,10 +219,10 @@ namespace Smile {
         // ela apenas ATRIBUI o motivo do que ja foi recusado. Escrever `if (!classe) ... else if
         // (!flag) ...` deixaria a decisao espalhada em dois testes, e no dia em que um deles sumisse
         // a malha irrepresentavel receberia comando com offset poison.
-        if (!GpuIndirectEligible(Material.PipelineClass, Mesh.Flags)) {
+        if (!GpuIndirectEligible(Material.PipelineClass, Mesh.Flags, _Classes)) {
             // Com os dois termos fechados, a CLASSE tem precedencia no relato. O desfecho e o mesmo
             // (fallback CPU); o que isto garante e que o motivo seja deterministico.
-            return GpuPipelineClassIndirectEligible(Material.PipelineClass)
+            return GpuPipelineClassIndirectEligible(Material.PipelineClass, _Classes)
                        ? GpuClassifyMeshUnusable
                        : GpuClassifyNotEligible;
         }
@@ -270,6 +271,7 @@ namespace Smile {
         std::span<const FGpuMeshRecord>        Meshes;
         u32 PoolCount     = 0;
         u32 BatchCapacity = 0; // slots de BatchCounts; ver GpuBatchSlotCount
+        u32 PipelineClasses = kGpuIndirectOpaqueClasses;
     };
 
 
@@ -433,7 +435,8 @@ namespace Smile {
     u32 GpuCountRegionCapacities(std::span<const FGpuSceneInstanceMeta> Meta,
                                  std::span<const FGpuMaterialRecord> Materials,
                                  std::span<const FGpuMeshRecord> Meshes, u32 PoolCount,
-                                 std::vector<u64>& OutCapacities);
+                                 std::vector<u64>& OutCapacities,
+                                 u32 PipelineClasses = kGpuIndirectOpaqueClasses);
 
     enum EGpuRegionLayout : u32 {
         GpuRegionLayoutOk = 0,

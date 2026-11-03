@@ -52,7 +52,8 @@ uint GpuBatchIndexFor(uint _PipelineClass, uint _GeometryPoolId, uint _PoolCount
 }
 
 GpuClassifyResult GpuClassifyOne(uint _Slot, uint _MetaCount, uint _MaterialCount,
-                                 uint _MeshCount, uint _PoolCount) {
+                                 uint _MeshCount, uint _PoolCount,
+                                 uint Classes = SMILE_INDIRECT_OPAQUE_CLASSES) {
     GpuClassifyResult R;
     R.Outcome = SMILE_CLASSIFY_INDIRECT;
     R.Batch   = 0u;
@@ -102,10 +103,10 @@ GpuClassifyResult GpuClassifyOne(uint _Slot, uint _MetaCount, uint _MaterialCoun
 
     // A PORTA e o predicado COMPLETO, e so ele decide. A decomposicao logo abaixo nunca decide nada:
     // ela apenas atribui o motivo do que ja foi recusado.
-    if (!GpuIndirectEligible(Material.PipelineClass, Mesh.Flags)) {
+    if (!GpuIndirectEligible(Material.PipelineClass, Mesh.Flags, Classes)) {
         // Com os dois termos fechados, a CLASSE tem precedencia no relato: o desfecho e o mesmo
         // (fallback CPU), e isto so torna o motivo deterministico.
-        R.Outcome = GpuPipelineClassIndirectEligible(Material.PipelineClass)
+        R.Outcome = GpuPipelineClassIndirectEligible(Material.PipelineClass, Classes)
                         ? SMILE_CLASSIFY_MESH_UNUSABLE
                         : SMILE_CLASSIFY_NOT_ELIGIBLE;
         return R;

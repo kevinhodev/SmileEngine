@@ -18,7 +18,7 @@
 
 cbuffer ClassifyCB : register(b0) {
     uint4 ClassifyParams;  // x=candidatos, y=linhas de meta, z=linhas de material, w=linhas de malha
-    uint4 ClassifyParams2; // x=pools, y=capacidade de BatchCounts; zw reservados
+    uint4 ClassifyParams2; // x=pools, y=capacidade de BatchCounts, z=mascara de classes; w reservado
 };
 
 StructuredBuffer<uint> ExpandedSlots : register(t0);
@@ -36,7 +36,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     if (Index >= Total) return;
 
     const GpuClassifyResult C = GpuClassifyOne(ExpandedSlots[Index], ClassifyParams.y,
-                                               ClassifyParams.z, ClassifyParams.w, PoolCount);
+                                               ClassifyParams.z, ClassifyParams.w, PoolCount, ClassifyParams2.z);
     if (C.Outcome != SMILE_CLASSIFY_INDIRECT) {
         InterlockedAdd(Counters[C.Outcome], 1u);
         return;

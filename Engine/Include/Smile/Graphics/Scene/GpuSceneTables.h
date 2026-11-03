@@ -281,8 +281,9 @@ namespace Smile {
     // ⚠️ O que este predicado prova e o que ele NAO prova. Ele e a unica definicao de elegibilidade,
     // e o teste cobre as combinacoes de (classe, flags). Que o EMISSOR de comandos o consulte — ou
     // seja, que a linha bloqueada de fato nao receba argumento — e obrigacao da slice do scatter.
-    inline bool GpuIndirectEligible(u32 _PipelineClass, u32 _MeshFlags) {
-        return GpuPipelineClassIndirectEligible(_PipelineClass) &&
+    inline bool GpuIndirectEligible(u32 _PipelineClass, u32 _MeshFlags,
+        u32 _Classes = kGpuIndirectOpaqueClasses) {
+        return GpuPipelineClassIndirectEligible(_PipelineClass, _Classes) &&
                (_MeshFlags & kGpuMeshIndirectBlocked) == 0u;
     }
 

@@ -1746,7 +1746,10 @@ comportamento conservador.
 > planos antes de classificar. O CSM agora compartilha a expansão por frame ativo e compacta
 > planos/mobilidade/tamanho por view, preservando o repouso do cache estático. O culling das
 > cascatas ainda percorre os candidatos separadamente; pass masks globais seguem pendentes.
-> Pass masks compartilhadas, masked/two-sided e promoção de custo ainda estão pendentes. Contratos,
+> Em 2026-11-03, CSM e spot/point também recebem classes masked/two-sided, com PSO de alpha-clip
+> própria e preflight de todas as classes antes do primeiro draw. O main view ainda só migrou
+> opaque one-sided. Pass masks globais, classes restantes no main view e promoção de custo
+> continuam pendentes. Contratos,
 > evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 
 ### Objetivo

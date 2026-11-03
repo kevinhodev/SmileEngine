@@ -14,7 +14,7 @@ namespace Smile {
         for (const u32 Slot : _In.Slots) {
             FGpuClassifyCommand Cmd{};
             const u32 Outcome = GpuClassifyCandidate(Slot, _In.Meta, _In.Materials, _In.Meshes,
-                                                     _In.PoolCount, Cmd);
+                                                     _In.PoolCount, Cmd, _In.PipelineClasses);
             if (Outcome != GpuClassifyIndirect) {
                 ++_OutCounters[Outcome];
                 continue;
@@ -40,7 +40,7 @@ namespace Smile {
     u32 GpuCountRegionCapacities(std::span<const FGpuSceneInstanceMeta> _Meta,
                                  std::span<const FGpuMaterialRecord> _Materials,
                                  std::span<const FGpuMeshRecord> _Meshes, u32 _PoolCount,
-                                 std::vector<u64>& _OutCapacities) {
+                                 std::vector<u64>& _OutCapacities, u32 _Classes) {
         u32 Slots = 0;
         const u32 Motivo = GpuClassifyBatchBufferSlots(_PoolCount, Slots);
         if (Motivo != GpuClassifyPreflightOk) return Motivo;
@@ -57,7 +57,7 @@ namespace Smile {
             // deles e `Indirect`.
             FGpuClassifyCommand Cmd{};
             if (GpuClassifyCandidate(static_cast<u32>(Linha), _Meta, _Materials, _Meshes, _PoolCount,
-                                     Cmd) != GpuClassifyIndirect)
+                                     Cmd, _Classes) != GpuClassifyIndirect)
                 continue;
             ++_OutCapacities[Cmd.Batch];
         }
@@ -112,7 +112,7 @@ namespace Smile {
         for (const u32 Slot : _In.Slots) {
             FGpuClassifyCommand Cmd{};
             const u32 Outcome = GpuClassifyCandidate(Slot, _In.Meta, _In.Materials, _In.Meshes,
-                                                     _In.PoolCount, Cmd);
+                                                     _In.PoolCount, Cmd, _In.PipelineClasses);
             if (Outcome != GpuClassifyIndirect) continue;
 
             // ---- a partir daqui a posicao esta reservada: falha e REGISTRADA, nunca silenciosa ----

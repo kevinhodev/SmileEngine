@@ -148,9 +148,10 @@ namespace Smile {
         PipelineState.Initialize(Backend->Device.Native(),
                                  Backend->Device.SupportsDirectHeapIndexing());
         IndirectMainView.Initialize(Backend->Device.Native());
-        IndirectSun.Initialize(Backend->Device.Native(), 8, FGpuIndirectMainView::EResources::Sun);
+        IndirectSun.Initialize(Backend->Device.Native(), 8, FGpuIndirectMainView::EResources::Sun,
+                               kGpuIndirectRasterClasses);
         IndirectLocal.Initialize(Backend->Device.Native(), FLocalShadows::kIndirectViews,
-                                 FGpuIndirectMainView::EResources::Local);
+                                 FGpuIndirectMainView::EResources::Local, kGpuIndirectRasterClasses);
         Targets.SceneColorMipPSO.Initialize(Backend->Device.Native(), "WaterSceneColorMip.cs_6_0.cso", false);
 
         ReportInitProgress("Alocando G-Buffer e alvos de cena", {}, 0.40f);

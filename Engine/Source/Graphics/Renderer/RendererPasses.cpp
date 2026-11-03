@@ -1401,10 +1401,13 @@ namespace Smile {
                         Cull.MinCasterExtent = MinExtent;
                         if (const auto* Drag = SceneState->Scene.FindRenderable(SceneState->DraggingRenderableId))
                             Cull.ForcedDynamicSlot = Drag->GpuHandle.Slot;
-                        const FGpuIndirectPassSignature Pass{SunShadows.IndirectSignature(), GpuPipelineClassOpaqueOneSided};
+                        const FGpuIndirectPassSignature Passes[]{
+                            {SunShadows.IndirectSignature(), GpuPipelineClassOpaqueOneSided},
+                            {SunShadows.IndirectSignature(), GpuPipelineClassOpaqueTwoSided},
+                            {SunShadows.IndirectSignature(), GpuPipelineClassMasked}};
                         const u32 Result = IndirectSun.RecordView(CommandList, FrameSlot,
                             Cascade * 2u + (Dynamic ? 1u : 0u), Backend->SRVHeap,
-                            MaterialTable, MeshTable, InstanceTable, std::span(&Pass, 1), Cull);
+                            MaterialTable, MeshTable, InstanceTable, Passes, Cull);
                         return Result == GpuMainViewOk ? &IndirectSun : nullptr;
                     };
                 }
@@ -1503,9 +1506,12 @@ namespace Smile {
                         Cull.SharedSphereGroup = FLocalShadows::kMaxCubeShadows + View;
                         Cull.CompactSingleView = true;
                     }
-                    const FGpuIndirectPassSignature Pass{LocalShadows.IndirectSignature(), GpuPipelineClassOpaqueOneSided};
+                    const FGpuIndirectPassSignature Passes[]{
+                        {LocalShadows.IndirectSignature(), GpuPipelineClassOpaqueOneSided},
+                        {LocalShadows.IndirectSignature(), GpuPipelineClassOpaqueTwoSided},
+                        {LocalShadows.IndirectSignature(), GpuPipelineClassMasked}};
                     const u32 Result = IndirectLocal.RecordView(CommandList, FrameSlot, View, Backend->SRVHeap,
-                        MaterialTable, MeshTable, InstanceTable, std::span(&Pass, 1), Cull);
+                        MaterialTable, MeshTable, InstanceTable, Passes, Cull);
                     return Result == GpuMainViewOk ? &IndirectLocal : nullptr;
                 };
             }
@@ -2290,18 +2296,21 @@ namespace Smile {
                     SelectedSlot = Slot; SelectedMesh = R.Mesh; SelectedMat = Mat;
                     SelectedModel = Model;
                 }
-                bool Eligible = false;
+                bool Eligible = false, ShadowEligible = false;
                 if (PartitionIndirect) {
                     FGpuSceneInstanceMeta Meta{};
-                    Eligible = InstanceTable.MetaFor(R.GpuHandle, Meta) &&
-                        Meta.MaterialId < PublishedMaterials.size() && Meta.MeshId < PublishedMeshes.size() &&
-                        GpuIndirectEligible(PublishedMaterials[Meta.MaterialId].PipelineClass,
-                                            PublishedMeshes[Meta.MeshId].Flags);
+                    if (InstanceTable.MetaFor(R.GpuHandle, Meta) &&
+                        Meta.MaterialId < PublishedMaterials.size() && Meta.MeshId < PublishedMeshes.size()) {
+                        const auto Class = PublishedMaterials[Meta.MaterialId].PipelineClass;
+                        const auto Flags = PublishedMeshes[Meta.MeshId].Flags;
+                        Eligible = GpuIndirectEligible(Class, Flags);
+                        ShadowEligible = GpuIndirectEligible(Class, Flags, kGpuIndirectRasterClasses);
+                    }
                 }
-                const FDrawItem Item{ &R, Mat, Slot, static_cast<u32>(si), Eligible };
+                const FDrawItem Item{ &R, Mat, Slot, static_cast<u32>(si), Eligible, ShadowEligible };
                 AllItems.push_back(Item);
                 if ((_Ctx.GpuIndirectSun || _Ctx.GpuIndirectLocal) && (!Mat || !Mat->Blend)) {
-                    if (!Eligible) _Ctx.ShadowCpuFallback.push_back(Item);
+                    if (!ShadowEligible) _Ctx.ShadowCpuFallback.push_back(Item);
                     else {
                         if (_Ctx.GpuIndirectLocal) ++_Ctx.LocalIndirectCandidates;
                         if (_Ctx.GpuIndirectSun) {

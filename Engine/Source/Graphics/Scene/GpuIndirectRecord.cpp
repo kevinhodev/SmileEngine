@@ -6,6 +6,21 @@ namespace Smile {
         // Um pool ganha chamada quando a regiao do seu lote tem capacidade. UMA regra para a porta e
         // para a gravacao: a porta confere as views exatamente dos pools que a gravacao vai amarrar.
         bool GanhaChamada(const FGpuIndirectRegion& _R) { return _R.Capacity != 0u; }
+        void RecordClass(ID3D12GraphicsCommandList* List, const FGpuIndirectLayout& Layout,
+            u32 Class, std::span<const FGpuPoolViews> Pools,
+            const FGpuIndirectDrawTargets& Targets, u32& Calls) {
+            const u32 PoolCount = static_cast<u32>(Pools.size());
+            for (u32 Pool = 0; Pool < PoolCount; ++Pool) {
+                const u32 Batch = GpuBatchIndex({Class, Pool}, PoolCount);
+                const auto& Region = Layout.Regions()[Batch];
+                if (!GanhaChamada(Region)) continue;
+                List->IASetVertexBuffers(0, 1, &Pools[Pool].Vertex);
+                List->IASetIndexBuffer(&Pools[Pool].Index);
+                List->ExecuteIndirect(Targets.Signature, Region.Capacity, Targets.Args,
+                    GpuRegionArgumentOffset(Region), Targets.DrawCounts, GpuRegionCountOffset(Batch));
+                ++Calls;
+            }
+        }
     }
 
     u32 GpuPoolViewsFor(std::span<const FGpuGeometryPool> _Pools,
@@ -91,20 +106,41 @@ namespace Smile {
         const u32 Motivo = GpuIndirectRecordPreflight(_Layout, _PipelineClass, _Pools, _Targets);
         if (Motivo != GpuIndirectRecordOk) return Motivo;
 
-        const u32 PoolCount = static_cast<u32>(_Pools.size());
-        const std::span<const FGpuIndirectRegion> Regioes = _Layout.Regions();
-        for (u32 Pool = 0; Pool < PoolCount; ++Pool) {
-            // Sob a porta aprovada o indice cabe: e menor que o total de slots, que ja passou por u32.
-            const u32 Lote = GpuBatchIndex({ _PipelineClass, Pool }, PoolCount);
-            const FGpuIndirectRegion& R = Regioes[Lote];
-            if (!GanhaChamada(R)) continue;
+        RecordClass(_List, _Layout, _PipelineClass, _Pools, _Targets, _OutCalls);
+        return GpuIndirectRecordOk;
+    }
 
-            _List->IASetVertexBuffers(0, 1, &_Pools[Pool].Vertex);
-            _List->IASetIndexBuffer(&_Pools[Pool].Index);
-            _List->ExecuteIndirect(_Targets.Signature, R.Capacity, _Targets.Args,
-                                   GpuRegionArgumentOffset(R), _Targets.DrawCounts,
-                                   GpuRegionCountOffset(Lote));
-            ++_OutCalls;
+    u32 GpuIndirectBatchesPreflight(const FGpuIndirectLayout& Layout,
+        std::span<const FGpuPoolViews> Pools, const FGpuIndirectDrawTargets& Targets,
+        std::span<const FGpuIndirectPipeline> Batches, u32 RequiredClasses) {
+        if (Batches.empty()) return GpuIndirectRecordMissingPipeline;
+        RequiredClasses = GpuIndirectClassMask(RequiredClasses);
+        if (RequiredClasses & ~kGpuIndirectRasterClasses) return GpuIndirectRecordInvalidClass;
+        u32 Seen = 0;
+        for (const auto& Batch : Batches) {
+            if (!Batch.Pipeline) return GpuIndirectRecordMissingPipeline;
+            if (!GpuPipelineClassIndirectEligible(Batch.PipelineClass, kGpuIndirectRasterClasses))
+                return GpuIndirectRecordInvalidClass;
+            const u32 Bit = 1u << Batch.PipelineClass;
+            if (Seen & Bit) return GpuIndirectRecordDuplicateClass;
+            Seen |= Bit;
+            const u32 Reason = GpuIndirectRecordPreflight(Layout, Batch.PipelineClass, Pools, Targets);
+            if (Reason != GpuIndirectRecordOk) return Reason;
+        }
+        if (Seen != RequiredClasses) return GpuIndirectRecordIncompleteClassSet;
+        return GpuIndirectRecordOk;
+    }
+
+    u32 GpuRecordIndirectBatches(ID3D12GraphicsCommandList* List, const FGpuIndirectLayout& Layout,
+        std::span<const FGpuPoolViews> Pools, const FGpuIndirectDrawTargets& Targets,
+        std::span<const FGpuIndirectPipeline> Batches, u32 RequiredClasses, u32& OutCalls) {
+        OutCalls = 0;
+        if (!List) return GpuIndirectRecordNoCommandList;
+        const u32 Reason = GpuIndirectBatchesPreflight(Layout, Pools, Targets, Batches, RequiredClasses);
+        if (Reason != GpuIndirectRecordOk) return Reason;
+        for (const auto& Batch : Batches) {
+            List->SetPipelineState(Batch.Pipeline);
+            RecordClass(List, Layout, Batch.PipelineClass, Pools, Targets, OutCalls);
         }
         return GpuIndirectRecordOk;
     }

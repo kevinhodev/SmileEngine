@@ -258,6 +258,7 @@ namespace {
         wrl::ComPtr<ID3D12RootSignature>    DrawRoot;
         wrl::ComPtr<ID3D12CommandSignature> Signature;
         std::array<FGpuIndirectPassSignature, 1> Passe{};
+        std::array<FGpuIndirectPassSignature, 3> PasseRaster{};
         std::array<FGpuIndirectPassSignature, 1> PasseSemSignature{};
 
         FEsperado Esperado[FGpuIndirectMainView::kFrameSlots];
@@ -282,7 +283,7 @@ namespace {
         bool Independent = false;
         u32 FirstView = 0, SecondView = 7;
 
-        void Construir(u32 PassCapacity = 2, bool Local = false) {
+        void Construir(u32 PassCapacity = 2, bool Local = false, u32 Classes = kGpuIndirectOpaqueClasses) {
             wrl::ComPtr<ID3D12Debug> Debug;
             if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&Debug)))) Debug->EnableDebugLayer();
             wrl::ComPtr<IDXGIFactory4> Factory;
@@ -349,12 +350,14 @@ namespace {
             Hr(Device->CreateCommandSignature(&SigDesc, DrawRoot.Get(), IID_PPV_ARGS(&Signature)),
                "CreateCommandSignature (passe)");
             Passe[0]             = { Signature.Get(), GpuPipelineClassOpaqueOneSided };
+            for (u32 C = 0; C < 3; ++C) PasseRaster[C] = {Signature.Get(), C};
             PasseSemSignature[0] = { nullptr, GpuPipelineClassOpaqueOneSided };
 
             SunResources = PassCapacity > 2;
             LocalResources = Local;
             View.Initialize(Device.Get(), PassCapacity, Local ? FGpuIndirectMainView::EResources::Local :
-                SunResources ? FGpuIndirectMainView::EResources::Sun : FGpuIndirectMainView::EResources::MainView);
+                SunResources ? FGpuIndirectMainView::EResources::Sun : FGpuIndirectMainView::EResources::MainView,
+                Classes);
             Drenar("construcao");
         }
 
@@ -447,7 +450,7 @@ namespace {
 
             const FGpuClassifyInput In{ E.Slots, Meta, Materials.PublishedRows(), Meshes.PublishedRows(),
                                         static_cast<u32>(Meshes.GeometryPools().size()),
-                                        View.BatchCapacity() };
+                                        View.BatchCapacity(), View.PipelineClasses() };
             ClassifyCandidates(In, E.Contagens, E.Classify);
 
             const FGpuIndirectLayout& L = View.Layout();
@@ -1089,6 +1092,38 @@ int main() try {
         C.View.Release(C.Heap);
         C.Heap.Free(Srv);
         C.Drenar("culling end");
+    }
+
+    {
+        FRig C;
+        C.Construir(2, false, kGpuIndirectRasterClasses);
+        C.Troca.TwoSided = true; C.Materials.MarkDirty();
+        C.Montar(C.Instances.Capacity(), 2);
+        CheckEq(C.Frame(C.PasseRaster,"three supported classes in the same stream").Gravacao,
+            GpuMainViewOk,"three class consumers accepted");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],7,"four opaque, two two-sided and one masked command");
+        CheckEq(C.UltimaCadeia.Contagens[0],3,"opaque pool zero count");
+        CheckEq(C.UltimaCadeia.Contagens[1],1,"opaque pool one count");
+        CheckEq(C.UltimaCadeia.Contagens[3],2,"two-sided commands in their own pool/class region");
+        CheckEq(C.UltimaCadeia.Contagens[4],1,"masked command in its own region");
+        CheckEq(C.Frame(C.Passe,"missing masked and two-sided consumers").Gravacao,
+            GpuMainViewMissingClassConsumer,"missing class consumers refuse before recording");
+        FGpuIndirectLayoutState Layout;
+        Layout.Reserve(2);
+        FGpuLayoutInputs In{C.Instances.PublishedMeta(),C.Materials.PublishedRows(),C.Meshes.PublishedRows(),
+            2,C.Instances.LayoutInputsVersion(),C.Materials.LayoutInputsVersion(),C.Meshes.LayoutInputsVersion()};
+        CheckEq(Layout.Refresh(In),GpuLayoutRefreshOk,"legacy class layout accepted");
+        CheckEq(Layout.Layout().TotalCommands(),4,"legacy layout counts only opaque objects");
+        const u32 Version = Layout.Layout().Version();
+        In.PipelineClasses = kGpuIndirectRasterClasses;
+        CheckEq(Layout.Refresh(In),GpuLayoutRefreshOk,"expanded class policy accepted");
+        CheckEq(Layout.Layout().TotalCommands(),7,"mask alone rebuilds capacities for all classes");
+        Check(Layout.Layout().Version()!=Version,"class policy belongs to the layout version key");
+        C.Mascarado.Blend = true; C.Materials.MarkDirty();
+        C.Frame(C.PasseRaster,"blend remains excluded even in the expanded class policy");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],6,"blend produces no command");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyNotEligible],1,"blend has one explicit policy rejection");
+        C.View.Release(C.Heap);
     }
 
     {

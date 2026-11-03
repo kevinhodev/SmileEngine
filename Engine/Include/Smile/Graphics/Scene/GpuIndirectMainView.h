@@ -153,7 +153,8 @@ namespace Smile {
         GpuMainViewClassifyRefused = 13,
         // A porta da gravacao dos draws recusou para algum passe; o detalhe e o `EGpuIndirectRecord`.
         GpuMainViewRecordRefused = 14,
-        GpuMainViewReasonCount = 15,
+        GpuMainViewMissingClassConsumer = 15,
+        GpuMainViewReasonCount = 16,
     };
 
     const char* GpuMainViewReason(u32 Reason);
@@ -212,7 +213,9 @@ namespace Smile {
         static constexpr D3D12_RESOURCE_STATES kCountersRestState   = D3D12_RESOURCE_STATE_COPY_SOURCE;
 
         // Root signatures e PSOs da cadeia, incluindo o culling opcional. Lanca se faltar shader.
-        void Initialize(ID3D12Device* Device, u32 PassCapacity = 2, EResources Resources = EResources::MainView);
+        void Initialize(ID3D12Device* Device, u32 PassCapacity = 2, EResources Resources = EResources::MainView,
+                        u32 PipelineClasses = kGpuIndirectOpaqueClasses);
+        u32 PipelineClasses() const { return PipelineClasses_; }
 
         // Os buffers da cadeia para uma cena de ate `SlotCapacity` slots de instancia e `PoolCount` pools.
         // A capacidade vem da TABELA de instancias — candidatos, saidas da expansao e comandos sao todos
@@ -337,6 +340,7 @@ namespace Smile {
         std::array<FGpuMainViewGpuCounters, kMaxPasses> ViewCounters_{};
         u32 PassCapacity_ = 2;
         EResources Resources_ = EResources::MainView;
+        u32 PipelineClasses_ = kGpuIndirectOpaqueClasses;
         bool ViewsPrepared_ = false;
         u64 RecordedViews_ = 0;
         u32 ViewsFrameSlot_ = 0;

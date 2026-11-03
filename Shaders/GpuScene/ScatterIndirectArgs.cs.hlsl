@@ -25,8 +25,8 @@
 cbuffer ScatterCB : register(b0) {
     uint4 ScatterParams;  // x=candidatos, y=linhas de meta, z=linhas de material, w=linhas de malha
     // x=pools, y=capacidade de IndirectArgs (em COMANDOS), z=versao do layout que GRAVA os
-    // `ExecuteIndirect` — escrita do zero pela gravacao a cada execucao, e nunca lida da tabela; w
-    // reservado.
+    // `ExecuteIndirect` — escrita do zero pela gravacao a cada execucao, e nunca lida da tabela;
+    // w=mascara das classes suportadas pelo consumidor, igual a do classify.
     uint4 ScatterParams2;
 };
 
@@ -47,7 +47,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
 
     const GpuClassifyResult C = GpuClassifyOne(ExpandedSlots[Index], ScatterParams.y,
                                                ScatterParams.z, ScatterParams.w,
-                                               ScatterParams2.x);
+                                               ScatterParams2.x, ScatterParams2.w);
     // Nao contado aqui: a contabilidade de quem NAO virou comando e do classify. Contar de novo
     // daria dois registros do mesmo fato, e os dois poderiam discordar.
     if (C.Outcome != SMILE_CLASSIFY_INDIRECT) return;

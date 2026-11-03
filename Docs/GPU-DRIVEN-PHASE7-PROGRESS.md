@@ -1,7 +1,8 @@
 # Fase 7 — streams de sombras e classes restantes
 
-Estado em 2026-11-02: **em implementação; não promovível**. A primeira fatia migra somente
-os casters `OpaqueOneSided` do CSM para `ExecuteIndirect`. O toggle `gpuIndirectSun` nasce
+Estado em 2026-11-03: **em implementação; não promovível**. CSM e sombras locais suportam
+casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`; o main view ainda usa somente a primeira
+classe. A primeira fatia descrita abaixo migrou somente os opacos. O toggle `gpuIndirectSun` nasce
 desligado, independente de `gpuIndirectMainView`, exigindo os mesmos materiais/transforms
 bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no histórico até
 `8675bc5`; esta fatia não altera bake, sidecar nem travessia de alpha.
@@ -561,3 +562,55 @@ Owner Sun em 1M: **54.002.020 B** DEFAULT de conteúdo, **18.001.632 B** staging
 **24.628 B** uploads auxiliares e **1.536 B** readback. O custo extra de conteúdo é
 **9.001.060 B** sobre o owner anterior, em vez de oito cópias dos argumentos. O custo real com
 alinhamento continua no tracker de VRAM.
+
+## Masked e two-sided nos streams de sombras — 2026-11-03
+
+CSM e spot/point agora aceitam as três classes raster. Cada owner declara uma máscara de
+classes: o default continua `OpaqueOneSided` para o main view; Sun/Local usam também
+`OpaqueTwoSided` e `Masked`. `Blend` e classes desconhecidas nunca entram. O layout inclui a
+política em sua chave de versão; capacidades, classify, scatter e complemento CPU usam a
+mesma política sobre as linhas publicadas. Nenhum formato de material/malha nem descriptor
+bank aumenta nesta fatia, e os buffers de argumentos continuam compartilhados entre views.
+
+As duas classes opacas usam a PSO sem pixel shader. A masked usa a PSO existente de alpha-clip,
+com o material recebido pela command signature. Ambas preservam `CULL_NONE`, política dos
+casters de sombras. O main view ainda mantém masked/two-sided no complemento CPU.
+
+`GpuRecordIndirectBatches` valida o conjunto completo de classes, PSOs e views de pools antes
+da primeira chamada. PSO ausente, classe duplicada/Blend ou consumidor faltante recusam tudo;
+o chamador pode então desenhar a lista CPU completa sem duplicar um lote já gravado. O owner
+também exige signatures consumidoras para toda classe elegível antes da cadeia compute.
+Depois dos indiretos, o cache do fallback continua nascendo vazio para reamarrar as duas root
+constants que `ExecuteIndirect` reseta.
+
+Cobertura adicionada:
+
+- WARP do owner: quatro opacos, dois two-sided e um masked em dois pools, confronto de todos
+  os argumentos/contadores; troca isolada de máscara refaz layout e capacidades; Blend fica
+  recusado; consumidor faltante reprova antes da gravação.
+- WARP gráfico: conjunto completo desenha as 40 primitivas e tags esperadas; falta da última
+  PSO/classe, duplicação ou Blend desenham zero primitivas e zero tags sobre argumentos válidos.
+  O negativo de validação dentro do laço zera o contador de chamadas, mas ainda desenha 40
+  primitivas: é a execução que reprova a gravação parcial.
+- Renderer na 3060 Ti: mapas D16 do CSM e D32 de spot/cube iguais ao clássico. Além da sintética,
+  fixture privado usa cards, textura RGBA com metade transparente e OMM válido, luz de spot
+  pela frente e point pelo verso. Desligar alpha-test muda os três mapas; restaurar recompõe
+  os recortes; esconder o card Blend não muda nenhum mapa. Há três candidatos e zero itens no
+  complemento CPU. Cache, mobilidade e fallback por recusa continuam cobertos.
+
+Nove negativos temporários, restaurados: PSO masked trocada pela opaca no CSM e nas locais;
+complemento CPU antigo; máscara ausente da chave de layout; consumidor omitido aceito pelo
+owner; conjunto incompleto aceito pela gravação; validação tardia com draw parcial; máscara
+ignorada no classify e no scatter. Cada um reprovou pelo motivo esperado.
+
+Um defeito do fixture apareceu antes do A/B: reconstruir RT sem renovar bindings dos seus
+consumidores derrubava o device ainda no clássico. O fixture agora executa o setup de GI após
+o rebuild, como o caminho de produção. O teste não altera o baker nem a implementação de OMM.
+
+Build Release completo e suíte **72/72**; editor Debug compila e os cinco testes afetados passam
+(6/6 incluindo o fixture). `git diff --check` limpo. As nove mutações foram restauradas antes
+dessas verificações.
+
+A medição limpa desta fatia fica registrada separadamente abaixo. Esta cobertura não promove
+a fase: masked/two-sided no main view, pass masks globais, motivos de fallback e orçamento de
+views ainda precisam das próximas fatias.

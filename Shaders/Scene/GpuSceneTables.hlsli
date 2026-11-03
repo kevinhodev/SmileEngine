@@ -146,12 +146,16 @@ struct GpuMeshRecord {
 // espelho esquecesse o termo da flag, a malha irrepresentavel receberia comando com offset poison e
 // o command processor leria bytes de vertice como indices. A sonda de ABI chama as duas para que
 // isso seja um teste, e nao um comentario.
-bool GpuPipelineClassIndirectEligible(uint _PipelineClass) {
-    return _PipelineClass == SMILE_PIPELINE_CLASS_OPAQUE_ONESIDED;
+#define SMILE_INDIRECT_OPAQUE_CLASSES 1u
+#define SMILE_INDIRECT_RASTER_CLASSES 7u
+uint GpuIndirectClassMask(uint Classes) { return Classes != 0u ? Classes : SMILE_INDIRECT_OPAQUE_CLASSES; }
+bool GpuPipelineClassIndirectEligible(uint _PipelineClass, uint Classes = SMILE_INDIRECT_OPAQUE_CLASSES) {
+    if (_PipelineClass >= SMILE_PIPELINE_CLASS_BLEND) return false;
+    return (GpuIndirectClassMask(Classes) & (1u << _PipelineClass)) != 0u;
 }
 
-bool GpuIndirectEligible(uint _PipelineClass, uint _MeshFlags) {
-    return GpuPipelineClassIndirectEligible(_PipelineClass) &&
+bool GpuIndirectEligible(uint _PipelineClass, uint _MeshFlags, uint Classes = SMILE_INDIRECT_OPAQUE_CLASSES) {
+    return GpuPipelineClassIndirectEligible(_PipelineClass, Classes) &&
            (_MeshFlags & SMILE_MESH_FLAG_INDIRECT_BLOCKED) == 0u;
 }
 

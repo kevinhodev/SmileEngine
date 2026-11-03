@@ -378,12 +378,15 @@ namespace Smile {
                     BindRoot(_CommandList, _SRVHeap, BindlessMaterials, _MaterialTableSrv,
                              BindlessTransforms, _TransformTableSrv);
                     _CommandList->SetGraphicsRootConstantBufferView(0, ViewCB);
-                    _CommandList->SetPipelineState(OpaqueVsBindlessPSO.Get());
                     _CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                     const FGpuIndirectDrawTargets Targets{IndirectSignature_.Get(), Stream->IndirectArgs(), Stream->DrawCounts()};
                     u32 Calls = 0;
-                    IndirectDrawn = GpuRecordIndirectDraws(_CommandList, Stream->Layout(),
-                        GpuPipelineClassOpaqueOneSided, Stream->PoolViews(), Targets, Calls) == GpuIndirectRecordOk;
+                    const FGpuIndirectPipeline Batches[]{
+                        {GpuPipelineClassOpaqueOneSided, OpaqueVsBindlessPSO.Get()},
+                        {GpuPipelineClassOpaqueTwoSided, OpaqueVsBindlessPSO.Get()},
+                        {GpuPipelineClassMasked, MaskedVsBindlessPSO.Get()}};
+                    IndirectDrawn = GpuRecordIndirectBatches(_CommandList, Stream->Layout(),
+                        Stream->PoolViews(), Targets, Batches, Stream->PipelineClasses(), Calls) == GpuIndirectRecordOk;
                     if (_Stats && IndirectDrawn) _Stats->IndirectCalls += Calls;
                 }
             }

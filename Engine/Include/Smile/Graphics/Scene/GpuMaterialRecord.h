@@ -104,6 +104,11 @@ namespace Smile {
         GpuPipelineClassBlend          = 3u,
     };
     inline constexpr u32 kGpuPipelineClassCount = 4u;
+    inline constexpr u32 kGpuIndirectOpaqueClasses = 1u << GpuPipelineClassOpaqueOneSided;
+    inline constexpr u32 kGpuIndirectRasterClasses = kGpuIndirectOpaqueClasses |
+        (1u << GpuPipelineClassOpaqueTwoSided) | (1u << GpuPipelineClassMasked);
+    // Zero is the legacy wire value in the reserved CB words (Phase 5 probes).
+    inline u32 GpuIndirectClassMask(u32 Mask) { return Mask ? Mask : kGpuIndirectOpaqueClasses; }
 
     inline u32 GpuPipelineClassFromFlags(u32 _Flags) {
         if (_Flags & kMaterialFlagTranslucent) return GpuPipelineClassBlend;
@@ -114,21 +119,24 @@ namespace Smile {
 
     // Esta classe entra no `ExecuteIndirect` da Fase 5?
     //
-    // So `OpaqueOneSided`, e isso NAO e um agrupamento novo: `OpaqueOneSided` e exatamente o
+    // O default `OpaqueOneSided` NAO e um agrupamento novo: e exatamente o
     // conjunto que o G-buffer de hoje manda para a familia one-sided de PSO. O loop do G-buffer
     // exclui `Blend` e depois consulta `IsTwoSidedForRT()` (RendererPasses.cpp), entao a familia
     // one-sided e `!Blend && !TwoSided && !AlphaTest` — os tres bits que as tres primeiras linhas da
     // precedencia derrubam. A classificacao aqui e mais EXPLICITA que a ordenacao atual, nao
     // diferente dela.
     //
-    // As outras tres continuam no fallback CPU: masked e two-sided ate a Fase 7, Blend nunca —
-    // transparencia segue ordenada na CPU.
+    // O main view ainda usa esse default. Os owners de sombras optam explicitamente pelas tres
+    // classes raster; Blend nunca entra, pois transparencia segue ordenada na CPU. A mesma
+    // mascara participa do layout, do classify/scatter e do complemento CPU de cada consumidor.
     //
     // Predicado UNICO para que o classify e o contador de fallback nao possam discordar sobre quem
     // ficou de fora. Regra 6 do plano: o que nao entra tem de ser desenhado por outro caminho, e
     // contado.
-    inline bool GpuPipelineClassIndirectEligible(u32 _PipelineClass) {
-        return _PipelineClass == GpuPipelineClassOpaqueOneSided;
+    inline bool GpuPipelineClassIndirectEligible(u32 _PipelineClass,
+        u32 _Classes = kGpuIndirectOpaqueClasses) {
+        return _PipelineClass < GpuPipelineClassBlend &&
+            (GpuIndirectClassMask(_Classes) & (1u << _PipelineClass)) != 0u;
     }
 
     struct FGpuMaterialRecord {

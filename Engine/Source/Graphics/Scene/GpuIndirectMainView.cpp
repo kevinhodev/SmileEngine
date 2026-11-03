@@ -137,13 +137,18 @@ namespace Smile {
         case GpuMainViewRegionsRefused:     return "tabela de regioes recusada";
         case GpuMainViewClassifyRefused:    return "classificacao recusada";
         case GpuMainViewRecordRefused:      return "gravacao dos draws recusada";
+        case GpuMainViewMissingClassConsumer: return "classe elegivel sem consumidor";
         default:                            return "motivo desconhecido";
         }
     }
 
-    void FGpuIndirectMainView::Initialize(ID3D12Device* _Device, u32 _PassCapacity, EResources _Resources) {
+    void FGpuIndirectMainView::Initialize(ID3D12Device* _Device, u32 _PassCapacity, EResources _Resources,
+                                         u32 _PipelineClasses) {
         if (Built_ || _PassCapacity < 2 || _PassCapacity > kMaxPasses)
             throw std::invalid_argument("indirect pass capacity must be [2,64], before Setup");
+        if ((GpuIndirectClassMask(_PipelineClasses) & ~kGpuIndirectRasterClasses) != 0u)
+            throw std::invalid_argument("unsupported indirect pipeline classes (blend stays CPU)");
+        PipelineClasses_ = GpuIndirectClassMask(_PipelineClasses);
         PassCapacity_ = _PassCapacity;
         Resources_ = _Resources;
         Initialized_ = false;
@@ -559,7 +564,7 @@ namespace Smile {
         const FGpuLayoutInputs Entradas{
             _Instances.PublishedMeta(), _Materials.PublishedRows(), _Meshes.PublishedRows(), Pools,
             _Instances.LayoutInputsVersion(), _Materials.LayoutInputsVersion(),
-            _Meshes.LayoutInputsVersion()
+            _Meshes.LayoutInputsVersion(), PipelineClasses_
         };
         if (const u32 M = LayoutState_.Refresh(Entradas); M != GpuLayoutRefreshOk)
             return Refuse(GpuMainViewLayoutRefused, M);
@@ -577,12 +582,16 @@ namespace Smile {
                                                   Entradas.Meshes, Pools, BatchCapacity_);
             M != GpuClassifyPreflightOk)
             return Refuse(GpuMainViewClassifyRefused, M);
+        u32 Consumers = 0;
         for (const FGpuIndirectPassSignature& Passe : _Passes) {
             const FGpuIndirectDrawTargets Alvos{ Passe.Signature, IndirectArgs_.Get(), DrawCounts_.Get() };
             if (const u32 M = GpuIndirectRecordPreflight(Layout, Passe.PipelineClass, PoolViews_, Alvos);
                 M != GpuIndirectRecordOk)
                 return Refuse(GpuMainViewRecordRefused, M);
+            Consumers |= 1u << Passe.PipelineClass;
         }
+        if (!_Passes.empty() && (Consumers & PipelineClasses_) != PipelineClasses_)
+            return Refuse(GpuMainViewMissingClassConsumer);
         const u32 MetaSrv = _Instances.MetaSrv(), MaterialSrv = _Materials.Srv(), MeshSrv = _Meshes.Srv();
         if (MetaSrv == kInvalidSlot || MaterialSrv == kInvalidSlot || MeshSrv == kInvalidSlot)
             return Refuse(GpuMainViewNotBuilt);
@@ -626,9 +635,9 @@ namespace Smile {
         const u32 LinhasMalha  = static_cast<u32>(Entradas.Meshes.size());
         const u32 ExpandCb[8]   { Saidas, static_cast<u32>(Ranges.size()), SlotCapacity_, LinhasMeta,
                                   static_cast<u32>(Ids.size()), 0u, 0u, 0u };
-        const u32 ClassifyCb[8] { Saidas, LinhasMeta, LinhasMat, LinhasMalha, Pools, BatchCapacity_, 0u, 0u };
+        const u32 ClassifyCb[8] { Saidas, LinhasMeta, LinhasMat, LinhasMalha, Pools, BatchCapacity_, PipelineClasses_, 0u };
         const u32 ScatterCb[8]  { Saidas, LinhasMeta, LinhasMat, LinhasMalha, Pools, SlotCapacity_,
-                                  Layout.Version(), 0u };
+                                  Layout.Version(), PipelineClasses_ };
         const u32 FinalizeCb[8] { Lotes, Saidas, 0u, 0u, 0u, 0u, 0u, 0u };
         const u32 CbBase = Bank * kCbsPerSlot;
         std::memcpy(ConstantBuffers_.Slice(CbBase + kCbExpand), ExpandCb, kCbBytes);

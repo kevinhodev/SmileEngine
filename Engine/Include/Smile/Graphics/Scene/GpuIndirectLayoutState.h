@@ -5,7 +5,8 @@
 // O layout em si (GpuClassify.h) e imutavel e sai de `GpuCountRegionCapacities` +
 // `GpuBuildIndirectLayout`. Este objeto guarda o layout publicado e a fonte de versoes, e o
 // reconstroi so quando as linhas PUBLICADAS mudaram o que a capacidade conta: ocupacao, associacao,
-// classe, pool, `RaytracingOnly` ou mascara de malha inutilizavel. Transform, assentamento e
+// classe, pool, `RaytracingOnly`, mascara de malha inutilizavel ou classes suportadas pelo owner.
+// Transform, assentamento e
 // visibilidade sozinhos nao o refazem — eles nao movem o `LayoutInputsVersion` de tabela nenhuma.
 //
 // ⚠️ Vive pelo RENDERER, e nao pela cena. A fonte de versoes nao pode recomecar numa troca de cena: a
@@ -29,6 +30,7 @@ namespace Smile {
         u64 MetaVersion     = 0;
         u64 MaterialVersion = 0;
         u64 MeshVersion     = 0;
+        u32 PipelineClasses = kGpuIndirectOpaqueClasses;
     };
 
     // Por que o layout do frame NAO existe. Recusado, `Layout()` tem versao 0 e nenhuma regiao — e as
@@ -91,6 +93,7 @@ namespace Smile {
         u64  SeenMaterial_    = 0;
         u64  SeenMesh_        = 0;
         u32  SeenPools_       = 0;
+        u32  SeenClasses_     = 0;
         u32  LastReason_      = GpuLayoutRefreshOk;
         u64  RebuildAttempts_ = 0;
     };

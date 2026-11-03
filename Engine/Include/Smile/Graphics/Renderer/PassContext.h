@@ -39,6 +39,7 @@ namespace Smile {
         u32                Slot       = 0; // indice no ObjectCB deste frame em voo
         u32                SceneIndex = 0; // indice em Scene.Renderables()
         bool               IndirectEligible = false; // mesma imagem publicada usada pela cadeia GPU
+        bool               ShadowIndirectEligible = false; // opaque/two-sided/masked, independent of main view
     };
 
     // O subconjunto que a CAMERA ve: frustum + oclusao HZB aplicados, ordenado front-to-back.

@@ -705,11 +705,15 @@ namespace Smile {
                 BindRoot(_CommandList, _SRVHeap, _BindlessMaterials, _MaterialTableSrv,
                          _BindlessTransforms, _TransformTableSrv);
                 _CommandList->SetGraphicsRootConstantBufferView(0, CascadeCBAddr(_Cascade));
-                _CommandList->SetPipelineState(OpaqueVsBindlessPSO.Get());
                 _CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 const FGpuIndirectDrawTargets Targets{IndirectSignature_.Get(), Stream->IndirectArgs(), Stream->DrawCounts()};
-                IndirectDrawn = GpuRecordIndirectDraws(_CommandList, Stream->Layout(),
-                    GpuPipelineClassOpaqueOneSided, Stream->PoolViews(), Targets, Calls) == GpuIndirectRecordOk;
+                // Shadow casters are CULL_NONE for both opaque classes. Only masked uses a PS.
+                const FGpuIndirectPipeline Batches[]{
+                    {GpuPipelineClassOpaqueOneSided, OpaqueVsBindlessPSO.Get()},
+                    {GpuPipelineClassOpaqueTwoSided, OpaqueVsBindlessPSO.Get()},
+                    {GpuPipelineClassMasked, MaskedVsBindlessPSO.Get()}};
+                IndirectDrawn = GpuRecordIndirectBatches(_CommandList, Stream->Layout(),
+                    Stream->PoolViews(), Targets, Batches, Stream->PipelineClasses(), Calls) == GpuIndirectRecordOk;
                 if (_Stats && IndirectDrawn) _Stats->IndirectCalls += Calls;
             }
         }

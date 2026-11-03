@@ -481,6 +481,12 @@ int main() {
             const bool LegacyOneSidedPSO = LegacyNoGBuffer && !M.IsTwoSidedForRT();
             Check(GpuPipelineClassIndirectEligible(R.PipelineClass) == LegacyOneSidedPSO,
                   Onde + ": elegivel ao indireto == familia one-sided do G-buffer de hoje");
+            Check(GpuPipelineClassIndirectEligible(R.PipelineClass,kGpuIndirectRasterClasses) == !M.Blend,
+                Onde + ": shadow policy accepts both raster sides and alpha test, never blend");
+            Check(!GpuPipelineClassIndirectEligible(GpuPipelineClassBlend,0xFFFFFFFFu),
+                "blend is forbidden even with every requested bit set");
+            Check(!GpuPipelineClassIndirectEligible(0xFFFFFFFFu,kGpuIndirectRasterClasses),
+                "unknown class cannot shift outside the mask");
             if (LegacyOneSidedPSO) ++Elegiveis;
 
             // A linha FINALIZADA tem de sair com a mesma classe. Nenhum bit de mapa participa dela,

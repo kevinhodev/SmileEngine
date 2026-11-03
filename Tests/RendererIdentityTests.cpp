@@ -6,6 +6,9 @@
 #include "Smile/Graphics/Renderer/RenderSettings.h"
 #include "Smile/Graphics/Backend/RenderBackend.h"
 #include "Smile/Graphics/Backend/D3D12/GpuResources.h"
+#include "Smile/Graphics/Resources/Mesh.h"
+#include "Smile/Graphics/Resources/Texture.h"
+#include "Smile/Graphics/RayTracing/OpacityMicromap.h"
 #include <iostream>
 #include <stdexcept>
 #include <cstring>
@@ -112,6 +115,58 @@ namespace Smile {
             return Out;
         }
         static void ResetLocalSlots(Renderer& R) { Drain(R); R.LocalShadows.ResetSlots(); }
+        struct FAlphaCards { FMaterial* Masked; u64 BlendId; };
+        static FAlphaCards InstallAlphaCards(Renderer& R, const Vec3& Center) {
+            Drain(R);
+            auto& Scene = R.SceneState->Scene;
+            for (auto& Item : Scene.Renderables()) Item.Visible = false;
+            Scene.BumpStaticCastersVersion();
+            FTextureCPUData Alpha;
+            Alpha.Width = Alpha.Height = 64;
+            auto& Mip = Alpha.Mips.emplace_back();
+            Mip.Width = Mip.Height = 64;
+            Mip.Pixels.assign(64 * 64 * 4, 255u);
+            for (u32 Y = 0; Y < 64; ++Y)
+                for (u32 X = 0; X < 32; ++X) Mip.Pixels[(Y*64+X)*4+3] = 0u;
+            auto Texture = std::make_unique<FTexture>(FTexture::CreateFromCPU(R.Backend->Device.Native(),
+                R.Backend->UploadQueue, R.Backend->SRVHeap, Alpha));
+            R.Backend->UploadQueue.WaitIdle();
+            FTexture* TexturePtr = Texture.get();
+            R.ImportedTextures.push_back(std::move(Texture));
+            const FMesh Plane = FMesh::CreatePlane(6.0f);
+            auto* Mesh = Scene.AddMesh(R.Backend->Device.Native(), Plane);
+            FAlphaCards Out{};
+            for (u32 Class = 0; Class < 4; ++Class) {
+                auto Mat = std::make_unique<FMaterial>();
+                Mat->TwoSided = Class == 1;
+                Mat->Blend = Class == 3;
+                Mat->Constants.AlphaTest = Class == 2;
+                if (Class == 2) Mat->Albedo = TexturePtr;
+                Mat->Finalize(R.Backend->Device.Native(), R.Backend->SRVHeap);
+                FRenderable Item;
+                Item.Name = "Shadow alpha card " + std::to_string(Class);
+                Item.Mesh = Mesh; Item.Material = Mat.get();
+                Item.LocalAABBMin = {-3, -0.01f, -3}; Item.LocalAABBMax = {3, 0.01f, 3};
+                Item.Transform.Position = Center + Vec3{static_cast<f32>(Class)*8-12, 2, 0};
+                Item.RefreshWorldBounds();
+                if (Class == 2) {
+                    Item.OpacityMicromap = FOpacityMicromapBaker::Bake(Plane, &Alpha, 1.0f, 0.5f, false);
+                    if (!Item.OpacityMicromap || !Item.OpacityMicromap->Valid())
+                        throw std::runtime_error("alpha-card fixture requires a valid OMM");
+                    Item.OpacityMicromap->BakedInputs = FOmmInputKey::From(Mesh, Mat.get());
+                    Out.Masked = Mat.get();
+                }
+                const u64 Id = Scene.AddRenderable(Item).Id;
+                if (Class == 3) Out.BlendId = Id;
+                R.ImportedMaterials.push_back(std::move(Mat));
+            }
+            R.BuildRaytracingScene();
+            // Build replaces InstanceGeo/TLAS resources: every RT descriptor owner must follow,
+            // just as in a production scene rebuild. Reusing the old GI bindings is a device fault.
+            R.SetupGIForScene(R.SceneState->BoundsMin, R.SceneState->BoundsMax);
+            R.Settings().NotifySceneStructureChanged();
+            return Out;
+        }
         static FGpuMainViewStats LocalStreamStats(const Renderer& R) { return R.IndirectLocal.Stats(); }
         static u32 LocalSpotFrustumRejected(const Renderer& R) {
             u32 Rejected = 0;
@@ -635,8 +690,9 @@ int wmain(int Argc, wchar_t** Argv) try {
                     if (!Item.Visible || Item.RaytracingOnly || !Item.Mesh || !Item.Mesh->IsValid()) continue;
                     Require(Item.Material && Item.Material->IsFinalized(), "partition fixture needs finalized materials");
                     if (Item.Material->Blend) continue;
-                    if (Item.Material->IsTwoSidedForRT()) ++Counts[0];
-                    else ++Counts[Item.Mobility == EMobility::Dynamic ||
+                    Require(Item.Mesh->GetIndexCount() && Item.Mesh->GetIndexCount()%3u==0,
+                        "shadow partition fixture requires usable triangle meshes");
+                    ++Counts[Item.Mobility == EMobility::Dynamic ||
                                   Item.Id == FRendererIdentityTestAccess::Dragged(R) ? 2 : 1];
                 }
                 return Counts;
@@ -801,6 +857,53 @@ int wmain(int Argc, wchar_t** Argv) try {
                 R.CpuStats().GpuLocalFullListBuilds == 0 && R.CpuStats().GpuLocalChains == IdleLocal,
                 "castShadows false still records local views or retains CPU list counters");
             Settings.SetGpuIndirectLocal(false);
+
+            // Real alpha, including the back of a single-sided card. The synthetic material's
+            // alpha is always one, so it cannot distinguish masked and opaque shadow PSOs.
+            const auto Cards = FRendererIdentityTestAccess::InstallAlphaCards(R, Center);
+            for (auto& L : Scene.Lights()) L.Enabled = false;
+            FRendererIdentityTestAccess::ResetLocalSlots(R);
+            Spot.Position = Center + Vec3{0,12,0}; Spot.Direction = {0,-1,0};
+            Spot.AttenuationRadius = 50; Spot.OuterConeDeg = 75;
+            Scene.AddLight(Spot);
+            Point.Position = Center + Vec3{0,-8,0}; Point.AttenuationRadius = 50;
+            Scene.AddLight(Point);
+            R.SetCameraPose(Center + Vec3{0,16,-26}, -25, 0);
+            Settings.SetUseSunShadows(true); Settings.SetShadowCascadeCache(false);
+            Settings.SetGpuIndirectSun(false); Frames(R,6);
+            const auto AlphaSun = FRendererIdentityTestAccess::SunDepth(R);
+            const auto AlphaLocal = FRendererIdentityTestAccess::LocalDepth(R);
+            Require(HasGeometry(AlphaLocal.Spot) && HasGeometry(AlphaLocal.Cube),
+                "alpha cards must cast both front-side spot and back-side point shadows");
+            Require(std::any_of(AlphaSun.begin(),AlphaSun.end(),[](u16 D){return D<0xffffu;}),
+                "alpha cards must actually enter CSM cascades");
+            Settings.SetGpuIndirectSun(true); Settings.SetGpuIndirectLocal(true); Frames(R,6);
+            Require(R.CpuStats().GpuSunCpuListItems==0 && R.CpuStats().GpuLocalCpuListItems==0 &&
+                R.CpuStats().GpuSunStaticCandidates==3 && R.CpuStats().GpuLocalCandidates==3,
+                "three raster classes must enter shadows exactly once, Blend excluded");
+            Require(FRendererIdentityTestAccess::SunDepth(R)==AlphaSun,
+                "masked/two-sided indirect CSM lost cutouts or geometry");
+            Require(FRendererIdentityTestAccess::LocalDepth(R)==AlphaLocal,
+                "masked/two-sided indirect local shadows lost cutouts or back-side geometry");
+            // Independent control: filling the transparent half must change every shadow type.
+            Cards.Masked->Constants.AlphaTest=0; Cards.Masked->UpdateConstants();
+            Settings.NotifyMaterialRTStateChanged(); Frames(R,6);
+            const auto FilledSun = FRendererIdentityTestAccess::SunDepth(R);
+            const auto FilledLocal = FRendererIdentityTestAccess::LocalDepth(R);
+            Require(FilledSun!=AlphaSun && FilledLocal.Spot!=AlphaLocal.Spot && FilledLocal.Cube!=AlphaLocal.Cube,
+                "alpha control must change CSM, spot and cube depths; fixture did not exercise clip");
+            Cards.Masked->Constants.AlphaTest=1; Cards.Masked->UpdateConstants();
+            Settings.NotifyMaterialRTStateChanged(); Frames(R,6);
+            Require(FRendererIdentityTestAccess::SunDepth(R)==AlphaSun &&
+                FRendererIdentityTestAccess::LocalDepth(R)==AlphaLocal,
+                "restoring masked classification did not restore actual cutout depths");
+            Scene.Renderables()[Scene.IndexOfRenderable(Cards.BlendId)].Visible=false;
+            Scene.BumpStaticCastersVersion(static_cast<u32>(Scene.IndexOfRenderable(Cards.BlendId)));
+            Frames(R,6);
+            Require(FRendererIdentityTestAccess::SunDepth(R)==AlphaSun &&
+                FRendererIdentityTestAccess::LocalDepth(R)==AlphaLocal,
+                "Blend material incorrectly cast a shadow");
+            Settings.SetGpuIndirectSun(false); Settings.SetGpuIndirectLocal(false);
 
             Settings.SetBindlessTransforms(false);
             Settings.SetBindlessMaterials(false);
