@@ -33,10 +33,11 @@ try{
       const cfg=await call("smile_profile_configure",{preset:"controlled_native",bookmarkSlot:scene.bookmark,
         timeOfDayHours:16,backgroundThrottle:false,bindlessMaterials:true,bindlessTransforms:true,
         gpuIndirectMainView:true,gpuCulling:true,gpuIndirectSun:enabled,
-        sunShadows:sun,shadowCascadeCache:cache});
+        sunShadows:sun,shadowCascadeCache:cache,...(isolated?{restirDI:false}:{})});
       check(cfg.settings.gpuIndirectSun===enabled,`${label}: toggle refused`);
       check(cfg.settings.sunShadows===sun&&cfg.settings.shadowCascadeCache===cache,`${label}: prerequisites differ`);
       if(isolated){
+        check(cfg.settings.restirDI===false,`${label}: raster-direct isolation refused`);
         const gi=await call("smile_gi_configure",{ddgiEnabled:false,indirectPrimary:"off"});
         check(!gi.ddgi.enabled&&gi.policy.primary.effective==="off",`${label}: indirect lighting still active`);
       }
@@ -66,11 +67,15 @@ try{
         resetHistory:true,pinTimeOfDay:true,timeOfDayHours:16,timeoutSeconds:600,includeImage:false});
       check(cap.manifest.gpuIndirectSun===(enabled&&sun),`${label}: capture arm differs`);
       check(cap.manifest.useSunShadows===sun,`${label}: CSM state differs`);
-      if(isolated)check(!cap.manifest.useGI&&cap.manifest.indirectPrimaryEffective==="off",`${label}: lighting changed during capture`);
+      if(isolated)check(!cap.manifest.useGI&&cap.manifest.indirectPrimaryEffective==="off"&&
+        cap.manifest.restirDI===false,`${label}: lighting changed during capture`);
       r.captures.push({label,pngPath:cap.pngPath,manifestPath:cap.manifestPath});
     }
     const logs=await call("smile_get_latest_logs",{sessions:1,tailLines:1000});
-    const bad=(logs.sessions?.[0]?.lines??[]).filter(l=>/D3D12.*ERROR|DXGI_ERROR|DEVICE_REMOVED|\[ERR\s*\]/i.test(l));
+    const session=logs.sessions?.[0];
+    check(session&&Array.isArray(session.lines)&&session.lines.length>0,`${scene.key}: editor log missing`);
+    const bad=session.lines.filter(l=>/D3D12.*ERROR|DXGI_ERROR|DEVICE_REMOVED|\[ERR\s*\]/i.test(l));
+    r.logs={path:session.path,linesChecked:session.lines.length,errors:bad};
     check(bad.length===0,`${scene.key}: ${bad.join(" | ")}`);
     console.log(`[phase7-sun] ${scene.key}: submission, cache and CSM state passed; pixel comparison pending`);
     await close();

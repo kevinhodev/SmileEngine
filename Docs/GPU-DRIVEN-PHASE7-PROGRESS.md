@@ -459,3 +459,55 @@ Memória idêntica à fatia anterior: **49.502.020 B** DEFAULT de conteúdo, **1
 **119.860 B** uploads auxiliares e **7.488 B** readback em 1M. O toggle continua opt-in. Próximos
 blocos: compartilhamento do CSM, masked/two-sided, fallback por motivo e orçamento máximo de
 views, além de medição estável para fechar o gate de custo.
+
+### Expansão compartilhada e compactação do CSM
+
+As views CSM ativas compartilham uma expansão imutável por `Prepare`. A primeira view grava
+expand e guarda os slots brutos e seus contadores; as seguintes leem a mesma fonte. Cada view
+aplica os próprios cinco planos **sem near**, mobilidade/slot em arraste e tamanho antes de
+compactar. Classify/scatter e suas âncoras usam só a lista compacta, com dispatch dimensionado
+na GPU. Os testes mantêm uma API sem compactação como braço de referência.
+
+O culling e a compactação continuam percorrendo os candidatos por view; esta fatia compartilha
+a expansão, e ainda não calcula pass masks globais para todas as cascatas numa passagem.
+O cache existente decide quais views atualizam. Em repouso não há expansão, compactação ou
+draw novos. Uma recusa CPU anterior à gravação continua materializando o fallback completo
+uma vez por frame, sem usar readback para decidir draw.
+
+O owner Sun ganha duas listas DEFAULT por capacidade (fonte bruta e scratch compactado),
+controles/CBs de 1.060 B e cinco descritores adicionais por banco. Conteúdo adicional:
+**8 B por slot + 1.060 B**; args/counts continuam únicos, compartilhados sequencialmente na fila
+direta. A fonte bruta recebe uma cópia por frame ativo; cada view lê sua SRV, sem copiar N slots
+entre cascatas. Nomes do tracker têm lifetime estático e Release/Prepare invalidam a fonte.
+Local/main não ganham buffers nem descritores adicionais nesta fatia.
+
+Raw expand canaries ficam guardados junto à fonte e invalidam todas as views consumidoras.
+Compactação descarta só as políticas de frustum, mobilidade e tamanho, preservando sentinelas
+inválidas. Os contadores expand/classify das views compactadas descrevem seus sobreviventes;
+`Stats().Outputs` continua sendo o total bruto preparado na CPU. `SunSourceExpansions` e
+`SunViewsCompacted` são acumulados do owner usados nos testes, sem mudança do protocolo 18.
+
+O WARP confronta slots/argumentos como multiconjuntos e exige um caster estático pancaked e
+dois dinâmicos (incluindo o estático em arraste), com 137 candidatos em dois pools. A segunda
+view executa **578 CSInvocations**: dois dispatches de 192 (cull/compact), três de 64
+(copy/classify/scatter), prepare e finalize. Reexpandir essa view gera **770** e reprova.
+Há cobertura da primeira view por telemetria e readback do count buffer, mudança de candidatos
+entre frames, canário compartilhado, footprint e recusa de um sexto plano/mobilidade ausente.
+O renderer exige uma expansão para quatro views estáticas, zero rejeições espaciais no classify
+e depth D16 real idêntico à CPU; mantém os casos de fallback, cache, arraste e movimento.
+
+Nove negativos temporários foram restaurados após reprovar: renderer sem o modo novo; expansão
+repetida por view; SRV apontando à lista compacta em vez da fonte bruta; fonte reaproveitada de
+outro frame; mobilidade ou tamanho não removidos antes do classify; contadores da fonte
+substituídos por zeros; sexto plano aceito; mobilidade não especificada aceita. O caso de fonte
+velha reprova também após mudar a membresia, mesmo que o objeto ocultado já estivesse fora do
+frustum: a âncora do novo frame deixa de bater com a expansão anterior.
+
+A ferramenta de validação do CSM exige logs não vazios e registra a auditoria. O perfil
+isolado também força `restirDI:false` e confere o readback/manifesto, como a ferramenta local,
+para medir a direta raster junto a GI desligada. A comparação com rodadas antigas deve
+considerar essa mudança de isolamento.
+
+Build Release completo e suíte **72/72**; editor Debug compila e os quatro testes afetados
+(incluindo fixture) passam. Node valida a sintaxe da ferramenta de captura. O modo continua
+opt-in; a medição de custo desta fatia é registrada abaixo, separada da prova funcional.

@@ -1743,7 +1743,9 @@ comportamento conservador.
 > em recusa CPU. A terceira fatia aplica a mesma partição a spot/point, com esfera e seis planos.
 > A fatia seguinte compartilha a broad phase por esfera entre as seis faces do point, com lista
 > compactada e DispatchIndirect dimensionado na GPU. A fatia dos spots compacta esfera e seis
-> planos antes de classificar; o compartilhamento entre cascatas do CSM segue pendente.
+> planos antes de classificar. O CSM agora compartilha a expansão por frame ativo e compacta
+> planos/mobilidade/tamanho por view, preservando o repouso do cache estático. O culling das
+> cascatas ainda percorre os candidatos separadamente; pass masks globais seguem pendentes.
 > Pass masks compartilhadas, masked/two-sided e promoção de custo ainda estão pendentes. Contratos,
 > evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 

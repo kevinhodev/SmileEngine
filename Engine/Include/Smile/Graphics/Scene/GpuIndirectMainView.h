@@ -106,6 +106,9 @@ namespace Smile {
         // One-view lights can apply all planes before compaction. No other view may reuse
         // that filtered source; the compact face step only copies its surviving slots.
         bool CompactSingleView = false;
+        // CSM views share one pristine expansion per Prepare, then filter/compact their
+        // own five planes, mobility and size. No near plane, including cached static views.
+        bool CompactSunView = false;
     };
 
     // Um passe que vai gravar `ExecuteIndirect` com a saida da cadeia: a command signature dele, criada
@@ -172,6 +175,8 @@ namespace Smile {
         u64 ChainsRecorded = 0;
         u64 SphereCompactions = 0;
         u64 SharedSphereViews = 0;
+        u64 SunSourceExpansions = 0;
+        u64 SunViewsCompacted = 0;
         std::array<u64, GpuMainViewReasonCount> Refusals{}; // por motivo; o indice Ok nao e usado
         u32 LastReason        = GpuMainViewNotBuilt;
         u32 LastDetail        = 0;
@@ -317,6 +322,8 @@ namespace Smile {
         // Direct-queue scratch, reused sequentially between lights/faces. No per-face scene copy.
         Microsoft::WRL::ComPtr<ID3D12Resource> CompactSlots_, CompactCount_, BroadCounters_;
         Microsoft::WRL::ComPtr<ID3D12Resource> CompactConstants_, CompactDispatch_;
+        Microsoft::WRL::ComPtr<ID3D12Resource> SunExpandedSource_;
+        bool SunSourceReady_ = false;
         u32 SharedSphereGroup_ = 0xFFFFFFFFu;
         Vec4 SharedSphere_{};
 

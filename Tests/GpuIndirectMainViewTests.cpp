@@ -424,7 +424,7 @@ namespace {
             const auto                 Meta = Instances.PublishedMeta();
             E.Slots = ExpandirComoAGpu(C.Ranges(), C.InstanceIds(), Meta, E.Expand);
             const auto* FinalCull = LateCull ? LateCull : Cull;
-            if (FinalCull && FinalCull->SharedSphereGroup != 0xFFFFFFFFu) {
+            if (FinalCull && (FinalCull->SharedSphereGroup != 0xFFFFFFFFu || FinalCull->CompactSunView)) {
                 const bool Bad = E.Expand[GpuExpandCounterInvalidSlot] || E.Expand[GpuExpandCounterRtOnly] ||
                     E.Expand[GpuExpandCounterOverflow];
                 E.Expand.fill(0);
@@ -432,8 +432,11 @@ namespace {
                 else {
                     std::erase_if(E.Slots, [&](u32 Slot) {
                         return std::find(SphereRejected.begin(), SphereRejected.end(), Slot) != SphereRejected.end() ||
-                            (FinalCull->CompactSingleView && std::any_of(Rejected.begin(), Rejected.end(),
-                                [&](const auto& R) { return R.first == Slot && R.second == 0xFFFFFFFEu; }));
+                            ((FinalCull->CompactSingleView || FinalCull->CompactSunView) &&
+                                std::any_of(Rejected.begin(), Rejected.end(), [&](const auto& R) {
+                                    return R.first == Slot && (R.second == 0xFFFFFFFEu ||
+                                        (FinalCull->CompactSunView && (R.second == 0xFFFFFFFCu || R.second == 0xFFFFFFFBu)));
+                                }));
                     });
                     E.Expand[GpuExpandCounterExpanded] = static_cast<u32>(E.Slots.size());
                 }
@@ -523,6 +526,14 @@ namespace {
                         CheckEq(View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances,
                             _Passes, MissingKey), GpuMainViewNotPrepared,
                             "single-view compaction without an enabled source refuses before recording");
+                    }
+                    if (Cull->CompactSunView) {
+                        auto NearPlane = *Cull; NearPlane.PlaneCount = 6;
+                        CheckEq(View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances,
+                            _Passes, NearPlane), GpuMainViewNotPrepared,"CSM source rejects a sixth plane before recording");
+                        auto AllMobility = *Cull; AllMobility.Mobility = 0;
+                        CheckEq(View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances,
+                            _Passes, AllMobility), GpuMainViewNotPrepared,"CSM source requires an explicit mobility half");
                     }
                 }
                 Res.Gravacao = Independent
@@ -661,7 +672,7 @@ namespace {
                 CheckEq(U32(Lt.Scatter, K), E.Scatter[K],
                         C + ": contador do scatter " + std::to_string(K));
             const auto* FinalCull = LateCull ? LateCull : Cull;
-            if (FinalCull && FinalCull->SharedSphereGroup != 0xFFFFFFFFu) {
+            if (FinalCull && (FinalCull->SharedSphereGroup != 0xFFFFFFFFu || FinalCull->CompactSunView)) {
                 auto Expected = E.Slots;
                 std::vector<u32> Actual(Expected.size());
                 for (size_t I = 0; I < Actual.size(); ++I) Actual[I] = U32(Lt.Slots, I);
@@ -1113,6 +1124,22 @@ int main() try {
                       {C.R(C.IdOpacoB).GpuHandle.Slot, 0xFFFFFFFCu}};
         C.Frame(C.Passe, "static shadow view with no near-plane culling");
         CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect], 1, "pancaked caster remains in static stream");
+        Static.CompactSunView = Dynamic.CompactSunView = true;
+        for (u32 I = 0; I < 130; ++I) {
+            const u64 Id = C.Adicionar(&C.MalhaA, &C.Opaco);
+            Put(Id, {100.0f + I,0,0}, (I & 1u) != 0u);
+        }
+        C.Instances.SetupForScene(C.Device.Get(), C.Heap, C.Scene);
+        C.Montar(C.Instances.Capacity(), 2);
+        D3D12_QUERY_HEAP_DESC Q{}; Q.Type = D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS; Q.Count = 1;
+        const u64 Slots = C.View.SlotCapacity(), Batches = C.View.BatchCapacity();
+        const u64 BaseBytes = Slots * (8u + 4u + 28u) + FGpuIndirectMainView::kRangeCapacity * 12u +
+            Batches * (12u + 3u * 4u) +
+            (static_cast<u32>(GpuExpandCounterCount) + GpuClassifyOutcomeCount + GpuScatterCounterCount + 2u) * 4u;
+        CheckEq64(C.View.ResidentBytes(), BaseBytes + Slots * 8u + 1060u,
+            "CSM footprint includes pristine and compact slot arrays plus controls and four CBs");
+        Hr(C.Device->CreateQueryHeap(&Q, IID_PPV_ARGS(&C.SecondViewQuery)), "sun shared expansion query");
+        C.SecondViewStatistics = GpuResources::CreateReadbackBuffer(C.Device.Get(), sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS));
         C.LateCull = &Dynamic;
         C.DepthDrawReadback = GpuResources::CreateReadbackBuffer(C.Device.Get(), C.View.DrawCounts()->GetDesc().Width);
         C.Rejected = {{C.R(C.IdOpaco[0]).GpuHandle.Slot, 0xFFFFFFFCu},
@@ -1120,7 +1147,20 @@ int main() try {
                       {C.R(C.IdTroca[0]).GpuHandle.Slot, 0xFFFFFFFCu},
                       {C.R(C.IdTroca[1]).GpuHandle.Slot, 0xFFFFFFFEu},
                       {C.R(C.IdMascarado).GpuHandle.Slot, 0xFFFFFFFCu}};
+        for (const auto& R : C.Scene.Renderables()) if (R.Transform.Position.X >= 100)
+            C.Rejected.emplace_back(R.GpuHandle.Slot,
+                R.Mobility == EMobility::Dynamic ? 0xFFFFFFFEu : 0xFFFFFFFCu);
+        const auto WorkBefore = C.View.Stats();
         C.Frame(C.Passe, "independent static/dynamic shadow views");
+        CheckEq64(C.View.Stats().SunSourceExpansions - WorkBefore.SunSourceExpansions,1,
+            "two CSM views share exactly one pristine expansion");
+        CheckEq64(C.View.Stats().SunViewsCompacted - WorkBefore.SunViewsCompacted,2,
+            "each CSM view compacts its own planes and mobility");
+        D3D12_QUERY_DATA_PIPELINE_STATISTICS* Pipeline = nullptr;
+        Hr(C.SecondViewStatistics->Map(0,nullptr,reinterpret_cast<void**>(&Pipeline)), "sun compute invocations map");
+        CheckEq64(Pipeline->CSInvocations, 2u * 192u + 3u * 64u + 2u,
+            "second CSM view culls and compacts 137 candidates without expanding them again");
+        C.SecondViewStatistics->Unmap(0,nullptr);
         u32* Counts = nullptr;
         Hr(C.DepthDrawReadback->Map(0, nullptr, reinterpret_cast<void**>(&Counts)), "shadow count map");
         CheckEq(Counts[0] + Counts[1], 1, "static view CB survives dynamic view recording");
@@ -1130,6 +1170,31 @@ int main() try {
         Check(C.View.ViewCounters(0).Valid && C.View.ViewCounters(7).Valid, "idle views expose completed telemetry");
         CheckEq(C.View.ViewCounters(0).Classify[GpuClassifyIndirect], 1, "static telemetry independent of dynamic");
         CheckEq(C.View.ViewCounters(7).Classify[GpuClassifyIndirect], 2, "dynamic telemetry independent of static");
+        CheckEq(C.View.ViewCounters(0).Expand[GpuExpandCounterExpanded],2,
+            "static compaction retains one opaque and one masked after size/mobility/frustum");
+        CheckEq(C.View.ViewCounters(0).Classify[GpuClassifySizeRejected],0,
+            "static size rejection happens before classify");
+        CheckEq(C.View.ViewCounters(7).Classify[GpuClassifyPassRejected],0,
+            "dynamic mobility rejection happens before classify");
+        // Bounds are read from the current publication; membership requires a fresh expansion.
+        C.R(C.IdOpaco[1]).Transform.Position = {100,0,0}; C.R(C.IdOpaco[1]).RefreshWorldBounds();
+        C.Scene.BumpTransformsVersion(C.Indice(C.IdOpaco[1]));
+        C.Rejected.emplace_back(C.R(C.IdOpaco[1]).GpuHandle.Slot,0xFFFFFFFEu);
+        const u64 NextPrepare = C.View.Stats().SunSourceExpansions;
+        C.Frame(C.Passe,"new Prepare invalidates the shared sun expansion");
+        CheckEq64(C.View.Stats().SunSourceExpansions - NextPrepare,1,"each active frame rebuilds its source once");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],1,"moving caster is removed from the dynamic view");
+        C.Mostrar(C.IdOpaco[2],false);
+        C.Frame(C.Passe,"candidate membership changes invalidate the cached CSM source");
+        CheckEq(C.UltimaCadeia.Status,1,"changed membership publishes a valid CSM view");
+        C.R(C.IdTroca[0]).RaytracingOnly = true;
+        C.Scene.BumpTransformsVersion(C.Indice(C.IdTroca[0]));
+        C.Frame(C.Passe,"raw expansion canary suppresses every CSM view sharing it");
+        CheckEq(C.UltimaCadeia.Status,0,"CSM compaction cannot erase a source canary");
+        for (u32 D : C.UltimaCadeia.Draw) CheckEq(D,0,"CSM source fault publishes zero draw counts");
+        Hr(C.DepthDrawReadback->Map(0,nullptr,reinterpret_cast<void**>(&Counts)),"faulted CSM first view map");
+        CheckEq(Counts[0]+Counts[1],0,"first CSM view also suppresses old valid commands on a source fault");
+        C.DepthDrawReadback->Unmap(0,nullptr);
         C.View.Release(C.Heap);
         C.Drenar("shadow end");
     }

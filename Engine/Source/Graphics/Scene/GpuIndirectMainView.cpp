@@ -60,6 +60,8 @@ namespace Smile {
         constexpr FPasso kCompact  { 34u, 1u, 35u, 2u };
         constexpr FPasso kPrepareCompact { 37u, 2u, 39u, 3u };
         constexpr u32 kDescriptorsPerSlot = 42u;
+        constexpr FPasso kSunCull { 42u, 4u, 46u, 1u };
+        constexpr u32 kSunDescriptorsPerSlot = 47u;
         static_assert(kExpand.Uav == kExpand.Srv + kExpand.NumSrv &&
                       kClassify.Srv == kExpand.Uav + kExpand.NumUav &&
                       kClassify.Uav == kClassify.Srv + kClassify.NumSrv &&
@@ -72,10 +74,13 @@ namespace Smile {
                       kPrepareCompact.Srv == kCompact.Uav + kCompact.NumUav &&
                       kDescriptorsPerSlot == kPrepareCompact.Uav + kPrepareCompact.NumUav,
                       "as tabelas dos passos sao contiguas e cobrem o banco inteiro");
+        static_assert(kSunCull.Srv == kDescriptorsPerSlot &&
+                      kSunCull.NumSrv == kCull.NumSrv && kSunCull.NumUav == kCull.NumUav &&
+                      kSunDescriptorsPerSlot == kSunCull.Uav + kSunCull.NumUav);
 
         constexpr u32 kCbExpand = 0u, kCbClassify = 1u, kCbScatter = 2u, kCbFinalize = 3u;
         constexpr u32 kCbCull = 4u;
-        constexpr u32 kCbSphere = 5u;
+        constexpr u32 kCbSourceCull = 5u;
         constexpr u32 kCbsPerSlot = 6u;
         constexpr u32 kCompactCbStride = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
         constexpr u32 kCompactCbBytes = 4u * kCompactCbStride;
@@ -151,7 +156,7 @@ namespace Smile {
                                     kScatter.NumUav);
         FinalizePipeline_.Initialize(_Device, "FinalizeDrawCounts.cs_6_0.cso", kFinalize.NumSrv,
                                      kFinalize.NumUav);
-        if (_Resources == EResources::Local) {
+        if (_Resources != EResources::MainView) {
             CompactPipeline_.Initialize(_Device, "CompactShadowCandidates.cs_6_0.cso", 1, 2);
             PrepareCompactPipeline_.Initialize(_Device, "PrepareCompactShadowView.cs_6_0.cso", 2, 3);
             D3D12_INDIRECT_ARGUMENT_DESC Arg{};
@@ -206,13 +211,21 @@ namespace Smile {
             ScatterCounters_  = Uav(kScatterBytes, kCountersRestState, Names.ScatterCounters);
             DrawCounts_       = Uav(BytesDeLote, kDrawCountsRestState, Names.DrawCounts);
             Status_           = Uav(kStatusBytes, kCountersRestState, Names.Status);
-            if (Resources_ == EResources::Local) {
-                CompactSlots_ = Uav(static_cast<u64>(Slots) * sizeof(u32), kExpandedRestState, "GpuLocalCompactSlots");
-                CompactCount_ = Uav(2u * sizeof(u32), kExpandedRestState, "GpuLocalCompactCount");
-                BroadCounters_ = Uav(kExpandBytes, kExpandedRestState, "GpuLocalBroadCounters");
+            if (Resources_ != EResources::MainView) {
+                const bool Sun = Resources_ == EResources::Sun;
+                CompactSlots_ = Uav(static_cast<u64>(Slots) * sizeof(u32), kExpandedRestState,
+                    Sun ? "GpuSunCompactSlots" : "GpuLocalCompactSlots");
+                CompactCount_ = Uav(2u * sizeof(u32), kExpandedRestState,
+                    Sun ? "GpuSunCompactCount" : "GpuLocalCompactCount");
+                BroadCounters_ = Uav(kExpandBytes, kExpandedRestState,
+                    Sun ? "GpuSunBroadCounters" : "GpuLocalBroadCounters");
                 CompactConstants_ = Uav(kCompactCbBytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
-                                        "GpuLocalCompactConstants");
-                CompactDispatch_ = Uav(sizeof(D3D12_DISPATCH_ARGUMENTS), kArgsRestState, "GpuLocalCompactDispatch");
+                    Sun ? "GpuSunCompactConstants" : "GpuLocalCompactConstants");
+                CompactDispatch_ = Uav(sizeof(D3D12_DISPATCH_ARGUMENTS), kArgsRestState,
+                    Sun ? "GpuSunCompactDispatch" : "GpuLocalCompactDispatch");
+                if (Sun) SunExpandedSource_ = GpuResources::CreateBuffer(_Device,
+                    static_cast<u64>(Slots) * sizeof(u32), D3D12_RESOURCE_FLAG_NONE, kExpandedRestState,
+                    EVramCategory::Misc, "GpuSunExpandedSource");
             }
 
             // Zeros do tamanho do maior acumulador: o reset copia daqui. Conteudo imutavel, entao um so
@@ -246,7 +259,7 @@ namespace Smile {
             const u32 Dword = sizeof(u32);
             for (u32 Bank = 0; Bank < kFrameSlots * PassCapacity_; ++Bank) {
                 u32& Base = DescriptorBase_[Bank];
-                Base = _SRVHeap.Allocate(kDescriptorsPerSlot);
+                Base = _SRVHeap.Allocate(Resources_ == EResources::Sun ? kSunDescriptorsPerSlot : kDescriptorsPerSlot);
                 UavView(ExpandedSlots_.Get(), Slots, Dword, Base + kExpand.Uav + 0u);
                 UavView(ExpandCounters_.Get(), GpuExpandCounterCount, Dword, Base + kExpand.Uav + 1u);
 
@@ -269,7 +282,7 @@ namespace Smile {
                 UavView(Status_.Get(), 2u, Dword, Base + kFinalize.Uav + 1u);
                 UavView(ExpandedSlots_.Get(), Slots, Dword, Base + kCull.Uav);
                 Srv(CompactSlots_.Get(), Slots, Dword, Base + kCull.Srv + 3);
-                if (Resources_ == EResources::Local) {
+                if (Resources_ != EResources::MainView) {
                     Srv(ExpandedSlots_.Get(), Slots, Dword, Base + kCompact.Srv);
                     UavView(CompactSlots_.Get(), Slots, Dword, Base + kCompact.Uav);
                     UavView(CompactCount_.Get(), 2, Dword, Base + kCompact.Uav + 1);
@@ -279,6 +292,10 @@ namespace Smile {
                     UavView(CompactDispatch_.Get(), 3, Dword, Base + kPrepareCompact.Uav + 1);
                     UavView(ExpandCounters_.Get(), GpuExpandCounterCount, Dword, Base + kPrepareCompact.Uav + 2);
                 }
+                if (Resources_ == EResources::Sun) {
+                    Srv(SunExpandedSource_.Get(), Slots, Dword, Base + kSunCull.Srv + 3);
+                    UavView(ExpandedSlots_.Get(), Slots, Dword, Base + kSunCull.Uav);
+                }
                 // Valid null texture for frustum-only dispatches; no HZB read occurs there.
                 D3D12_SHADER_RESOURCE_VIEW_DESC NullHzb{};
                 NullHzb.Format = DXGI_FORMAT_R32_FLOAT;
@@ -286,6 +303,8 @@ namespace Smile {
                 NullHzb.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
                 NullHzb.Texture2D.MipLevels = 1;
                 _Device->CreateShaderResourceView(nullptr, &NullHzb, _SRVHeap.CpuHandle(Base + kCull.Srv + 1));
+                if (Resources_ == EResources::Sun)
+                    _Device->CreateShaderResourceView(nullptr, &NullHzb, _SRVHeap.CpuHandle(Base + kSunCull.Srv + 1));
             }
 
             AllRegionRows_.resize(LinhasDeLote);
@@ -315,7 +334,8 @@ namespace Smile {
         Prepared_     = false;
         PreparedList_ = nullptr;
         LateList_ = nullptr;
-        for (u32& Base : DescriptorBase_) _SRVHeap.Release(Base, kDescriptorsPerSlot);
+        for (u32& Base : DescriptorBase_) _SRVHeap.Release(Base,
+            Resources_ == EResources::Sun ? kSunDescriptorsPerSlot : kDescriptorsPerSlot);
         CandidateStorage_.Release(_SRVHeap);
         RangeStorage_.Release(_SRVHeap);
         BaseStorage_.Release(_SRVHeap);
@@ -334,6 +354,8 @@ namespace Smile {
         BroadCounters_.Reset();
         CompactConstants_.Reset();
         CompactDispatch_.Reset();
+        SunExpandedSource_.Reset();
+        SunSourceReady_ = false;
         SharedSphereGroup_ = kInvalidSlot;
         Zeros_           = {};
         ConstantBuffers_ = {};
@@ -381,6 +403,7 @@ namespace Smile {
         ViewsPrepared_ = false;
         RecordedViews_ = 0;
         SharedSphereGroup_ = kInvalidSlot;
+        SunSourceReady_ = false;
         if (!Built_) return Refuse(GpuMainViewNotBuilt);
         if (!_CommandList) return Refuse(GpuMainViewNoCommandList);
 
@@ -509,16 +532,24 @@ namespace Smile {
             !std::isfinite(_Cull->LightSphere.Z) || !std::isfinite(_Cull->LightSphere.W) ||
             _Cull->LightSphere.W < 0.0f)) return Refuse(GpuMainViewNotPrepared);
         const bool SharedSphere = _Cull && _Cull->SharedSphereGroup != kInvalidSlot;
+        const bool SunCompact = _Cull && _Cull->CompactSunView;
+        const bool Compact = SharedSphere || SunCompact;
         if (_Cull && _Cull->CompactSingleView && !SharedSphere)
             return Refuse(GpuMainViewNotPrepared);
         if (SharedSphere && (Resources_ != EResources::Local || _Late ||
             !_Cull->SphereEnabled || _Cull->PlaneCount != 6 || _Cull->Mobility != 0 ||
             _Cull->Occlusion || !CompactSlots_ || !DispatchSignature_))
             return Refuse(GpuMainViewNotPrepared);
+        if (SunCompact && (Resources_ != EResources::Sun || _Late || SharedSphere ||
+            _Cull->CompactSingleView || _Cull->SphereEnabled || _Cull->Occlusion ||
+            _Cull->PlaneCount != 5 || _Cull->Mobility == 0 ||
+            !SunExpandedSource_ || !CompactSlots_ || !DispatchSignature_))
+            return Refuse(GpuMainViewNotPrepared);
         // A changed sphere with the same key is a new broad phase, never stale light data.
         const bool ReuseSphere = SharedSphere && !_Cull->CompactSingleView &&
             SharedSphereGroup_ == _Cull->SharedSphereGroup &&
             std::memcmp(&SharedSphere_, &_Cull->LightSphere, sizeof(Vec4)) == 0;
+        const bool ReuseSun = SunCompact && SunSourceReady_;
 
         // ---- PORTAS: todas antes do primeiro comando da cadeia ----
 
@@ -635,29 +666,34 @@ namespace Smile {
                 _Cull->ForcedDynamicSlot, _Cull->MinCasterExtent, _Cull->SphereEnabled ? 1.0f : 0.0f,
                 {}, _Cull->LightSphere };
             std::memcpy(ConstantBuffers_.Slice(CbBase + kCbCull), &C, sizeof(C));
-            if (SharedSphere) {
-                FCullConstants Sphere = C;
-                if (!_Cull->CompactSingleView) {
-                    Sphere.PlaneCount = 0;
-                    Sphere.MinCasterExtent = 0;
+            if (Compact) {
+                FCullConstants Source = C;
+                if (SunCompact) Source.Pad[0] = 1; // read pristine shared expansion
+                else if (!_Cull->CompactSingleView) {
+                    Source.PlaneCount = 0;
+                    Source.MinCasterExtent = 0;
                 }
-                std::memcpy(ConstantBuffers_.Slice(CbBase + kCbSphere), &Sphere, sizeof(Sphere));
+                std::memcpy(ConstantBuffers_.Slice(CbBase + kCbSourceCull), &Source, sizeof(Source));
                 FCullConstants Face = C;
                 Face.SphereEnabled = 0;
                 Face.Pad[0] = 1; // read the immutable compact list, write this face's slots
-                Face.Pad[1] = _Cull->CompactSingleView ? 1.0f : 0.0f; // already culled; copy only
+                Face.Pad[1] = (SunCompact || _Cull->CompactSingleView) ? 1.0f : 0.0f; // already culled; copy only
                 std::memcpy(ConstantBuffers_.Slice(CbBase + kCbCull), &Face, sizeof(Face));
             }
             Copiar(kCull.Srv, _Instances.BoundsSrv());
             Copiar(kCull.Srv + 2u, MetaSrv);
+            if (SunCompact) {
+                Copiar(kSunCull.Srv, _Instances.BoundsSrv());
+                Copiar(kSunCull.Srv + 2u, MetaSrv);
+            }
             if (_Cull->Occlusion) Copiar(kCull.Srv + 1u, _Cull->HzbSrv);
         }
 
         auto Amarrar = [&](const FComputePipeline& _Pipeline, u32 _Cb, const FPasso& _Passo) {
             _Pipeline.Bind(_CommandList);
-            // Sphere and expand use CPU-counted templates. Face work uses the count patched
+            // Source culling and expand use CPU-counted templates. Face work uses the count patched
             // by the GPU; its dispatch size and its CB limit come from the same count.
-            const bool Dynamic = SharedSphere && _Cb != kCbSphere && _Cb != kCbExpand;
+            const bool Dynamic = Compact && _Cb != kCbSourceCull && _Cb != kCbExpand;
             const u32 DynamicSlice = _Cb == kCbCull ? 3u : _Cb - kCbClassify;
             _CommandList->SetComputeRootConstantBufferView(0, Dynamic ?
                 CompactConstants_->GetGPUVirtualAddress() + DynamicSlice * kCompactCbStride :
@@ -698,31 +734,52 @@ namespace Smile {
             if (!_Late) B.Transition(ExpandCounters_.Get(), DEST, UAV);
             B.Flush(_CommandList);
         }
-        if (!_Late && !ReuseSphere) {
+        if (!_Late && !ReuseSphere && !ReuseSun) {
             Amarrar(ExpandPipeline_, kCbExpand, kExpand);
             if (Grupos > 0) _CommandList->Dispatch(Grupos, 1, 1);
         }
 
-        if (SharedSphere) {
+        if (Compact) {
             if (!ReuseSphere) {
                 FBarrierBatch B;
+                if (SunCompact && !ReuseSun) {
+                    B.Transition(ExpandedSlots_.Get(), UAV, SOURCE);
+                    B.Transition(SunExpandedSource_.Get(), SRV, DEST);
+                    B.Transition(ExpandCounters_.Get(), UAV, SOURCE);
+                    B.Transition(BroadCounters_.Get(), SRV, DEST); B.Flush(_CommandList);
+                    if (Saidas) _CommandList->CopyBufferRegion(SunExpandedSource_.Get(), 0,
+                        ExpandedSlots_.Get(), 0, static_cast<u64>(Saidas) * sizeof(u32));
+                    _CommandList->CopyBufferRegion(BroadCounters_.Get(), 0, ExpandCounters_.Get(), 0, kExpandBytes);
+                    B.Transition(ExpandedSlots_.Get(), SOURCE, UAV);
+                    B.Transition(SunExpandedSource_.Get(), DEST, SRV);
+                    B.Transition(ExpandCounters_.Get(), SOURCE, UAV);
+                    B.Transition(BroadCounters_.Get(), DEST, SRV); B.Flush(_CommandList);
+                    SunSourceReady_ = true;
+                    ++Stats_.SunSourceExpansions;
+                }
                 B.UAV(ExpandedSlots_.Get()); B.Flush(_CommandList);
-                Amarrar(CullPipeline_, kCbSphere, kCull);
+                Amarrar(CullPipeline_, kCbSourceCull, SunCompact ? kSunCull : kCull);
                 if (Grupos > 0) _CommandList->Dispatch(Grupos, 1, 1);
                 B.Transition(ExpandedSlots_.Get(), UAV, SRV);
-                B.Transition(ExpandCounters_.Get(), UAV, SOURCE);
-                B.Transition(BroadCounters_.Get(), SRV, DEST);
+                if (!SunCompact) {
+                    B.Transition(ExpandCounters_.Get(), UAV, SOURCE);
+                    B.Transition(BroadCounters_.Get(), SRV, DEST);
+                }
                 B.Transition(CompactSlots_.Get(), SRV, UAV);
                 B.Transition(CompactCount_.Get(), SRV, DEST);
                 B.Flush(_CommandList);
-                _CommandList->CopyBufferRegion(BroadCounters_.Get(), 0, ExpandCounters_.Get(), 0, kExpandBytes);
+                if (!SunCompact)
+                    _CommandList->CopyBufferRegion(BroadCounters_.Get(), 0, ExpandCounters_.Get(), 0, kExpandBytes);
                 _CommandList->CopyBufferRegion(CompactCount_.Get(), 0, Zeros_.Get(), 0, 2u * sizeof(u32));
-                B.Transition(BroadCounters_.Get(), DEST, SRV);
-                B.Transition(ExpandCounters_.Get(), SOURCE, UAV);
+                if (!SunCompact) {
+                    B.Transition(BroadCounters_.Get(), DEST, SRV);
+                    B.Transition(ExpandCounters_.Get(), SOURCE, UAV);
+                }
                 B.Transition(CompactCount_.Get(), DEST, UAV); B.Flush(_CommandList);
                 Amarrar(CompactPipeline_, kCbExpand, kCompact);
                 if (Grupos > 0) _CommandList->Dispatch(Grupos, 1, 1);
-                ++Stats_.SphereCompactions;
+                if (SunCompact) ++Stats_.SunViewsCompacted;
+                else ++Stats_.SphereCompactions;
                 B.Transition(CompactSlots_.Get(), UAV, SRV);
                 B.Transition(CompactCount_.Get(), UAV, SRV); B.Flush(_CommandList);
             }
@@ -743,15 +800,15 @@ namespace Smile {
             _CommandList->Dispatch(1, 1, 1);
             B.Transition(CompactConstants_.Get(), UAV, CB);
             B.Transition(CompactDispatch_.Get(), UAV, kArgsRestState); B.Flush(_CommandList);
-            SharedSphereGroup_ = _Cull->CompactSingleView ? kInvalidSlot : _Cull->SharedSphereGroup;
+            SharedSphereGroup_ = (SunCompact || _Cull->CompactSingleView) ? kInvalidSlot : _Cull->SharedSphereGroup;
             SharedSphere_ = _Cull->LightSphere;
-            ++Stats_.SharedSphereViews;
+            if (!SunCompact) ++Stats_.SharedSphereViews;
         } else {
             // Another view may overwrite the source expand counters; reuse is consecutive only.
             SharedSphereGroup_ = kInvalidSlot;
         }
         auto DispatchCandidates = [&] {
-            if (SharedSphere) _CommandList->ExecuteIndirect(DispatchSignature_.Get(), 1,
+            if (Compact) _CommandList->ExecuteIndirect(DispatchSignature_.Get(), 1,
                 CompactDispatch_.Get(), 0, nullptr, 0);
             else if (Grupos > 0) _CommandList->Dispatch(Grupos, 1, 1);
         };
@@ -846,8 +903,9 @@ namespace Smile {
                BaseStorage_.ResidentBytes() + RegionStorage_.ResidentBytes() +
                Slots * sizeof(u32) + GpuScatterArgsBytes(SlotCapacity_) + 3u * Lote * sizeof(u32) +
                kExpandBytes + kClassifyBytes + kScatterBytes + kStatusBytes +
-               (Resources_ == EResources::Local ? Slots * sizeof(u32) + 2u * sizeof(u32) +
-                    kExpandBytes + kCompactCbBytes + sizeof(D3D12_DISPATCH_ARGUMENTS) : 0u);
+               (Resources_ != EResources::MainView ? Slots * sizeof(u32) + 2u * sizeof(u32) +
+                    kExpandBytes + kCompactCbBytes + sizeof(D3D12_DISPATCH_ARGUMENTS) : 0u) +
+               (Resources_ == EResources::Sun ? Slots * sizeof(u32) : 0u);
     }
 
     u64 FGpuIndirectMainView::StagingBytes() const {
@@ -866,6 +924,7 @@ namespace Smile {
 
     u32 FGpuIndirectMainView::DescriptorCount() const {
         // Os quatro SRVs dos buffers que sobem, e a tabela de cada frame slot.
-        return Built_ ? 4u + kDescriptorsPerSlot * kFrameSlots * PassCapacity_ : 0u;
+        return Built_ ? 4u + (Resources_ == EResources::Sun ? kSunDescriptorsPerSlot : kDescriptorsPerSlot) *
+            kFrameSlots * PassCapacity_ : 0u;
     }
 }

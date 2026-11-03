@@ -1395,6 +1395,7 @@ namespace Smile {
                         const Vec4* Planes, f32 MinExtent) -> const FGpuIndirectMainView* {
                         FGpuMainViewCull Cull{};
                         Cull.PlaneCount = 5;
+                        Cull.CompactSunView = true;
                         std::copy_n(Planes, 5, Cull.Planes.begin());
                         Cull.Mobility = Dynamic ? 2u : 1u;
                         Cull.MinCasterExtent = MinExtent;

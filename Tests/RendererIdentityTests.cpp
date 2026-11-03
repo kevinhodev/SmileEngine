@@ -45,6 +45,16 @@ namespace Smile {
             R.IndirectSun.Setup(R.Backend->Device.Native(), R.Backend->SRVHeap,
                 R.InstanceTable.Capacity(), Refuse ? 0u : static_cast<u32>(R.MeshTable.GeometryPools().size()));
         }
+        static FGpuMainViewStats SunWork(const Renderer& R) { return R.IndirectSun.Stats(); }
+        static u32 SunSpatialRejected(const Renderer& R) {
+            u32 N = 0;
+            for (u32 V = 0; V < FSunShadows::kNumCascades * 2; ++V) {
+                const auto& C = R.IndirectSun.ViewCounters(V);
+                if (C.Valid) N += C.Classify[GpuClassifyFrustumRejected] + C.Classify[GpuClassifyPassRejected] +
+                    C.Classify[GpuClassifySizeRejected];
+            }
+            return N;
+        }
         // Actual four-cascade depth, not draw counters: a fallback that draws nothing must fail.
         // Independent copy list on the same direct queue; the renderer's frame/list stays closed.
         static std::vector<u16> SunDepth(Renderer& R) {
@@ -645,6 +655,14 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(R.CpuStats().GpuSunActive && R.CpuStats().GpuSunLastReason == 0 &&
                 R.CpuStats().GpuSunValidViews >= 4 && R.CpuStats().GpuSunReason == 0,
                 "sun stream did not execute four valid cascade views");
+            const auto SunBefore = FRendererIdentityTestAccess::SunWork(R);
+            Frames(R,1);
+            const auto SunAfter = FRendererIdentityTestAccess::SunWork(R);
+            Require(SunAfter.SunSourceExpansions - SunBefore.SunSourceExpansions == 1 &&
+                SunAfter.SunViewsCompacted - SunBefore.SunViewsCompacted == 4,
+                "CSM renderer must share one expansion and compact four active static views");
+            Require(FRendererIdentityTestAccess::SunSpatialRejected(R) == 0,
+                "CSM classify still receives plane/mobility/size rejections");
             Require(R.CpuStats().Passes[SunPass].IndirectCalls > 0, "sun stream never reached ExecuteIndirect");
             CheckSunPartition();
             Require(FRendererIdentityTestAccess::SunDepth(R) == ClassicSunDepth,
@@ -669,10 +687,14 @@ int wmain(int Argc, wchar_t** Argv) try {
             Settings.SetShadowCascadeCache(true);
             Frames(R, 6);
             const u64 CachedChains = R.CpuStats().GpuSunChains;
+            const auto CachedWork = FRendererIdentityTestAccess::SunWork(R);
             Frames(R, 4);
             Require(R.CpuStats().SunRefreshMask == 0 && R.CpuStats().GpuSunChains == CachedChains &&
                 R.CpuStats().Passes[SunPass].IndirectCalls == 0,
                 "GPU sun stream broke idle static CSM cache");
+            Require(FRendererIdentityTestAccess::SunWork(R).SunSourceExpansions == CachedWork.SunSourceExpansions &&
+                FRendererIdentityTestAccess::SunWork(R).SunViewsCompacted == CachedWork.SunViewsCompacted,
+                "sleeping CSM cache still expands or compacts candidates");
             FRenderable* MovingCaster = nullptr;
             for (auto& Candidate : Scene.Renderables()) {
                 if (Candidate.Visible && !Candidate.RaytracingOnly && Candidate.Mesh && Candidate.Material &&

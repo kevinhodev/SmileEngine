@@ -1,6 +1,6 @@
-// Spatial rejection ran for this light: sphere for points, sphere + planes for spots.
-// Preserve every other sentinel: an
-// invalid candidate must still reach the canary checks, never disappear in compaction.
+// Policy rejection ran for this view: sphere for points, sphere + planes for spots,
+// five planes + mobility + size for CSM. Invalid sentinels must still reach validation;
+// raw expand canaries additionally suppress every view that shares their source.
 cbuffer CompactCB : register(b0) { uint4 Params; };
 StructuredBuffer<uint> Slots : register(t0);
 RWStructuredBuffer<uint> CompactSlots : register(u0);
@@ -12,7 +12,7 @@ void main(uint3 Tid : SV_DispatchThreadID) {
     bool Active = Tid.x < Params.x;
     uint Slot = 0xFFFFFFFEu;
     if (Active) Slot = Slots[Tid.x];
-    bool Keep = Active && Slot != 0xFFFFFFFEu;
+    bool Keep = Active && Slot != 0xFFFFFFFEu && Slot != 0xFFFFFFFCu && Slot != 0xFFFFFFFBu;
     uint Kept = WaveActiveCountBits(Keep);
     uint Rejected = WaveActiveCountBits(Active && !Keep);
     uint Base = 0u;
