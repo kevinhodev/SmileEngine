@@ -423,3 +423,39 @@ cruzadas testam cada proteção do cache separadamente, não só a queda das dua
 Build Release completo e suíte **72/72**; editor Debug compila e os quatro testes afetados
 (com fixture) passam. O protocolo continua 18 e a memória do owner não muda nesta fatia. A
 promoção de custo permanece aberta até a rodada de medição abaixo.
+
+### Evidência do spot compacto
+
+Baseline limpo **`b668f72`**, RTX 3060 Ti, 1300x730 e o mesmo perfil raster local isolado.
+Relatório `build/bin/Release/Captures/Validation/phase7-local/phase7-local-2026-11-03T00-11-15-487Z.json`
+e seu `-compared.json` (rodada de 02/11 em São Paulo; nome do arquivo em UTC). Nenhum build ou
+teste concorrente, zero editores antes, um editor conferido durante a execução e zero depois.
+Proteção temporária contra suspensão restaurada; logs dos processos exigidos e sem erros de
+D3D12/DXGI/device removal.
+
+As sete views fecharam com canários/recusas zero. As partições continuam 2.500/7.500 e
+250.000/750.000, sem lista completa ON. O controle sem sombras não emitiu jobs. Pixels idênticos
+em 10k; em 1M meanAbs ON/média OFF **0,00000878**, máximo **1**, nenhum pixel acima de cinco
+níveis. OFF/OFF teve meanAbs 0,00000983 e máximo 2. O controle sem sombras alterou 9,82%/10,59%
+dos pixels: os mapas continuam sendo consumidos pela direta raster.
+
+Medianas em ms, OFF-A -> ON -> OFF-B:
+
+- montagem CPU das sombras: 10k **0,198 -> 0,031 -> 0,202**; 1M **33,754 -> 9,411 -> 32,963**;
+- submit CPU em 1M: **27,570 -> 7,075 -> 27,153**;
+- preparação comum CPU em 1M: **139,813 -> 143,402 -> 139,617**;
+- escopo GPU local: 10k **0,292 -> 0,512 -> 0,293**; 1M **0,395 -> 1,678 -> 1,294**;
+- frame GPU em 1M: mediana **19,030 -> 32,324 -> 71,414**, p95
+  **77,733 -> 76,378 -> 76,921**. Em 10k: mediana **2,314 -> 2,544 -> 2,319**.
+
+**Gate de custo não promovido.** O OFF/OFF de 1M oscila de 19 a 71 ms na mediana do frame;
+não há base estável para atribuir ganho de tempo à compactação dos spots ou comparar sua
+mediana com a rodada anterior. O escopo local ON também variou de 1,069 a 8,919 ms (p95 8,441).
+Em 10k o overhead GPU continua acima do clássico. A redução das listas CPU confirma o braço
+indireto existente, não isola o efeito desta fatia. Não foi repetida a rodada até obter um
+resultado favorável.
+
+Memória idêntica à fatia anterior: **49.502.020 B** DEFAULT de conteúdo, **18.001.632 B** staging,
+**119.860 B** uploads auxiliares e **7.488 B** readback em 1M. O toggle continua opt-in. Próximos
+blocos: compartilhamento do CSM, masked/two-sided, fallback por motivo e orçamento máximo de
+views, além de medição estável para fechar o gate de custo.
