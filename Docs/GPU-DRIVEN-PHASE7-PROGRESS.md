@@ -511,3 +511,53 @@ considerar essa mudança de isolamento.
 Build Release completo e suíte **72/72**; editor Debug compila e os quatro testes afetados
 (incluindo fixture) passam. Node valida a sintaxe da ferramenta de captura. O modo continua
 opt-in; a medição de custo desta fatia é registrada abaixo, separada da prova funcional.
+
+### Evidência do CSM com expansão compartilhada
+
+Baseline limpo **`26a541b`**, RTX 3060 Ti, 1300x730, TOD 16h, GI e ReSTIR DI desligados.
+Relatório `build/bin/Release/Captures/Validation/phase7-sun/phase7-sun-2026-11-03T02-20-05-471Z.json`
+e seu `-compared.json`. Rodada de 02/11 em São Paulo (23:16–23:20), sem builds/testes concorrentes.
+Zero editores antes/depois; um editor conferido durante. A espera anterior ao lançamento não
+entrou na medição: o próprio relatório começou em 02:16:58 UTC e terminou em 02:20:05 UTC.
+Logs exigidos: 285 linhas na Emerald e 213 em 1M, sem erros D3D12/DXGI/device removal. Proteção
+temporária contra suspensão restaurada ao fim.
+
+As quatro views estáticas tiveram canários/recusas zero. Partições: Emerald **1.016 CPU +
+1.463 GPU**; sintética **250.000 CPU + 750.000 GPU**. ON não construiu lista completa. Com cache
+em repouso as cadeias pararam de avançar, sem novas chamadas indiretas nem refresh estático.
+Desligar CSM mudou 22,00%/83,93% dos pixels: o controle confirma o consumo efetivo dos mapas.
+
+Paridade dentro dos limites existentes:
+
+- Emerald: meanAbs ON/média OFF **0,00000597**, máximo **1**, nenhum pixel acima de cinco
+  níveis. Cache/sem cache: diferença zero.
+- 1M: meanAbs ON/média OFF **0,00067878**, máximo **6**, um pixel acima de cinco níveis;
+  OFF/OFF teve meanAbs **0,00090868**, máximo **9**, dez pixels acima de cinco.
+- Cache/sem cache em 1M: meanAbs **0,00129013**, máximo **25**, 24 pixels acima de cinco níveis.
+  O teste de renderer compara os mapas D16 diretamente e exige igualdade exata; a captura
+  final colorida usa os limites de ruído registrados, sem alegar igualdade bit a bit.
+
+Medianas em ms, OFF-A -> ON -> OFF-B:
+
+- listas CPU de sombras: Emerald **0,128 -> 0,026 -> 0,127**; 1M **37,073 -> 10,377 -> 36,702**;
+- submit CPU em 1M: **45,316 -> 10,665 -> 45,453**;
+- preparação comum CPU em 1M: **136,030 -> 140,760 -> 134,629**;
+- GPU CSM: Emerald **4,669 -> 4,844 -> 4,692**; 1M **45,826 -> 45,004 -> 41,574**;
+- frame GPU em 1M: mediana **71,640 -> 69,408 -> 65,549**, p95
+  **97,741 -> 71,549 -> 99,370**. Emerald: mediana **11,990 -> 12,347 -> 12,209**, p95
+  **12,422 -> 12,642 -> 12,412**.
+
+Cache em repouso: mediana GPU CSM **0 ms** nas duas cenas; p95 **0,001024/0,000256 ms**.
+O preparo CPU do complemento ainda ocorre: em 1M marcou **10,734 ms** mesmo com cache dormindo.
+
+**Correção e preservação do cache aprovadas; fase não promovida.** O p95 de 1M melhorou nesta
+rodada junto à redução de CPU, mas o tempo do passe GPU permanece próximo do clássico e Emerald
+tem overhead de cerca de 0,15–0,18 ms no CSM. A rodada não isola a expansão compartilhada contra
+a implementação indireta anterior e mudou o isolamento de ReSTIR DI; não atribuir todo ganho
+a esta fatia. Masked/two-sided, fallback por motivo, pass masks globais e orçamento máximo de
+views continuam pendentes. O toggle permanece desligado por default.
+
+Owner Sun em 1M: **54.002.020 B** DEFAULT de conteúdo, **18.001.632 B** staging,
+**24.628 B** uploads auxiliares e **1.536 B** readback. O custo extra de conteúdo é
+**9.001.060 B** sobre o owner anterior, em vez de oito cópias dos argumentos. O custo real com
+alinhamento continua no tracker de VRAM.
