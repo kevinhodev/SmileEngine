@@ -614,3 +614,55 @@ dessas verificações.
 A medição limpa desta fatia fica registrada separadamente abaixo. Esta cobertura não promove
 a fase: masked/two-sided no main view, pass masks globais, motivos de fallback e orçamento de
 views ainda precisam das próximas fatias.
+
+### Evidência limpa das três classes nos streams de sombras
+
+Código **`aef1cde`**, todos os manifestos sem `-dirty`, RTX 3060 Ti, Release, 1300x730 nativo,
+iluminação indireta e ReSTIR DI desligados. Sem build/teste concorrente. Zero editores antes
+e depois, um conferido durante cada rodada; proteção contra suspensão restaurada. Relatórios
+e respectivos `-compared.json`:
+
+- CSM: `build/bin/Release/Captures/Validation/phase7-sun/phase7-sun-2026-11-03T03-11-26-158Z.json`;
+  Emerald e sintética de 1M, TOD 16h, 00:08–00:11 em São Paulo. Logs de 286/213 linhas, zero erros.
+- Locais: `build/bin/Release/Captures/Validation/phase7-local/phase7-local-2026-11-03T03-14-49-771Z.json`;
+  fixtures privados de 10k/1M com um spot e um point, TOD 22h, 00:12–00:14. Logs de 213/213/214/212
+  linhas nos processos com/sem sombras, zero erros.
+
+Todos os braços ON têm canários/recusas zero, nenhuma lista CPU completa e **zero itens no
+complemento CPU**: CSM migra 2.479/1.000.000 candidatos; locais 10.000/1.000.000. As quatro
+views estáticas do CSM e as sete locais fecham. Em repouso o cache CSM não avança cadeias nem
+grava chamadas novas, com mediana GPU de zero. `castShadows:false` deixa zero jobs locais.
+
+Pixels dentro dos limites existentes:
+
+- CSM Emerald: meanAbs ON/média OFF **0,00000632**, máximo **1**, nenhum pixel acima de cinco
+  níveis. Em 1M: **0,00081261**, máximo **7**, seis pixels acima de cinco contra quatorze no
+  OFF/OFF. Sem CSM mudam **22,00%/83,93%** dos pixels.
+- Locais 10k: diferença exata zero. Em 1M: meanAbs **0,00001001**, máximo **2**, nenhum pixel
+  acima de cinco; OFF/OFF máximo 1. Sem sombras locais mudam **9,82%/10,59%** dos pixels.
+
+Medianas em ms, OFF-A -> ON -> OFF-B:
+
+- CSM, lista CPU: Emerald **0,113 -> 0,0001 -> 0,102**; 1M **37,766 -> 0,0003 -> 46,195**.
+- CSM, submit CPU em 1M: **47,518 -> 5,064 -> 48,065**. A preparação comum ainda custa
+  **147,830 -> 147,314 -> 151,208**: o laço geral da cena continua na CPU.
+- GPU CSM: Emerald **4,754 -> 4,841 -> 4,757**; 1M **40,997 -> 42,376 -> 44,619**.
+- Frame GPU em 1M com CSM: mediana **64,263 -> 64,466 -> 69,816**; p95
+  **97,197 -> 71,482 -> 96,989**.
+- Locais, lista CPU: 10k **0,197 -> 0,0001 -> 0,202**; 1M **32,766 -> 0,0002 -> 32,950**.
+- Locais, submit CPU em 1M: **26,963 -> 4,738 -> 26,973**; preparo comum
+  **138,664 -> 138,960 -> 140,191**.
+- GPU local: 10k **0,304 -> 0,508 -> 0,308**; 1M **1,234 -> 6,929 -> 1,400**.
+- Frame GPU em 1M com locais: mediana **67,560 -> 56,268 -> 74,682**; p95
+  **88,979 -> 57,259 -> 87,629**. Em 10k a mediana sobe **2,317 -> 2,528 -> 2,332**.
+
+**Correção aprovada; gate de custo não promovido.** A CPU deixa de preparar o complemento
+dessas sombras, mas o custo GPU local em 1M aumenta cerca de 5,5 ms nesta rodada e em 10k
+também há overhead. O frame completo oscila entre os braços OFF; não atribuir ganho global
+à máscara de classes nem esconder o escopo local sob o p95 do frame. As rodadas comparam o
+clássico com a implementação atual, não isolam esta fatia contra o indireto anterior.
+
+Memória nominal em 1M permanece igual: Sun **54.002.020 B** DEFAULT, **18.001.632 B** staging,
+**24.628 B** uploads auxiliares, **1.536 B** readback; Local **49.502.020 B** DEFAULT,
+**18.001.632 B** staging, **119.860 B** uploads auxiliares, **7.488 B** readback. O custo com
+alinhamento continua no tracker de VRAM. Os toggles permanecem desligados por default.
