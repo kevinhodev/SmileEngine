@@ -1581,6 +1581,8 @@ namespace Smile {
             // Publica descritores das colunas e o CBV de view do passe. Falso = caminho classico
             // inteiro, e nenhuma constante foi escrita.
             const bool PrepassVsBindless = BeginBindlessTransforms(CommandList, FrameSlot);
+            const auto DepthBatches = PipelineState.IndirectBatches(Modes.GeometricNormalWillRun ?
+                EMainViewIndirectPass::DepthNormal : EMainViewIndirectPass::DepthOnly);
             if (Modes.GeometricNormalWillRun) {
                 FBarrierBatch Batch;
                 Batch.TransitionTracked(Targets.NormalBuffer.Get(), Targets.NormalBufferState,
@@ -1603,15 +1605,15 @@ namespace Smile {
                 FGpuScope Scope(Backend->DirectProfiler, CommandList, "Z - opacos");
                 bool IndirectRecorded = false;
                 if (_Ctx.GpuIndirectMainView && PrepassVsBindless) {
+                    FCpuScopeTimer IndirectSubmit(CpuStatsBuilding.SubmitMs);
                     const FGpuIndirectDrawTargets IndirectTargets{
                         PipelineState.IndirectDrawSignature(), IndirectMainView.IndirectArgs(),
                         IndirectMainView.DrawCounts()
                     };
                     u32 Calls = 0;
-                    const u32 Result = GpuRecordIndirectDraws(
-                        CommandList, IndirectMainView.Layout(),
-                        GpuPipelineClassOpaqueOneSided, IndirectMainView.PoolViews(), IndirectTargets,
-                        Calls);
+                    const u32 Result = GpuRecordIndirectBatches(
+                        CommandList, IndirectMainView.Layout(), IndirectMainView.PoolViews(), IndirectTargets,
+                        std::span(DepthBatches).first(1), kGpuIndirectOpaqueClasses, Calls);
                     if (Result == GpuIndirectRecordOk) {
                         CpuStatsBuilding.Pass(ESubmitPass::ZPrepassOpaque).IndirectCalls += Calls;
                         IndirectRecorded = true;
@@ -1649,6 +1651,17 @@ namespace Smile {
                                                     : PipelineState.PSODepthOnlyMasked()));
             {
                 FGpuScope Scope(Backend->DirectProfiler, CommandList, "Z - mascarados");
+                bool IndirectRecorded = false;
+                if (_Ctx.GpuIndirectMainView && MaskedVsBindless) {
+                    FCpuScopeTimer IndirectSubmit(CpuStatsBuilding.SubmitMs);
+                    const FGpuIndirectDrawTargets IndirectTargets{PipelineState.IndirectDrawSignature(),
+                        IndirectMainView.IndirectArgs(), IndirectMainView.DrawCounts()};
+                    u32 Calls = 0;
+                    IndirectRecorded = GpuRecordIndirectBatches(CommandList, IndirectMainView.Layout(),
+                        IndirectMainView.PoolViews(), IndirectTargets, std::span(DepthBatches).subspan(1),
+                        kGpuIndirectRasterClasses & ~kGpuIndirectOpaqueClasses, Calls) == GpuIndirectRecordOk;
+                    if (IndirectRecorded) CpuStatsBuilding.Pass(ESubmitPass::ZPrepassMasked).IndirectCalls += Calls;
+                }
                 FDrawSubmitCache Submit;
                 Submit.Stats             = &CpuStatsBuilding.Pass(ESubmitPass::ZPrepassMasked);
                 Submit.Bindless          = MaskedBindless;
@@ -1656,7 +1669,7 @@ namespace Smile {
                 SetupTransformBinding(Submit, MaskedVsBindless, ObjectCBBase);
                 FCpuScopeTimer SubmitTimer(CpuStatsBuilding.SubmitMs);
                 const auto& CpuVisible =
-                    _Ctx.GpuIndirectMainView ? _Ctx.CpuFallback : VisibleScratch;
+                    IndirectRecorded ? _Ctx.CpuFallback : VisibleScratch;
                 for (const FVisibleItem& V : CpuVisible) {
                     ++Submit.Stats->Considered;
                     if (V.Mat->Blend) continue;
@@ -1710,12 +1723,14 @@ namespace Smile {
 
         if (_Ctx.GpuCulling && HiZ.IsReady() && UseOcclusionCulling) {
             FGpuScope Scope(Backend->DirectProfiler, CommandList, "GPU culling - late");
-            const FGpuIndirectPassSignature Pass{ PipelineState.IndirectDrawSignature(),
-                                                  GpuPipelineClassOpaqueOneSided };
+            const FGpuIndirectPassSignature Passes[]{
+                {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueOneSided},
+                {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueTwoSided},
+                {PipelineState.IndirectDrawSignature(), GpuPipelineClassMasked}};
             const FGpuMainViewCull Cull{ Vw.ViewProjection, UseFrustumCulling, true,
                 RenderWidth(), RenderHeight(), HiZ.MipCount(), HiZ.ChainSRVSlot() };
             const u32 Result = IndirectMainView.Record(CommandList, FrameSlot, Backend->SRVHeap,
-                MaterialTable, MeshTable, InstanceTable, std::span(&Pass, 1), &Cull, true);
+                MaterialTable, MeshTable, InstanceTable, Passes, &Cull, true);
             // A refused late chain leaves the conservative depth stream intact.
             if (Result != GpuMainViewOk) LogError("GPU late culling refused; using depth stream");
         }
@@ -1806,16 +1821,16 @@ namespace Smile {
 
                 bool IndirectRecorded = false;
                 if (_Ctx.GpuIndirectMainView && GBufferVsBindless) {
-                    CommandList->SetPipelineState(PipelineState.PSOGBufferVsBindless());
+                    FCpuScopeTimer IndirectSubmit(CpuStatsBuilding.SubmitMs);
                     const FGpuIndirectDrawTargets IndirectTargets{
                         PipelineState.IndirectDrawSignature(), IndirectMainView.IndirectArgs(),
                         IndirectMainView.DrawCounts()
                     };
                     u32 Calls = 0;
-                    const u32 Result = GpuRecordIndirectDraws(
-                        CommandList, IndirectMainView.Layout(),
-                        GpuPipelineClassOpaqueOneSided, IndirectMainView.PoolViews(), IndirectTargets,
-                        Calls);
+                    const auto Batches = PipelineState.IndirectBatches(EMainViewIndirectPass::GBuffer);
+                    const u32 Result = GpuRecordIndirectBatches(
+                        CommandList, IndirectMainView.Layout(), IndirectMainView.PoolViews(), IndirectTargets,
+                        Batches, IndirectMainView.PipelineClasses(), Calls);
                     if (Result == GpuIndirectRecordOk) {
                         CpuStatsBuilding.Pass(ESubmitPass::GBuffer).IndirectCalls += Calls;
                         IndirectRecorded = true;
@@ -2303,7 +2318,7 @@ namespace Smile {
                         Meta.MaterialId < PublishedMaterials.size() && Meta.MeshId < PublishedMeshes.size()) {
                         const auto Class = PublishedMaterials[Meta.MaterialId].PipelineClass;
                         const auto Flags = PublishedMeshes[Meta.MeshId].Flags;
-                        Eligible = GpuIndirectEligible(Class, Flags);
+                        Eligible = GpuIndirectEligible(Class, Flags, IndirectMainView.PipelineClasses());
                         ShadowEligible = GpuIndirectEligible(Class, Flags, kGpuIndirectRasterClasses);
                     }
                 }

@@ -926,6 +926,7 @@ namespace Smile {
                                    "vale mais para a lista do frame");
 
         bool IndirectActive = false;
+        u32 IndirectConsumerReason = GpuIndirectRecordOk;
         ObjectPicker.Tick();
 
         IUpscaler* ActiveUp = ActiveUpscaler();
@@ -935,10 +936,10 @@ namespace Smile {
         if (IndirectPrepared) {
             FGpuScope IndirectScope(Backend->DirectProfiler, Backend->DirectQueue.List(),
                                     "GPU main-view stream - depth");
-            const FGpuIndirectPassSignature MainViewPass{
-                PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueOneSided
-            };
-            const std::span<const FGpuIndirectPassSignature> IndirectPasses(&MainViewPass, 1u);
+            const FGpuIndirectPassSignature IndirectPasses[]{
+                {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueOneSided},
+                {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueTwoSided},
+                {PipelineState.IndirectDrawSignature(), GpuPipelineClassMasked}};
             const FGpuMainViewCull Cull{ Vw.ViewProjection, UseFrustumCulling, false,
                 RenderWidth(), RenderHeight(), 0u, 0xFFFFFFFFu };
             IndirectActive =
@@ -947,6 +948,22 @@ namespace Smile {
                                         MaterialTable, MeshTable, InstanceTable, IndirectPasses,
                                         UseGpuCulling ? &Cull : nullptr) ==
                 GpuMainViewOk;
+            if (IndirectActive) {
+                const FGpuIndirectDrawTargets DrawTargets{PipelineState.IndirectDrawSignature(),
+                    IndirectMainView.IndirectArgs(), IndirectMainView.DrawCounts()};
+                const auto Depth = PipelineState.IndirectBatches(Modes.GeometricNormalWillRun ?
+                    EMainViewIndirectPass::DepthNormal : EMainViewIndirectPass::DepthOnly);
+                const auto Geometry = PipelineState.IndirectBatches(EMainViewIndirectPass::GBuffer);
+                // Before BuildDrawLists can omit GPU-owned objects. A failed consumer leaves
+                // both passes on the full CPU list; no partial draw/fallback or readback routing.
+                IndirectConsumerReason = GpuIndirectBatchesPreflight(IndirectMainView.Layout(),
+                    IndirectMainView.PoolViews(), DrawTargets, Depth, IndirectMainView.PipelineClasses());
+                if (IndirectConsumerReason == GpuIndirectRecordOk)
+                    IndirectConsumerReason = GpuIndirectBatchesPreflight(IndirectMainView.Layout(),
+                        IndirectMainView.PoolViews(), DrawTargets, Geometry, IndirectMainView.PipelineClasses());
+                IndirectActive = IndirectConsumerReason == GpuIndirectRecordOk;
+                if (!IndirectActive) LogError("main-view indirect consumer preflight refused; using CPU lists");
+            }
         }
 
         // FFrameModes deriva desta unica politica efetiva do frame.
@@ -1167,8 +1184,10 @@ namespace Smile {
         const FGpuMainViewGpuCounters& IndirectGpu = IndirectMainView.LastGpuCounters();
         CpuStatsBuilding.GpuIndirectMainViewActive = IndirectActive;
         CpuStatsBuilding.GpuIndirectChainsRecorded = IndirectStats.ChainsRecorded;
-        CpuStatsBuilding.GpuIndirectLastReason     = IndirectStats.LastReason;
-        CpuStatsBuilding.GpuIndirectLastDetail     = IndirectStats.LastDetail;
+        CpuStatsBuilding.GpuIndirectLastReason     = IndirectConsumerReason != GpuIndirectRecordOk ?
+            GpuMainViewRecordRefused : IndirectStats.LastReason;
+        CpuStatsBuilding.GpuIndirectLastDetail     = IndirectConsumerReason != GpuIndirectRecordOk ?
+            IndirectConsumerReason : IndirectStats.LastDetail;
         CpuStatsBuilding.GpuIndirectOutputs        = IndirectStats.Outputs;
         CpuStatsBuilding.GpuIndirectCommands       = IndirectStats.Commands;
         CpuStatsBuilding.GpuIndirectCountersValid  = IndirectGpu.Valid;

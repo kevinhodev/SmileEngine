@@ -1,8 +1,9 @@
 # Fase 7 — streams de sombras e classes restantes
 
 Estado em 2026-11-03: **em implementação; não promovível**. CSM e sombras locais suportam
-casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`; o main view ainda usa somente a primeira
-classe. A primeira fatia descrita abaixo migrou somente os opacos. O toggle `gpuIndirectSun` nasce
+casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
+classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
+os opacos. O toggle `gpuIndirectSun` nasce
 desligado, independente de `gpuIndirectMainView`, exigindo os mesmos materiais/transforms
 bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no histórico até
 `8675bc5`; esta fatia não altera bake, sidecar nem travessia de alpha.
@@ -574,7 +575,8 @@ bank aumenta nesta fatia, e os buffers de argumentos continuam compartilhados en
 
 As duas classes opacas usam a PSO sem pixel shader. A masked usa a PSO existente de alpha-clip,
 com o material recebido pela command signature. Ambas preservam `CULL_NONE`, política dos
-casters de sombras. O main view ainda mantém masked/two-sided no complemento CPU.
+casters de sombras. Nessa fatia o main view ainda mantinha masked/two-sided no complemento CPU;
+a continuação abaixo registra sua migração.
 
 `GpuRecordIndirectBatches` valida o conjunto completo de classes, PSOs e views de pools antes
 da primeira chamada. PSO ausente, classe duplicada/Blend ou consumidor faltante recusam tudo;
@@ -666,3 +668,58 @@ Memória nominal em 1M permanece igual: Sun **54.002.020 B** DEFAULT, **18.001.6
 **24.628 B** uploads auxiliares, **1.536 B** readback; Local **49.502.020 B** DEFAULT,
 **18.001.632 B** staging, **119.860 B** uploads auxiliares, **7.488 B** readback. O custo com
 alinhamento continua no tracker de VRAM. Os toggles permanecem desligados por default.
+
+## Três classes raster no main view — 2026-11-03
+
+O owner principal agora usa a mesma máscara raster das sombras. O prepass preserva seus
+escopos: `OpaqueOneSided` vai à família cull-back; `OpaqueTwoSided` e `Masked` vão à família
+cull-none com PS de material (o alpha-clip só roda quando a linha pede). Há variantes tanto
+depth-only quanto depth-normal. O G-buffer usa cull-back para a primeira classe e a família
+two-sided existente para as outras duas, incluindo seu depth compare original. Nenhum corpo
+de shader, formato de tabela, signature ou buffer novo foi criado.
+
+`FPipelineState::IndirectBatches` é a única seleção das PSOs para a validação e os draws.
+O frame confere as duas famílias consumidoras antes do `BuildDrawLists`: uma recusa mantém
+as listas CPU completas, publica `RecordRefused`/detalhe e grava log. Só então pode dispensar
+os objetos elegíveis na lista de visibilidade CPU. Os draws também validam seus subconjuntos
+antes da primeira chamada; os caches CPU seguintes continuam vazios após o reset das root
+constants do indireto.
+
+A cadeia late do HZB agora declara os três consumidores. Seu culling conservador usa o depth
+que já inclui os recortes; recusa continua preservando o stream de depth. `Blend` e malhas
+bloqueadas pelo contrato mantêm o complemento CPU, usando a mesma imagem publicada do
+classify. A ordenação do G-buffer fica restrita a esse complemento; transparência preserva
+seu caminho ordenado.
+
+`SubmitMs` passa a incluir o custo CPU da gravação das chamadas indiretas do main view, além
+dos laços CPU existentes. Os timers das três gravações ficam separados do sort e do compute.
+Antes essas chamadas estavam fora do timer; comparar o valor histórico exige considerar
+essa mudança de cobertura. A preparação geral da cena continua sendo um laço CPU.
+
+O teste de renderer lê de volta **seis recursos**: depth, G-buffer A/B/C, normal do prepass e
+velocity. Os cards têm cores/metallic/roughness distintos, metade de alpha transparente e OMM
+válido. O baseline exige pixels de cada classe, e vê o verso de two-sided/masked enquanto
+o opaco one-sided desaparece. OFF -> ON -> OFF é byte a byte idêntico com AO ligado/desligado
+e GPU culling ligado/desligado. O Blend fica visível, fora do G-buffer e desenhado uma vez
+na CPU. Todos os três passes migrados têm zero draws CPU duplicados.
+
+Desligar alpha-test aumenta os pixels de material e preenche o depth; restaurá-lo recupera
+os recursos originais. Outro A/B move o card masked a partir do mesmo estado publicado:
+exige velocity não zero no clássico e igualdade completa com o indireto, evitando uma
+comparação vazia de dois frames já assentados.
+
+Oito negativos temporários, restaurados: owner voltando à máscara opaca; complemento CPU
+antigo; masked usando PSO opaca no depth; two-sided ou masked usando cull-back no G-buffer;
+variante normal trocada por depth-only; late HZB declarando só uma classe; e lote two-sided
+omitido no prepass. Os casos de PSO/normal/lote são detectados pelo readback real dos recursos.
+
+Ferramentas versionadas: `npm run validate:gpu-driven:phase7-main`, com `-- --1m` para os dois
+bookmarks da sintética; `compare-gpu-driven-phase7-main.py`; wrapper awake aceitando `main`.
+A ferramenta mede OFF/ON/OFF com CPU culling e um braço adicional com GPU culling, verifica
+os três passes por amostra, o manifesto efetivo e logs não vazios. GI, ReSTIR DI e CSM ficam
+desligados. A comparação do braço adicional usa os mesmos limites OFF/OFF existentes.
+
+Build Release completo e suíte **72/72**; editor Debug compila e os cinco testes afetados passam
+(6/6 incluindo o fixture). Os oito negativos foram repetidos com o Blend visível, restaurados
+e seguidos dessas verificações. Sintaxe Node/Python das ferramentas conferida. A evidência de
+runtime e o custo desta continuação são registrados abaixo, sem promover o gate da fase.

@@ -126,8 +126,8 @@ namespace Smile {
     // precedencia derrubam. A classificacao aqui e mais EXPLICITA que a ordenacao atual, nao
     // diferente dela.
     //
-    // O main view ainda usa esse default. Os owners de sombras optam explicitamente pelas tres
-    // classes raster; Blend nunca entra, pois transparencia segue ordenada na CPU. A mesma
+    // O default conserva a politica da Fase 5 para chamadores/probes antigos. Main view e
+    // sombras optam explicitamente pelas tres classes raster; Blend nunca entra. A mesma
     // mascara participa do layout, do classify/scatter e do complemento CPU de cada consumidor.
     //
     // Predicado UNICO para que o classify e o contador de fallback nao possam discordar sobre quem

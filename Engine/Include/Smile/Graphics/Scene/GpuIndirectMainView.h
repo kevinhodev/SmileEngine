@@ -9,9 +9,9 @@
 // ganham um dono de producao: UM conjunto de buffers DEFAULT, staging, cbuffers, tabelas de descritores e
 // readbacks por frame slot, e a gravacao da cadeia inteira na lista da fila direta.
 //
-// O z-prepass opaco e o G-buffer consomem a saida. Masked, two-sided, blend e linhas de malha
-// bloqueadas continuam no fallback CPU; os dois bracos usam `GpuIndirectEligible` sobre a mesma
-// imagem publicada das tabelas.
+// Os dois ramos do z-prepass e o G-buffer consomem a saida. Na Fase 7 o renderer escolhe as tres
+// classes raster; Blend e linhas de malha bloqueadas continuam no fallback CPU. Os dois bracos
+// usam `GpuIndirectEligible` com a mesma mascara sobre a mesma imagem publicada das tabelas.
 //
 // ==============================================================================================
 // DUAS FASES, como a publicacao das tabelas

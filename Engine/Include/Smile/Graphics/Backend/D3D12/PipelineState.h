@@ -4,9 +4,12 @@
 #include "Smile/Core/Types.h"
 #include "Smile/Graphics/Renderer/RenderPass.h"
 #include "Smile/Graphics/Scene/GpuIndirectDraw.h"
+#include "Smile/Graphics/Scene/GpuIndirectRecord.h"
+#include <array>
 
 namespace Smile {
     class FTextureSRVHeap;
+    enum class EMainViewIndirectPass : u8 { DepthOnly, DepthNormal, GBuffer };
 
     class FPipelineState : public FPipelineOwner {
     public:
@@ -23,6 +26,21 @@ namespace Smile {
         void RecreatePSO(ID3D12Device* Device);
 
         ID3D12RootSignature* GetRootSignature() const { return RootSignature.Get(); }
+
+        // One mapping for the frame's preflight and the actual draws. Two-sided opaque uses
+        // the cull-none prepass PS (AlphaTest=false); masked also clips. G-buffer shares its
+        // cull-none family for both, just as the classic raster does.
+        std::array<FGpuIndirectPipeline, 3> IndirectBatches(EMainViewIndirectPass Pass) const {
+            if (Pass == EMainViewIndirectPass::GBuffer)
+                return {{{GpuPipelineClassOpaqueOneSided, PipelineStateGBufferVsBindless.Get()},
+                         {GpuPipelineClassOpaqueTwoSided, PipelineStateGBufferTwoSidedVsBindless.Get()},
+                         {GpuPipelineClassMasked, PipelineStateGBufferTwoSidedVsBindless.Get()}}};
+            const bool Normal = Pass == EMainViewIndirectPass::DepthNormal;
+            auto* Opaque = Normal ? PipelineStateDepthNormalVsBindless.Get() : PipelineStateDepthOnlyVsBindless.Get();
+            auto* Masked = Normal ? PipelineStateDepthNormalMaskedVsBindless.Get() : PipelineStateDepthOnlyMaskedVsBindless.Get();
+            return {{{GpuPipelineClassOpaqueOneSided, Opaque},
+                     {GpuPipelineClassOpaqueTwoSided, Masked}, {GpuPipelineClassMasked, Masked}}};
+        }
 
         // Amarra o heap de descritores e a root signature do raster, NESTA ORDEM.
         //

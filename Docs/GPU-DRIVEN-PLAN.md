@@ -1747,8 +1747,9 @@ comportamento conservador.
 > planos/mobilidade/tamanho por view, preservando o repouso do cache estático. O culling das
 > cascatas ainda percorre os candidatos separadamente; pass masks globais seguem pendentes.
 > Em 2026-11-03, CSM e spot/point também recebem classes masked/two-sided, com PSO de alpha-clip
-> própria e preflight de todas as classes antes do primeiro draw. O main view ainda só migrou
-> opaque one-sided. Pass masks globais, classes restantes no main view e promoção de custo
+> própria e preflight de todas as classes antes do primeiro draw. A continuação migra as três
+> classes raster também no main view, preservando os ramos depth-only/depth-normal e o late HZB.
+> Blend continua na CPU. Pass masks globais, fallback por motivo e promoção de custo
 > continuam pendentes. Contratos,
 > evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 

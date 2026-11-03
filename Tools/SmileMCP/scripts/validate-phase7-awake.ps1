@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('sun', 'local')][string]$Pass = 'local',
+    [ValidateSet('sun', 'local', 'main')][string]$Pass = 'local',
     [switch]$Scale1M
 )
 

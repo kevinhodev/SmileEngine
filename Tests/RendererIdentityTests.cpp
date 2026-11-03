@@ -115,7 +115,7 @@ namespace Smile {
             return Out;
         }
         static void ResetLocalSlots(Renderer& R) { Drain(R); R.LocalShadows.ResetSlots(); }
-        struct FAlphaCards { FMaterial* Masked; u64 BlendId; };
+        struct FAlphaCards { FMaterial* Masked; u64 BlendId; u64 MaskedId; };
         static FAlphaCards InstallAlphaCards(Renderer& R, const Vec3& Center) {
             Drain(R);
             auto& Scene = R.SceneState->Scene;
@@ -141,6 +141,9 @@ namespace Smile {
                 Mat->TwoSided = Class == 1;
                 Mat->Blend = Class == 3;
                 Mat->Constants.AlphaTest = Class == 2;
+                Mat->Constants.BaseColorFactor = {0.2f + Class*0.2f, 0.8f - Class*0.1f, 0.3f, 1};
+                Mat->Constants.MetallicFactor = 0.2f + Class*0.2f;
+                Mat->Constants.RoughnessFactor = 0.3f + Class*0.1f;
                 if (Class == 2) Mat->Albedo = TexturePtr;
                 Mat->Finalize(R.Backend->Device.Native(), R.Backend->SRVHeap);
                 FRenderable Item;
@@ -157,6 +160,7 @@ namespace Smile {
                     Out.Masked = Mat.get();
                 }
                 const u64 Id = Scene.AddRenderable(Item).Id;
+                if (Class == 2) Out.MaskedId = Id;
                 if (Class == 3) Out.BlendId = Id;
                 R.ImportedMaterials.push_back(std::move(Mat));
             }
@@ -165,6 +169,59 @@ namespace Smile {
             // just as in a production scene rebuild. Reusing the old GI bindings is a device fault.
             R.SetupGIForScene(R.SceneState->BoundsMin, R.SceneState->BoundsMax);
             R.Settings().NotifySceneStructureChanged();
+            return Out;
+        }
+        // Depth, the three canonical G-buffer RTs, prepass normal and velocity. Read actual
+        // resources rather than final lighting/TAA, whose histories vary between A/B frames.
+        static std::array<std::vector<u32>,6> MainGeometry(Renderer& R) {
+            Drain(R);
+            auto Hr = [](HRESULT H) { if(FAILED(H)) throw std::runtime_error("main geometry readback failed"); };
+            auto* Device = R.Backend->Device.Native();
+            ID3D12Resource* Resources[]{R.Targets.DepthBuffer.Get(), R.GBuffer.Resource(0),
+                R.GBuffer.Resource(1), R.GBuffer.Resource(2), R.Targets.NormalBuffer.Get(),
+                R.Targets.VelocityBuffer.Get()};
+            const D3D12_RESOURCE_STATES States[]{D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COMMON,
+                R.Targets.NormalBufferState,R.Targets.VelocityState};
+            std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,6> Readbacks;
+            std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT,6> Layouts{};
+            std::array<UINT64,6> Sizes{};
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> Allocator;
+            Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> List;
+            Hr(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&Allocator)));
+            Hr(Device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,Allocator.Get(),nullptr,IID_PPV_ARGS(&List)));
+            auto Transition = [&](u32 I,bool Restore) {
+                D3D12_RESOURCE_BARRIER B{}; B.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                B.Transition={Resources[I],D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                    States[I],D3D12_RESOURCE_STATE_COPY_SOURCE};
+                if(Restore) std::swap(B.Transition.StateBefore,B.Transition.StateAfter);
+                if(B.Transition.StateBefore!=B.Transition.StateAfter) List->ResourceBarrier(1,&B);
+            };
+            R.GBuffer.TransitionToRead(List.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE);
+            for(u32 I: {0u,4u,5u}) Transition(I,false);
+            for(u32 I=0;I<6;++I) {
+                const auto Desc=Resources[I]->GetDesc(); UINT64 RowBytes=0;
+                Device->GetCopyableFootprints(&Desc,0,1,0,&Layouts[I],nullptr,&RowBytes,&Sizes[I]);
+                if(RowBytes!=Desc.Width*sizeof(u32)) throw std::runtime_error("main geometry fixture needs four-byte texels");
+                Readbacks[I]=GpuResources::CreateReadbackBuffer(Device,Sizes[I]);
+                D3D12_TEXTURE_COPY_LOCATION Dst{},Src{};
+                Dst.pResource=Readbacks[I].Get();Dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;Dst.PlacedFootprint=Layouts[I];
+                Src.pResource=Resources[I];Src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                List->CopyTextureRegion(&Dst,0,0,0,&Src,nullptr);
+            }
+            R.GBuffer.TransitionToRead(List.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            for(u32 I: {0u,4u,5u}) Transition(I,true);
+            Hr(List->Close());ID3D12CommandList* Lists[]{List.Get()};R.Backend->DirectQueue.ExecuteAndSync(Lists,1);
+            std::array<std::vector<u32>,6> Out;
+            for(u32 I=0;I<6;++I) {
+                const auto Desc=Resources[I]->GetDesc();Out[I].resize(static_cast<size_t>(Desc.Width)*Desc.Height);
+                void* Data=nullptr; const D3D12_RANGE Range{0,static_cast<SIZE_T>(Sizes[I])};
+                Hr(Readbacks[I]->Map(0,&Range,&Data));
+                for(u32 Y=0;Y<Desc.Height;++Y) std::memcpy(Out[I].data()+Y*Desc.Width,
+                    static_cast<const u8*>(Data)+Layouts[I].Offset+Y*Layouts[I].Footprint.RowPitch,
+                    static_cast<size_t>(Desc.Width)*sizeof(u32));
+                const D3D12_RANGE Empty{};Readbacks[I]->Unmap(0,&Empty);
+            }
             return Out;
         }
         static FGpuMainViewStats LocalStreamStats(const Renderer& R) { return R.IndirectLocal.Stats(); }
@@ -643,7 +700,8 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(Settings.GetGpuCulling(), "GPU culling unavailable on capable test device");
             Frames(R, 6);
             Require(R.CpuStats().GpuIndirectMainViewActive && R.CpuStats().GpuIndirectCountersValid &&
-                        R.CpuStats().GpuIndirectStatus == 1 && R.CpuStats().GpuIndirectGpuReason == 0,
+                        R.CpuStats().GpuIndirectStatus == 1 && R.CpuStats().GpuIndirectGpuReason == 0 &&
+                        R.CpuStats().GpuIndirectLastReason == 0,
                     "GPU culling failed in actual renderer");
             Require(PickAt(SkewX, SkewY) == HitId,
                     "GPU culling changed selected transformed object's identity");
@@ -665,11 +723,9 @@ int wmain(int Argc, wchar_t** Argv) try {
             Settings.SetFrustumCulling(false);
             Settings.SetOcclusionCulling(false);
             Frames(R, 4);
-            u32 MainExceptions = 0;
-            for (const auto& Item : Scene.Renderables())
-                if (Item.Visible && !Item.RaytracingOnly && Item.Mesh && Item.Mesh->IsValid() &&
-                    Item.Material && !Item.Material->Blend && Item.Material->IsTwoSidedForRT()) ++MainExceptions;
-            Require(R.CpuStats().Pass(ESubmitPass::GBuffer).Draws == MainExceptions,
+            Require(R.CpuStats().Pass(ESubmitPass::GBuffer).Draws == 0 &&
+                R.CpuStats().Pass(ESubmitPass::ZPrepassMasked).Draws == 0 &&
+                R.CpuStats().Pass(ESubmitPass::ZPrepassMasked).IndirectCalls > 0,
                 "main indirect path duplicated eligible objects while sun stream was off");
             Settings.SetFrustumCulling(FrustumWas);
             Settings.SetOcclusionCulling(OcclusionWas);
@@ -904,6 +960,73 @@ int wmain(int Argc, wchar_t** Argv) try {
                 FRendererIdentityTestAccess::LocalDepth(R)==AlphaLocal,
                 "Blend material incorrectly cast a shadow");
             Settings.SetGpuIndirectSun(false); Settings.SetGpuIndirectLocal(false);
+
+            Settings.SetUseGI(false); Settings.SetUseReflections(false); Settings.SetUseReSTIRDI(false);
+            Settings.SetFrustumCulling(true); Settings.SetOcclusionCulling(true);
+            Scene.Renderables()[Scene.IndexOfRenderable(Cards.BlendId)].Visible=true;
+            Scene.BumpStaticCastersVersion(static_cast<u32>(Scene.IndexOfRenderable(Cards.BlendId)));
+            auto MetalPixels = [](const auto& Geometry,u32 Metal) {
+                return std::count_if(Geometry[3].begin(),Geometry[3].end(),
+                    [=](u32 P){return (P&255u)==Metal;});
+            };
+            for(bool Back: {false,true}) {
+                R.SetCameraPose(Center+Vec3{0,Back?-12.0f:16.0f,-26},Back?25.0f:-25.0f,0);
+                for(bool Normal: {false,true}) {
+                    Settings.SetUseAO(Normal);
+                    for(bool Cull: {false,true}) {
+                        Settings.SetGpuCulling(Cull); Settings.SetGpuIndirectMainView(false); Frames(R,4);
+                        const auto Classic = FRendererIdentityTestAccess::MainGeometry(R);
+                        Require(MetalPixels(Classic,102)>0 && MetalPixels(Classic,153)>0 &&
+                            (Back ? MetalPixels(Classic,51)==0 : MetalPixels(Classic,51)>0),
+                            "main geometry fixture must see both two-sided classes and cull only the opaque back face");
+                        Require(MetalPixels(Classic,204)==0,"Blend entered the G-buffer fixture");
+                        Settings.SetGpuIndirectMainView(true); Frames(R,6);
+                        Require(R.CpuStats().GpuIndirectMainViewActive && R.CpuStats().GpuIndirectStatus==1 &&
+                            R.CpuStats().GpuIndirectGpuReason==0 && R.CpuStats().GpuIndirectLastReason==0 &&
+                            R.CpuStats().Pass(ESubmitPass::ZPrepassOpaque).Draws==0 &&
+                            R.CpuStats().Pass(ESubmitPass::ZPrepassMasked).Draws==0 &&
+                            R.CpuStats().Pass(ESubmitPass::GBuffer).Draws==0 &&
+                            R.CpuStats().Pass(ESubmitPass::Translucent).Draws==1 &&
+                            R.CpuStats().Pass(ESubmitPass::ZPrepassMasked).IndirectCalls>0,
+                            "main geometry must emit all three classes with no duplicated CPU draws");
+                        Require(FRendererIdentityTestAccess::MainGeometry(R)==Classic,
+                            "main indirect depth/G-buffer/normal/velocity differs for real alpha or back faces");
+                        Settings.SetGpuIndirectMainView(false); Frames(R,4);
+                        Require(FRendererIdentityTestAccess::MainGeometry(R)==Classic,
+                            "returning to classic main geometry changed the alpha-card baseline");
+                    }
+                }
+            }
+            R.SetCameraPose(Center+Vec3{0,16,-26},-25,0);
+            Settings.SetUseAO(true); Settings.SetGpuCulling(true);
+            Settings.SetGpuIndirectMainView(true); Frames(R,6);
+            const auto CutoutMain = FRendererIdentityTestAccess::MainGeometry(R);
+            Cards.Masked->Constants.AlphaTest=0; Cards.Masked->UpdateConstants();
+            Settings.NotifyMaterialRTStateChanged(); Frames(R,6);
+            const auto FilledMain = FRendererIdentityTestAccess::MainGeometry(R);
+            Require(FilledMain[0]!=CutoutMain[0] && MetalPixels(FilledMain,153)>MetalPixels(CutoutMain,153),
+                "main alpha control must fill transparent depth and material pixels");
+            Cards.Masked->Constants.AlphaTest=1; Cards.Masked->UpdateConstants();
+            Settings.NotifyMaterialRTStateChanged(); Frames(R,6);
+            Require(FRendererIdentityTestAccess::MainGeometry(R)==CutoutMain,
+                "main class change did not restore the masked material and depth");
+
+            auto& MovingCard = Scene.Renderables()[Scene.IndexOfRenderable(Cards.MaskedId)];
+            const Vec3 CardPosition = MovingCard.Transform.Position;
+            auto MoveCard = [&](f32 Delta) {
+                MovingCard.Transform.Position = CardPosition+Vec3{Delta,0,0}; MovingCard.RefreshWorldBounds();
+                Scene.BumpTransformsVersion(static_cast<u32>(Scene.IndexOfRenderable(Cards.MaskedId)));
+            };
+            Settings.SetGpuIndirectMainView(false); Frames(R,4);
+            MoveCard(1.0f); Frames(R,1);
+            const auto ClassicMoving = FRendererIdentityTestAccess::MainGeometry(R);
+            Require(std::any_of(ClassicMoving[5].begin(),ClassicMoving[5].end(),[](u32 P){return P!=0;}),
+                "moving masked card must produce a nonzero velocity reference");
+            MoveCard(0); Frames(R,4); Settings.SetGpuIndirectMainView(true); Frames(R,4);
+            MoveCard(1.0f); Frames(R,1);
+            Require(FRendererIdentityTestAccess::MainGeometry(R)==ClassicMoving,
+                "moving masked card changed indirect transforms or motion vectors");
+            Settings.SetGpuIndirectMainView(false); Settings.SetGpuCulling(false);
 
             Settings.SetBindlessTransforms(false);
             Settings.SetBindlessMaterials(false);
