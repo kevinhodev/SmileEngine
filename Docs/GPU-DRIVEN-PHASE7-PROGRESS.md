@@ -851,3 +851,50 @@ os três testes afetados passam (4/4 com fixture). `git diff --check` limpo. A c
 runtime usa o binário de referência anterior (`4be1ae0`) e o desta fatia nas mesmas cenas,
 além dos controles CPU. O swap ocorre só com editor fechado e preserva/restaura o executável
 atual; o binário de referência foi copiado e hasheado antes do primeiro build desta fatia.
+
+### Comparação na GPU: referência e máscara compartilhada
+
+Ensaios em 03/11/2026, aproximadamente 21:02–21:10 (America/Sao_Paulo): referência limpa
+`4be1ae0` e implementação limpa `d60e30b`. Cada braço tem 16 frames CPU e GPU distintos.
+Os cinco manifestos de cada cena conferem entre versões: câmera, dimensões, iluminação,
+TAA/denoiser, warmup/fase temporal e toggles efetivos. GI e ReSTIR DI desligados; main view
+indireto com GPU culling ligado. O CSM sem cache é medido OFF-A → ON → OFF-B; cache ligado
+e CSM desligado são controles separados. Houve somente um editor por execução, sem builds
+ou testes concorrentes; ambos os logs ficaram sem erros. O executável atual foi restaurado
+e seu SHA-256 confere com a cópia feita antes do ensaio de referência. Editor fechado ao fim.
+
+Relatórios locais (mais os respectivos `-compared.json`):
+
+- Referência: `build/bin/Release/Captures/Validation/phase7-sun/phase7-sun-2026-11-04T00-05-48-485Z.json`.
+- Atual: `build/bin/Release/Captures/Validation/phase7-sun/phase7-sun-2026-11-04T00-10-26-920Z.json`.
+
+O comparador passou nas duas versões, incluindo cache e controle negativo sem CSM. Na Emerald
+atual, ON contra a média OFF difere em 0,00000246 níveis RGB em média, máximo 1; cache contra
+sem cache é exato. Em 1M, as médias são 0,000951 e 0,000603, respectivamente, máximo 38;
+10 e 11 pixels passam de cinco níveis. Desligar o CSM muda 22,00% dos pixels da Emerald e
+83,93% de 1M acima de cinco níveis: a sombra sob teste efetivamente contribui à imagem.
+
+CSM agregado ON, referência → atual, em ms:
+
+- Emerald: mediana **4,7913 → 4,7831**; p95 **5,2567 → 4,7887**.
+- 1M: mediana **27,4964 → 27,1775**; p95 **33,2114 → 31,4854**.
+- Frame GPU ON: Emerald **11,9352 → 11,8932**; 1M **43,7243 → 43,4012** (medianas).
+
+A redução observada de 0,319 ms em 1M é pequena diante da variação das amostras; este ensaio
+não demonstra um ganho estatístico grande. A redução de trabalho tem prova isolada nas
+invocações do teste. A construção compartilhada é cobrada na primeira cascata ativa, então
+o comparável é o agregado CSM, não cada cascata separadamente. O cache em repouso continua
+com mediana zero de CSM e sem novas views indiretas.
+
+Na versão atual, CSM OFF-A / ON / OFF-B em 1M: GPU **44,8369 / 27,1775 / 44,2291 ms**;
+submit CPU **38,1810 / 0,2075 / 38,4292 ms**. O preparo CPU geral continua aproximadamente
+140 ms. As cadeias ON fecharam com motivos CPU/GPU zero e sem complemento CPU. Estes números
+não encerram os gates de custo anteriores: a regressão de sombras locais e o custo da main
+view aberta continuam registrados. GPU-driven permanece opt-in e a fase não é promovida.
+
+Conteúdo do owner Sun em 1M: **58.502.020 B DEFAULT**, **18.001.632 B staging**,
+**25.652 B UPLOAD** e **1.536 B readback**. Contra a referência, o incremento é exatamente
+**4.500.000 B DEFAULT + 1.024 B UPLOAD**, consistente com a capacidade com folga e os dois
+slices do CB. São bytes de conteúdo; o breakdown do tracker responde pelo alinhamento real.
+Não houve aumento do heap global de descritores. Continuam pendentes as máscaras entre
+owners/luzes locais, os diagnósticos de fallback por motivo e os gates de desempenho.
