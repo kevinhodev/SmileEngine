@@ -700,7 +700,7 @@ namespace Smile {
         u32 Calls = 0;
         if (_Indirect && _BindlessTransforms &&
             (_Dynamic ? _Indirect->HasDynamic : _Indirect->HasStatic)) {
-            const auto* Stream = _Indirect->Build(_Cascade, _Dynamic, CullPlanes[_Cascade], MinExtent);
+            const auto* Stream = _Indirect->Build(_Cascade, _Dynamic, CurrentPassMaskPlan_);
             if (Stream) {
                 BindRoot(_CommandList, _SRVHeap, _BindlessMaterials, _MaterialTableSrv,
                          _BindlessTransforms, _TransformTableSrv);
@@ -785,6 +785,18 @@ namespace Smile {
         // alpha-test lendo uma tabela que ninguem publicou.
         const bool BindlessTransforms = _BindlessTransforms && BindlessMaterials &&
             TransformBindlessReady() && _TransformTableSrv != FTextureSRVHeap::kInvalidSlot;
+        CurrentPassMaskPlan_ = {};
+        if (_Indirect) {
+            CurrentPassMaskPlan_.ForcedDynamicSlot = _Indirect->ForcedDynamicSlot;
+            for(u32 C=0;C<kNumCascades;++C) {
+                auto& Volume = CurrentPassMaskPlan_.Cascades[C];
+                std::copy_n(CullPlanes[C],5,Volume.Planes.begin());
+                Volume.MinExtent = MinCasterTexels * (&CPUConstants.CascadeTexelWorld.X)[C];
+                if(_Indirect->HasStatic && (!CacheEnabled || CacheBypass || (StaticRefreshMask & (1u<<C))))
+                    CurrentPassMaskPlan_.ActiveViews |= 1u << (C*2);
+                if(_Indirect->HasDynamic) CurrentPassMaskPlan_.ActiveViews |= 1u << (C*2+1);
+            }
+        }
         for (u32 C = 0; C < kNumCascades; ++C) {
             Stats[C].GpuStatic = Stats[C].GpuDynamic = 0;
             if (_Indirect && _Indirect->Stream) {

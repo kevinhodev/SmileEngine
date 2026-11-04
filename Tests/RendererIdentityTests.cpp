@@ -771,8 +771,9 @@ int wmain(int Argc, wchar_t** Argv) try {
             Frames(R,1);
             const auto SunAfter = FRendererIdentityTestAccess::SunWork(R);
             Require(SunAfter.SunSourceExpansions - SunBefore.SunSourceExpansions == 1 &&
+                SunAfter.SunMaskBuilds - SunBefore.SunMaskBuilds == 1 &&
                 SunAfter.SunViewsCompacted - SunBefore.SunViewsCompacted == 4,
-                "CSM renderer must share one expansion and compact four active static views");
+                "CSM renderer must build one shared pass mask and compact four active static views");
             Require(FRendererIdentityTestAccess::SunSpatialRejected(R) == 0,
                 "CSM classify still receives plane/mobility/size rejections");
             Require(R.CpuStats().Passes[SunPass].IndirectCalls > 0, "sun stream never reached ExecuteIndirect");
@@ -805,6 +806,7 @@ int wmain(int Argc, wchar_t** Argv) try {
                 R.CpuStats().Passes[SunPass].IndirectCalls == 0,
                 "GPU sun stream broke idle static CSM cache");
             Require(FRendererIdentityTestAccess::SunWork(R).SunSourceExpansions == CachedWork.SunSourceExpansions &&
+                FRendererIdentityTestAccess::SunWork(R).SunMaskBuilds == CachedWork.SunMaskBuilds &&
                 FRendererIdentityTestAccess::SunWork(R).SunViewsCompacted == CachedWork.SunViewsCompacted,
                 "sleeping CSM cache still expands or compacts candidates");
             FRenderable* MovingCaster = nullptr;

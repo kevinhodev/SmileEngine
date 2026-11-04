@@ -3,7 +3,8 @@
 Estado em 2026-11-03: **em implementação; não promovível**. CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
-os opacos. O toggle `gpuIndirectSun` nasce
+os opacos. O CSM já compartilha uma máscara das metades de cascata ativas por frame.
+O toggle `gpuIndirectSun` nasce
 desligado, independente de `gpuIndirectMainView`, exigindo os mesmos materiais/transforms
 bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no histórico até
 `8675bc5`; esta fatia não altera bake, sidecar nem travessia de alpha.
@@ -787,3 +788,66 @@ Owner principal em 1M: **45.000.960 B** DEFAULT de conteúdo, **18.001.632 B** s
 **6.196 B** uploads auxiliares e **384 B** readback. O buffer de argumentos já tinha capacidade
 por slot: ampliar as classes aumenta a emissão usada, sem aumentar a alocação. `ObjectCB`
 continua com zero bytes escritos/reservados nos quatro braços.
+
+## Máscara compartilhada das cascatas do CSM — 2026-11-03
+
+O culling do CSM agora calcula uma máscara de oito bits por candidato: `2*cascata + dinâmico`.
+Um dispatch lê meta/bounds e avalia os cinco planos e o limite de tamanho das cascatas ativas.
+Não há near plane. A máscara separa mobilidade/arraste, preserva bounds inválidos de forma
+conservadora e evita carregar bounds da população estática numa atualização só dinâmica.
+Cada view compacta seus bits a partir da expansão bruta imutável, então usa a cadeia existente
+classify/scatter/finalização e os mesmos argumentos DEFAULT compartilhados.
+
+As views ativas vêm da política CPU já existente: refresh estático por cascata e presença de
+casters dinâmicos. Não dependem de readback. Em repouso do cache não há chamada de construção,
+dispatch novo ou máscara nova. Main view e luzes locais mantêm seus recursos e seus caminhos;
+pass masks entre luzes locais/owners e fallback por motivo continuam pendentes.
+
+`FGpuSunPassMaskPlan` contém as quatro regiões e o slot em arraste. `FSunShadows` o constrói
+antes das views; o renderer deriva de lá os parâmetros de cada uma. A mesma preparação não
+pode mudar o plano depois da primeira view: a recusa ocorre antes de comandos/escritas. O CB
+de 400 bytes usa dois slices UPLOAD alinhados a 512, escritos depois da espera do frame slot;
+uma atualização posterior não pode sobrescrever o slice que uma view anterior ainda vai ler.
+O cache também confere a versão do layout e o acumulado de bytes publicados das instâncias.
+As tabelas permanecem congeladas durante a gravação das views do frame.
+
+As máscaras são indexadas pela posição na expansão bruta, não pelo slot. `Prepare` invalida
+o cache e a fonte; mudança de ordem/membresia, bounds ou plano gera dados novos. O shader
+escreve também os zeros. Slots inválidos recebem os bits ativos para alcançar a validação,
+e os canários brutos do expand continuam suprimindo todos os count buffers consumidores.
+
+O modo antigo de cull independente permanece como referência (`SunPassMasks == nullptr`).
+O compactador novo é uma permutação do shader existente, com dois SRVs; o original conserva
+seu binding. Não houve mudança nos descritores dos owners main/local nem nos formatos de
+material/malha. O protocolo MCP continua 18: os campos públicos existentes medem os bytes,
+e `SunMaskBuilds` é contador interno usado nos testes.
+
+Orçamento adicional do owner Sun: **4 B por slot DEFAULT**, **1.024 B UPLOAD** e **8 descritores
+por banco** (128 slots a mais com oito views e dois frames). O banco Sun passa de 47 para 55.
+Args/counts continuam únicos; não são oito cópias de 28 MB. O tracker usa rótulo estático
+`GpuSunPassMasks`, conferido depois do Setup, e o orçamento inclui o buffer e os dois CBs.
+
+Prova WARP: dois pools, 137 candidatos, cascatas estática/dinâmica com volumes distintos,
+caster pancaked de extensão cheia 0,6 contra corte 0,5, objeto em arraste e masked. Uma máscara
+e uma expansão servem às duas views; a segunda tem **386 CSInvocations**, contra **578** no
+caminho anterior. Slots/args são comparados por multiconjunto, e a leitura real das máscaras
+exige bits apenas de views ativas. Mudança de bounds/membresia entre frames atualiza os dados;
+mudar um plano com upload ainda em uso é recusado sem estragar o resultado da primeira view.
+O renderer exige uma máscara para quatro views estáticas e nenhuma no cache em repouso,
+mantendo paridade exata dos mapas D16, o arraste e o caso dinâmico de oito views.
+
+Treze negativos temporários foram restaurados após reprovar: cascata errada, arraste ignorado,
+extensão pela metade, bits inativos, máscara velha no Prepare, plano alterado aceito, renderer
+no modo antigo, recálculo por view, fonte mutável no compactador, bit da view errado, near plane
+indevido e omissão dos bytes DEFAULT/UPLOAD. O teste de bits inativos pega um erro que as
+views desenhadas não mostram; o de upload confere os 1.024 bytes adicionais.
+
+Um erro do teste de rótulo foi corrigido durante a verificação: a flag do fixture que escolhe
+capacidade de múltiplas views também vale para Local, então ela sozinha não identifica Sun.
+O owner Local não tem nem deve ter esse buffer.
+
+Build Release completo e suíte **72/72** depois da correção do teste; editor Debug compila e
+os três testes afetados passam (4/4 com fixture). `git diff --check` limpo. A comparação de
+runtime usa o binário de referência anterior (`4be1ae0`) e o desta fatia nas mesmas cenas,
+além dos controles CPU. O swap ocorre só com editor fechado e preserva/restaura o executável
+atual; o binário de referência foi copiado e hasheado antes do primeiro build desta fatia.

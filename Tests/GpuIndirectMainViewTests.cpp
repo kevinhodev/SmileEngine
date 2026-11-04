@@ -221,7 +221,8 @@ namespace {
     };
 
     struct FLeituras {
-        FLeitura Draw, Contagens, Cursores, Slots, Args, Expand, Classify, Scatter, Status;
+        FLeitura Draw, Contagens, Cursores, Slots, Args, Expand, Classify, Scatter, Status, Masks;
+        u32 MaskOutputs=0, ActiveMasks=0;
         u64      Ultimo = 0; // o uso da lista em que foram gravadas
     };
 
@@ -396,6 +397,9 @@ namespace {
                     return Expected == Entry.Label;
                 }), ("tracked resource label survives Setup: " + Expected).c_str());
             }
+            if(SunResources && !LocalResources) Check(std::any_of(Labels.begin(),Labels.end(),[](const auto& Entry){
+                return std::string_view(Entry.Label)=="GpuSunPassMasks";
+            }),"shared sun mask label survives Setup in the real VRAM tracker");
             UltimaCadeia = {};
             for (bool& B : CadeiaNoSlot) B = false;
         }
@@ -537,6 +541,20 @@ namespace {
                         auto AllMobility = *Cull; AllMobility.Mobility = 0;
                         CheckEq(View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances,
                             _Passes, AllMobility), GpuMainViewNotPrepared,"CSM source requires an explicit mobility half");
+                        if (Cull->SunPassMasks) {
+                            auto Plan=*Cull->SunPassMasks;
+                            auto Bad=*Cull; Bad.SunPassMasks=&Plan;
+                            Plan.ActiveViews &= ~(1u<<FirstView);
+                            CheckEq(View.RecordView(L,_Slot,FirstView,Heap,Materials,Meshes,Instances,_Passes,Bad),
+                                GpuMainViewNotPrepared,"inactive sun-mask view refuses before recording");
+                            Plan=*Cull->SunPassMasks; Plan.ActiveViews|=1u<<8;
+                            CheckEq(View.RecordView(L,_Slot,FirstView,Heap,Materials,Meshes,Instances,_Passes,Bad),
+                                GpuMainViewNotPrepared,"sun mask rejects bits outside eight half-views");
+                            Plan=*Cull->SunPassMasks;
+                            Bad.Mobility=3u-Cull->Mobility;
+                            CheckEq(View.RecordView(L,_Slot,FirstView,Heap,Materials,Meshes,Instances,_Passes,Bad),
+                                GpuMainViewNotPrepared,"sun-mask view and mobility must agree");
+                        }
                     }
                 }
                 Res.Gravacao = Independent
@@ -563,6 +581,13 @@ namespace {
                     L->ResourceBarrier(1, &B);
                 }
                 if (LateCull && Res.Gravacao == GpuMainViewOk) {
+                    if(Cull && Cull->SunPassMasks) {
+                        auto Changed=*Cull->SunPassMasks;
+                        Changed.Cascades[FirstView/2].Planes[0].W=-200;
+                        auto Bad=*LateCull;Bad.SunPassMasks=&Changed;
+                        CheckEq(View.RecordView(L,_Slot,SecondView,Heap,Materials,Meshes,Instances,_Passes,Bad),
+                            GpuMainViewNotPrepared,"changed sun plan cannot overwrite the first view's live upload slice");
+                    }
                     if (SecondViewQuery) L->BeginQuery(SecondViewQuery.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
                     Res.Gravacao = Independent
                         ? View.RecordView(L, _Slot, SecondView, Heap, Materials, Meshes, Instances, _Passes, *LateCull)
@@ -614,6 +639,11 @@ namespace {
             Ler(L, Lt.Classify, View.ClassifyCounters(), FGpuIndirectMainView::kCountersRestState);
             Ler(L, Lt.Scatter, View.ScatterCounters(), FGpuIndirectMainView::kCountersRestState);
             Ler(L, Lt.Status, View.StatusBuffer(), FGpuIndirectMainView::kCountersRestState);
+            Lt.MaskOutputs=0;
+            if(Cull && Cull->SunPassMasks && Res.Gravacao==GpuMainViewOk) {
+                Ler(L,Lt.Masks,View.SunPassMasksResource(),FGpuIndirectMainView::kExpandedRestState);
+                Lt.MaskOutputs=View.Stats().Outputs;Lt.ActiveMasks=Cull->SunPassMasks->ActiveViews;
+            }
 
             const HRESULT Fechou = L->Close();
             if (FAILED(Fechou)) Drenar("gravacao");
@@ -640,7 +670,7 @@ namespace {
 
             FLeituras& Lt = Leituras[_Slot];
             for (FLeitura* P : { &Lt.Draw, &Lt.Contagens, &Lt.Cursores, &Lt.Slots, &Lt.Args, &Lt.Expand,
-                                 &Lt.Classify, &Lt.Scatter, &Lt.Status }) {
+                                 &Lt.Classify, &Lt.Scatter, &Lt.Status, &Lt.Masks }) {
                 if (!P->Buffer) continue;
                 const u64 Bytes = P->Buffer->GetDesc().Width;
                 P->Bytes.resize(static_cast<size_t>(Bytes));
@@ -664,6 +694,12 @@ namespace {
                 return V;
             };
             CheckEq(U32(Lt.Status, 0), E.Status, C + ": status");
+            if(Lt.MaskOutputs) {
+                Check(Lt.Masks.Bytes.size()>=static_cast<size_t>(Lt.MaskOutputs)*4,
+                    C+": actual sun mask readback covers every source candidate");
+                for(u32 I=0;I<Lt.MaskOutputs;++I)
+                    CheckEq(U32(Lt.Masks,I)&~Lt.ActiveMasks,0,C+": inactive views never receive mask bits");
+            }
             CheckEq(U32(Lt.Status, 1), E.Reason, C + ": motivo da finalizacao");
             for (u32 K = 0; K < GpuExpandCounterCount; ++K)
                 CheckEq(U32(Lt.Expand, K), E.Expand[K],
@@ -1171,8 +1207,10 @@ int main() try {
         const u64 BaseBytes = Slots * (8u + 4u + 28u) + FGpuIndirectMainView::kRangeCapacity * 12u +
             Batches * (12u + 3u * 4u) +
             (static_cast<u32>(GpuExpandCounterCount) + GpuClassifyOutcomeCount + GpuScatterCounterCount + 2u) * 4u;
-        CheckEq64(C.View.ResidentBytes(), BaseBytes + Slots * 8u + 1060u,
-            "CSM footprint includes pristine and compact slot arrays plus controls and four CBs");
+        CheckEq64(C.View.ResidentBytes(), BaseBytes + Slots * 12u + 1060u,
+            "CSM footprint includes pristine, compact and pass-mask arrays plus controls and four CBs");
+        CheckEq64(C.View.UploadBytes(),std::max(Batches*4u,static_cast<u64>(GpuClassifyOutcomeCount)*4u)+
+            6u*256u*2u*8u+2u*512u,"CSM upload footprint includes two fenced 400-byte mask CB slices");
         Hr(C.Device->CreateQueryHeap(&Q, IID_PPV_ARGS(&C.SecondViewQuery)), "sun shared expansion query");
         C.SecondViewStatistics = GpuResources::CreateReadbackBuffer(C.Device.Get(), sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS));
         C.LateCull = &Dynamic;
@@ -1211,14 +1249,39 @@ int main() try {
             "static size rejection happens before classify");
         CheckEq(C.View.ViewCounters(7).Classify[GpuClassifyPassRejected],0,
             "dynamic mobility rejection happens before classify");
+        FGpuSunPassMaskPlan Plan{};
+        Put(C.IdTroca[0],{0,0,-100},false,0.3f); // full extent .6 passes the .5 cutoff
+        Plan.ActiveViews=(1u<<0)|(1u<<7);Plan.ForcedDynamicSlot=Static.ForcedDynamicSlot;
+        Dynamic.Planes[1].W=12; // distinct cascade volume: the dynamic x=10 caster now survives
+        for(u32 I=0;I<5;++I) {
+            Plan.Cascades[0].Planes[I]=Static.Planes[I];
+            Plan.Cascades[3].Planes[I]=Dynamic.Planes[I];
+        }
+        Plan.Cascades[0].MinExtent=Static.MinCasterExtent;
+        Plan.Cascades[3].MinExtent=Dynamic.MinCasterExtent;
+        Static.SunPassMasks=Dynamic.SunPassMasks=&Plan;
+        std::erase_if(C.Rejected,[&](const auto& Rejection){return Rejection.first==C.R(C.IdTroca[1]).GpuHandle.Slot;});
+        const auto MaskWork=C.View.Stats();
+        C.Frame(C.Passe,"shared sun pass masks with distinct cascade volumes");
+        CheckEq64(C.View.Stats().SunMaskBuilds-MaskWork.SunMaskBuilds,1,"two CSM views build exactly one shared mask");
+        CheckEq64(C.View.Stats().SunSourceExpansions-MaskWork.SunSourceExpansions,1,"shared masks expand the source once");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],3,"dynamic mask uses its own cascade volume and dragged bit");
+        Hr(C.SecondViewStatistics->Map(0,nullptr,reinterpret_cast<void**>(&Pipeline)),"sun mask invocations map");
+        CheckEq64(Pipeline->CSInvocations,192u+3u*64u+2u,
+            "second CSM view only compacts masks; no expansion or bounds cull dispatch");
+        C.SecondViewStatistics->Unmap(0,nullptr);
+        Hr(C.DepthDrawReadback->Map(0,nullptr,reinterpret_cast<void**>(&Counts)),"sun mask first view count map");
+        CheckEq(Counts[0]+Counts[1],1,"shared mask CB survives later views and rejected plan changes");
+        C.DepthDrawReadback->Unmap(0,nullptr);
         // Bounds are read from the current publication; membership requires a fresh expansion.
         C.R(C.IdOpaco[1]).Transform.Position = {100,0,0}; C.R(C.IdOpaco[1]).RefreshWorldBounds();
         C.Scene.BumpTransformsVersion(C.Indice(C.IdOpaco[1]));
         C.Rejected.emplace_back(C.R(C.IdOpaco[1]).GpuHandle.Slot,0xFFFFFFFEu);
         const u64 NextPrepare = C.View.Stats().SunSourceExpansions;
-        C.Frame(C.Passe,"new Prepare invalidates the shared sun expansion");
+        CheckEq(C.Frame(C.Passe,"new Prepare invalidates the shared sun expansion").Gravacao,
+            GpuMainViewOk,"new Prepare publishes its updated mask view");
         CheckEq64(C.View.Stats().SunSourceExpansions - NextPrepare,1,"each active frame rebuilds its source once");
-        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],1,"moving caster is removed from the dynamic view");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],2,"moving caster is removed from the dynamic view");
         C.Mostrar(C.IdOpaco[2],false);
         C.Frame(C.Passe,"candidate membership changes invalidate the cached CSM source");
         CheckEq(C.UltimaCadeia.Status,1,"changed membership publishes a valid CSM view");

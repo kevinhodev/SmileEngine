@@ -1391,16 +1391,18 @@ namespace Smile {
                         }
                         return FullCasters;
                     };
+                    if (const auto* Drag = SceneState->Scene.FindRenderable(SceneState->DraggingRenderableId))
+                        Indirect.ForcedDynamicSlot = Drag->GpuHandle.Slot;
                     Indirect.Build = [this, FrameSlot, CommandList](u32 Cascade, bool Dynamic,
-                        const Vec4* Planes, f32 MinExtent) -> const FGpuIndirectMainView* {
+                        const FGpuSunPassMaskPlan& Plan) -> const FGpuIndirectMainView* {
                         FGpuMainViewCull Cull{};
                         Cull.PlaneCount = 5;
                         Cull.CompactSunView = true;
-                        std::copy_n(Planes, 5, Cull.Planes.begin());
+                        Cull.SunPassMasks = &Plan;
+                        std::copy_n(Plan.Cascades[Cascade].Planes.begin(), 5, Cull.Planes.begin());
                         Cull.Mobility = Dynamic ? 2u : 1u;
-                        Cull.MinCasterExtent = MinExtent;
-                        if (const auto* Drag = SceneState->Scene.FindRenderable(SceneState->DraggingRenderableId))
-                            Cull.ForcedDynamicSlot = Drag->GpuHandle.Slot;
+                        Cull.MinCasterExtent = Plan.Cascades[Cascade].MinExtent;
+                        Cull.ForcedDynamicSlot = Plan.ForcedDynamicSlot;
                         const FGpuIndirectPassSignature Passes[]{
                             {SunShadows.IndirectSignature(), GpuPipelineClassOpaqueOneSided},
                             {SunShadows.IndirectSignature(), GpuPipelineClassOpaqueTwoSided},

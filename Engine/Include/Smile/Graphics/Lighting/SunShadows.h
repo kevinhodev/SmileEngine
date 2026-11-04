@@ -4,6 +4,7 @@
 #include "Smile/Math/Math.h"
 #include "Smile/Graphics/Backend/D3D12/DescriptorHeap.h"
 #include "Smile/Graphics/Renderer/RenderPass.h"
+#include "Smile/Graphics/Scene/GpuSunPassMask.h"
 #include <d3d12.h>
 #include <functional>
 #include <span>
@@ -139,13 +140,14 @@ namespace Smile {
 
         struct FIndirectCasters {
             // Builds a stream; this pass restores its own root/PSO before ExecuteIndirect.
-            std::function<const FGpuIndirectMainView*(u32, bool, const Vec4*, f32)> Build;
+            std::function<const FGpuIndirectMainView*(u32, bool, const FGpuSunPassMaskPlan&)> Build;
             // Only on CPU refusal: entire sorted list, constructed at most once/frame.
             // The normal Items span already contains ONLY the CPU complement.
             std::function<std::span<const FShadowDrawItem>()> FullFallback;
             const FGpuIndirectMainView* Stream = nullptr;
             bool HasStatic = false, HasDynamic = false;
             u32 Candidates = 0;
+            u32 ForcedDynamicSlot = 0xFFFFFFFFu;
         };
 
         // StaticCastersVersion vem do FScene: muda quando o CONTEUDO do mapa estatico muda
@@ -289,6 +291,7 @@ namespace Smile {
         // near, por causa do pancaking). Retidos entre updates junto com a matriz, para que
         // cascata congelada pelo cache continue cullando contra o volume que gerou o mapa.
         Vec4                                        CullPlanes[kNumCascades][5]{};
+        FGpuSunPassMaskPlan                         CurrentPassMaskPlan_{};
 
         u32  FrameSlot = 0;
         f32  ShadowMaxDistance   = 800.0f;

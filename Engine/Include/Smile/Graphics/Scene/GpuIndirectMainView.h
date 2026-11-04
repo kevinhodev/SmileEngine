@@ -75,6 +75,7 @@
 #include "Smile/Graphics/Scene/GpuIndirectRecord.h"
 #include "Smile/Graphics/Scene/GpuSceneCandidates.h"
 #include "Smile/Graphics/Scene/GpuSceneTables.h"
+#include "Smile/Graphics/Scene/GpuSunPassMask.h"
 
 #include <array>
 #include <span>
@@ -109,6 +110,9 @@ namespace Smile {
         // CSM views share one pristine expansion per Prepare, then filter/compact their
         // own five planes, mobility and size. No near plane, including cached static views.
         bool CompactSunView = false;
+        // Complete immutable plan for all active CSM half-views in this Prepare. Null keeps
+        // the independent per-view cull as a reference path.
+        const FGpuSunPassMaskPlan* SunPassMasks = nullptr;
     };
 
     // Um passe que vai gravar `ExecuteIndirect` com a saida da cadeia: a command signature dele, criada
@@ -178,6 +182,7 @@ namespace Smile {
         u64 SharedSphereViews = 0;
         u64 SunSourceExpansions = 0;
         u64 SunViewsCompacted = 0;
+        u64 SunMaskBuilds = 0;
         std::array<u64, GpuMainViewReasonCount> Refusals{}; // por motivo; o indice Ok nao e usado
         u32 LastReason        = GpuMainViewNotBuilt;
         u32 LastDetail        = 0;
@@ -276,6 +281,8 @@ namespace Smile {
         ID3D12Resource* ClassifyCounters() const { return ClassifyCounters_.Get(); }
         ID3D12Resource* ScatterCounters() const { return ScatterCounters_.Get(); }
         ID3D12Resource* StatusBuffer() const { return Status_.Get(); }
+        // Diagnostic readback only; pass masks never return to CPU draw routing.
+        ID3D12Resource* SunPassMasksResource() const { return SunPassMasks_.Get(); }
 
         const FGpuMainViewStats&       Stats() const { return Stats_; }
         const FGpuMainViewGpuCounters& LastGpuCounters() const { return LastGpuCounters_; }
@@ -303,6 +310,7 @@ namespace Smile {
         FComputePipeline ScatterPipeline_;
         FComputePipeline FinalizePipeline_;
         FComputePipeline CompactPipeline_, PrepareCompactPipeline_;
+        FComputePipeline SunMaskPipeline_, SunMaskCompactPipeline_;
         Microsoft::WRL::ComPtr<ID3D12CommandSignature> DispatchSignature_;
         bool Initialized_ = false;
 
@@ -326,6 +334,11 @@ namespace Smile {
         Microsoft::WRL::ComPtr<ID3D12Resource> CompactSlots_, CompactCount_, BroadCounters_;
         Microsoft::WRL::ComPtr<ID3D12Resource> CompactConstants_, CompactDispatch_;
         Microsoft::WRL::ComPtr<ID3D12Resource> SunExpandedSource_;
+        Microsoft::WRL::ComPtr<ID3D12Resource> SunPassMasks_;
+        GpuResources::FUploadBuffer SunMaskConstants_;
+        FGpuSunPassMaskPlan SunMaskPlan_{};
+        u64 SunMaskLayoutVersion_ = 0, SunMaskPublicationBytes_ = 0;
+        bool SunMasksReady_ = false;
         bool SunSourceReady_ = false;
         u32 SharedSphereGroup_ = 0xFFFFFFFFu;
         Vec4 SharedSphere_{};

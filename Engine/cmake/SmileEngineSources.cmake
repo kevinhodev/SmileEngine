@@ -150,6 +150,7 @@ smile_graphics_domain(Scene
     GpuIndirectDraw
     GpuIndirectLayoutState
     GpuIndirectMainView
+    GpuSunPassMask
     GpuIndirectRecord
     GpuInstanceTransform
     GpuMaterialRecord

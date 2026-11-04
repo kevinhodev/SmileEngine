@@ -61,7 +61,9 @@ namespace Smile {
         constexpr FPasso kPrepareCompact { 37u, 2u, 39u, 3u };
         constexpr u32 kDescriptorsPerSlot = 42u;
         constexpr FPasso kSunCull { 42u, 4u, 46u, 1u };
-        constexpr u32 kSunDescriptorsPerSlot = 47u;
+        constexpr FPasso kSunMaskCompact { 47u, 2u, 49u, 2u };
+        constexpr FPasso kSunMask { 51u, 3u, 54u, 1u };
+        constexpr u32 kSunDescriptorsPerSlot = 55u;
         static_assert(kExpand.Uav == kExpand.Srv + kExpand.NumSrv &&
                       kClassify.Srv == kExpand.Uav + kExpand.NumUav &&
                       kClassify.Uav == kClassify.Srv + kClassify.NumSrv &&
@@ -76,7 +78,11 @@ namespace Smile {
                       "as tabelas dos passos sao contiguas e cobrem o banco inteiro");
         static_assert(kSunCull.Srv == kDescriptorsPerSlot &&
                       kSunCull.NumSrv == kCull.NumSrv && kSunCull.NumUav == kCull.NumUav &&
-                      kSunDescriptorsPerSlot == kSunCull.Uav + kSunCull.NumUav);
+                      kSunMaskCompact.Srv == kSunCull.Uav + kSunCull.NumUav &&
+                      kSunMaskCompact.Uav == kSunMaskCompact.Srv + kSunMaskCompact.NumSrv &&
+                      kSunMask.Srv == kSunMaskCompact.Uav + kSunMaskCompact.NumUav &&
+                      kSunMask.Uav == kSunMask.Srv + kSunMask.NumSrv &&
+                      kSunDescriptorsPerSlot == kSunMask.Uav + kSunMask.NumUav);
 
         constexpr u32 kCbExpand = 0u, kCbClassify = 1u, kCbScatter = 2u, kCbFinalize = 3u;
         constexpr u32 kCbCull = 4u;
@@ -169,6 +175,11 @@ namespace Smile {
             const D3D12_COMMAND_SIGNATURE_DESC Desc{sizeof(D3D12_DISPATCH_ARGUMENTS), 1, &Arg, 0};
             SMILE_HR(_Device->CreateCommandSignature(&Desc, nullptr, IID_PPV_ARGS(&DispatchSignature_)));
         }
+        if (_Resources == EResources::Sun) {
+            SunMaskPipeline_.Initialize(_Device,"BuildSunPassMasks.cs_6_0.cso",kSunMask.NumSrv,kSunMask.NumUav);
+            SunMaskCompactPipeline_.Initialize(_Device,"CompactSunPassMasks.cs_6_0.cso",
+                kSunMaskCompact.NumSrv,kSunMaskCompact.NumUav);
+        }
         Device_      = _Device;
         Initialized_ = true;
     }
@@ -228,9 +239,13 @@ namespace Smile {
                     Sun ? "GpuSunCompactConstants" : "GpuLocalCompactConstants");
                 CompactDispatch_ = Uav(sizeof(D3D12_DISPATCH_ARGUMENTS), kArgsRestState,
                     Sun ? "GpuSunCompactDispatch" : "GpuLocalCompactDispatch");
-                if (Sun) SunExpandedSource_ = GpuResources::CreateBuffer(_Device,
-                    static_cast<u64>(Slots) * sizeof(u32), D3D12_RESOURCE_FLAG_NONE, kExpandedRestState,
-                    EVramCategory::Misc, "GpuSunExpandedSource");
+                if (Sun) {
+                    SunExpandedSource_ = GpuResources::CreateBuffer(_Device,
+                        static_cast<u64>(Slots) * sizeof(u32), D3D12_RESOURCE_FLAG_NONE, kExpandedRestState,
+                        EVramCategory::Misc, "GpuSunExpandedSource");
+                    SunPassMasks_ = Uav(static_cast<u64>(Slots)*sizeof(u32),kExpandedRestState,"GpuSunPassMasks");
+                    SunMaskConstants_ = GpuResources::CreateUploadBuffer(_Device,sizeof(FGpuSunMaskConstants),kFrameSlots,true);
+                }
             }
 
             // Zeros do tamanho do maior acumulador: o reset copia daqui. Conteudo imutavel, entao um so
@@ -300,6 +315,12 @@ namespace Smile {
                 if (Resources_ == EResources::Sun) {
                     Srv(SunExpandedSource_.Get(), Slots, Dword, Base + kSunCull.Srv + 3);
                     UavView(ExpandedSlots_.Get(), Slots, Dword, Base + kSunCull.Uav);
+                    Srv(SunExpandedSource_.Get(), Slots, Dword, Base + kSunMaskCompact.Srv);
+                    Srv(SunPassMasks_.Get(), Slots, Dword, Base + kSunMaskCompact.Srv+1);
+                    UavView(CompactSlots_.Get(), Slots, Dword, Base + kSunMaskCompact.Uav);
+                    UavView(CompactCount_.Get(),2,Dword,Base+kSunMaskCompact.Uav+1);
+                    Srv(SunExpandedSource_.Get(), Slots, Dword, Base + kSunMask.Srv);
+                    UavView(SunPassMasks_.Get(), Slots, Dword, Base + kSunMask.Uav);
                 }
                 // Valid null texture for frustum-only dispatches; no HZB read occurs there.
                 D3D12_SHADER_RESOURCE_VIEW_DESC NullHzb{};
@@ -360,6 +381,9 @@ namespace Smile {
         CompactConstants_.Reset();
         CompactDispatch_.Reset();
         SunExpandedSource_.Reset();
+        SunPassMasks_.Reset();
+        SunMaskConstants_ = {};
+        SunMasksReady_ = false;
         SunSourceReady_ = false;
         SharedSphereGroup_ = kInvalidSlot;
         Zeros_           = {};
@@ -409,6 +433,7 @@ namespace Smile {
         RecordedViews_ = 0;
         SharedSphereGroup_ = kInvalidSlot;
         SunSourceReady_ = false;
+        SunMasksReady_ = false;
         if (!Built_) return Refuse(GpuMainViewNotBuilt);
         if (!_CommandList) return Refuse(GpuMainViewNoCommandList);
 
@@ -538,7 +563,25 @@ namespace Smile {
             _Cull->LightSphere.W < 0.0f)) return Refuse(GpuMainViewNotPrepared);
         const bool SharedSphere = _Cull && _Cull->SharedSphereGroup != kInvalidSlot;
         const bool SunCompact = _Cull && _Cull->CompactSunView;
+        const bool SunMasks = _Cull && _Cull->SunPassMasks;
         const bool Compact = SharedSphere || SunCompact;
+        if (SunMasks) {
+            const auto& Plan = *_Cull->SunPassMasks;
+            if (!SunCompact || _View>=8 || (Plan.ActiveViews & ~0xFFu)!=0 ||
+                (Plan.ActiveViews & (1u<<_View))==0 || !SunPassMasks_ || !SunMaskConstants_.Get())
+                return Refuse(GpuMainViewNotPrepared);
+            const auto& Volume = Plan.Cascades[_View/2];
+            if (_Cull->Mobility!=1u+(_View%2) || _Cull->ForcedDynamicSlot!=Plan.ForcedDynamicSlot ||
+                _Cull->MinCasterExtent!=Volume.MinExtent ||
+                std::memcmp(_Cull->Planes.data(),Volume.Planes.data(),5*sizeof(Vec4))!=0)
+                return Refuse(GpuMainViewNotPrepared);
+            // The upload slice can be written once in this fenced frame slot. Never rewrite it
+            // for a changed plan after an earlier view recorded a GPU read of that same slice.
+            if (SunMasksReady_ && (!SameSunPassMaskPlan(SunMaskPlan_,Plan) ||
+                SunMaskLayoutVersion_!=_Instances.LayoutInputsVersion() ||
+                SunMaskPublicationBytes_!=_Instances.TotalBytesUploaded()))
+                return Refuse(GpuMainViewNotPrepared);
+        }
         if (_Cull && _Cull->CompactSingleView && !SharedSphere)
             return Refuse(GpuMainViewNotPrepared);
         if (SharedSphere && (Resources_ != EResources::Local || _Late ||
@@ -634,7 +677,7 @@ namespace Smile {
         const u32 LinhasMat    = static_cast<u32>(Entradas.Materials.size());
         const u32 LinhasMalha  = static_cast<u32>(Entradas.Meshes.size());
         const u32 ExpandCb[8]   { Saidas, static_cast<u32>(Ranges.size()), SlotCapacity_, LinhasMeta,
-                                  static_cast<u32>(Ids.size()), 0u, 0u, 0u };
+                                  static_cast<u32>(Ids.size()), SunMasks ? (1u<<_View) : 0u, 0u, 0u };
         const u32 ClassifyCb[8] { Saidas, LinhasMeta, LinhasMat, LinhasMalha, Pools, BatchCapacity_, PipelineClasses_, 0u };
         const u32 ScatterCb[8]  { Saidas, LinhasMeta, LinhasMat, LinhasMalha, Pools, SlotCapacity_,
                                   Layout.Version(), PipelineClasses_ };
@@ -694,6 +737,10 @@ namespace Smile {
             if (SunCompact) {
                 Copiar(kSunCull.Srv, _Instances.BoundsSrv());
                 Copiar(kSunCull.Srv + 2u, MetaSrv);
+            }
+            if (SunMasks) {
+                Copiar(kSunMask.Srv+1u,_Instances.BoundsSrv());
+                Copiar(kSunMask.Srv+2u,MetaSrv);
             }
             if (_Cull->Occlusion) Copiar(kCull.Srv + 1u, _Cull->HzbSrv);
         }
@@ -766,10 +813,32 @@ namespace Smile {
                     SunSourceReady_ = true;
                     ++Stats_.SunSourceExpansions;
                 }
-                B.UAV(ExpandedSlots_.Get()); B.Flush(_CommandList);
-                Amarrar(CullPipeline_, kCbSourceCull, SunCompact ? kSunCull : kCull);
-                if (Grupos > 0) _CommandList->Dispatch(Grupos, 1, 1);
-                B.Transition(ExpandedSlots_.Get(), UAV, SRV);
+                if (SunMasks) {
+                    if (!SunMasksReady_) {
+                        const auto& Plan=*_Cull->SunPassMasks;
+                        FGpuSunMaskConstants Constants{};
+                        Constants.Outputs=Saidas; Constants.BoundsCapacity=_Instances.Capacity();
+                        Constants.ActiveViews=Plan.ActiveViews; Constants.ForcedDynamicSlot=Plan.ForcedDynamicSlot;
+                        Constants.Cascades=Plan.Cascades;
+                        std::memcpy(SunMaskConstants_.Slice(Slot),&Constants,sizeof(Constants));
+                        B.Transition(SunPassMasks_.Get(),SRV,UAV); B.Flush(_CommandList);
+                        SunMaskPipeline_.Bind(_CommandList);
+                        _CommandList->SetComputeRootConstantBufferView(0,SunMaskConstants_.Address(Slot));
+                        _CommandList->SetComputeRootDescriptorTable(1,_SRVHeap.GpuHandle(Base+kSunMask.Srv));
+                        _CommandList->SetComputeRootDescriptorTable(2,_SRVHeap.GpuHandle(Base+kSunMask.Uav));
+                        if(Grupos>0) _CommandList->Dispatch(Grupos,1,1);
+                        B.Transition(SunPassMasks_.Get(),UAV,SRV); B.Flush(_CommandList);
+                        SunMaskPlan_=Plan;
+                        SunMaskLayoutVersion_=_Instances.LayoutInputsVersion();
+                        SunMaskPublicationBytes_=_Instances.TotalBytesUploaded();
+                        SunMasksReady_=true; ++Stats_.SunMaskBuilds;
+                    }
+                } else {
+                    B.UAV(ExpandedSlots_.Get()); B.Flush(_CommandList);
+                    Amarrar(CullPipeline_, kCbSourceCull, SunCompact ? kSunCull : kCull);
+                    if (Grupos > 0) _CommandList->Dispatch(Grupos, 1, 1);
+                    B.Transition(ExpandedSlots_.Get(), UAV, SRV);
+                }
                 if (!SunCompact) {
                     B.Transition(ExpandCounters_.Get(), UAV, SOURCE);
                     B.Transition(BroadCounters_.Get(), SRV, DEST);
@@ -785,7 +854,8 @@ namespace Smile {
                     B.Transition(ExpandCounters_.Get(), SOURCE, UAV);
                 }
                 B.Transition(CompactCount_.Get(), DEST, UAV); B.Flush(_CommandList);
-                Amarrar(CompactPipeline_, kCbExpand, kCompact);
+                Amarrar(SunMasks ? SunMaskCompactPipeline_ : CompactPipeline_, kCbExpand,
+                    SunMasks ? kSunMaskCompact : kCompact);
                 if (Grupos > 0) _CommandList->Dispatch(Grupos, 1, 1);
                 if (SunCompact) ++Stats_.SunViewsCompacted;
                 else ++Stats_.SphereCompactions;
@@ -795,7 +865,7 @@ namespace Smile {
             // Face culling reads the immutable compact SRV and writes its own slots. No
             // full-scene slot copy between faces: only compact dispatch threads touch slots.
             FBarrierBatch B;
-            B.Transition(ExpandedSlots_.Get(), ReuseSphere ? UAV : SRV, UAV);
+            B.Transition(ExpandedSlots_.Get(), (ReuseSphere || SunMasks) ? UAV : SRV, UAV);
             B.Transition(CompactConstants_.Get(), CB, DEST); B.Flush(_CommandList);
             const u32 Templates[]{kCbClassify, kCbScatter, kCbFinalize, kCbCull};
             for (u32 I = 0; I < 4; ++I)
@@ -914,7 +984,7 @@ namespace Smile {
                kExpandBytes + kClassifyBytes + kScatterBytes + kStatusBytes +
                (Resources_ != EResources::MainView ? Slots * sizeof(u32) + 2u * sizeof(u32) +
                     kExpandBytes + kCompactCbBytes + sizeof(D3D12_DISPATCH_ARGUMENTS) : 0u) +
-               (Resources_ == EResources::Sun ? Slots * sizeof(u32) : 0u);
+               (Resources_ == EResources::Sun ? Slots * 2u * sizeof(u32) : 0u);
     }
 
     u64 FGpuIndirectMainView::StagingBytes() const {
@@ -924,7 +994,8 @@ namespace Smile {
 
     u64 FGpuIndirectMainView::UploadBytes() const {
         return Zeros_.SliceBytes * Zeros_.SliceCount +
-               ConstantBuffers_.SliceBytes * ConstantBuffers_.SliceCount;
+               ConstantBuffers_.SliceBytes * ConstantBuffers_.SliceCount +
+               SunMaskConstants_.SliceBytes * SunMaskConstants_.SliceCount;
     }
 
     u64 FGpuIndirectMainView::ReadbackBytes() const {
