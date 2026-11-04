@@ -971,3 +971,46 @@ identifica um mecanismo da espera no Debug; não houve alteração no runtime NV
 serviços ou no código da engine para contornar o teste. O log de timeout Release é mantido.
 
 Continuam pendentes a partilha entre luzes/owners, fallback por motivo e a promoção de custo.
+
+### Comparação na GPU desta fatia
+
+Rodadas em 03/11/2026, 21:40–21:46 (America/Sao_Paulo), RTX 3060 Ti. Referência limpa
+`d60e30b` contra implementação limpa `6e9912d`; os quatro manifestos por cena conferem câmera,
+dimensões, configurações, luz/horário, warmup e fase temporal entre versões. Cenas privadas
+10k e 1M, um spot e um point, 1300x730 nativo; DDGI, iluminação indireta, CSM e ReSTIR DI
+desligados. Main view indireto e GPU culling ligados. Houve no máximo um editor e nenhum
+build/teste concorrente. Cada braço OFF-A/ON/OFF-B contém 16 frames CPU/GPU distintos; o
+controle sem sombras contém oito. As duas execuções passaram nos checks de jobs, partição e
+streams, com sete views válidas, motivos CPU/GPU zero e nenhuma lista completa no braço ON.
+
+Relatórios locais, com os respectivos `-compared.json`:
+
+- Referência: `build/bin/Release/Captures/Validation/phase7-local/phase7-local-2026-11-04T00-43-21-729Z.json`.
+- Atual: `build/bin/Release/Captures/Validation/phase7-local/phase7-local-2026-11-04T00-46-06-715Z.json`.
+- Resumo cruzado: `build/phase7-localmask-hardware-summary.json`.
+
+O comparador passou nas duas versões. Em 10k, OFF/OFF e ON contra a média OFF são exatos.
+Em 1M atual, a média absoluta ON é **0,00001405**, máximo **2**, nenhum pixel acima de cinco
+níveis; o piso OFF/OFF é 0,00001054. Desligar `castShadows` muda **9,82% / 10,59%** dos pixels
+em 10k/1M acima de cinco níveis, confirmando contribuição real das sombras locais.
+Os quatro logs atuais têm zero erros, assim como os quatro da referência.
+
+GPU de sombras locais ON, referência → atual, em ms:
+
+- 10k: mediana **0,5094 → 0,5079**; p95 **0,5164 → 0,5164**.
+- 1M: mediana **1,9246 → 1,9451**; p95 **6,4005 → 6,6744**.
+- Frame GPU ON em 1M: mediana **29,7661 → 29,2168**; p95 **60,4360 → 62,3498**.
+
+**Sem ganho de tempo demonstrado.** O delta de mediana é pequeno e as caudas variam muito;
+esta mudança reduz buscas repetidas de bounds, mas não demonstra menor critical path. Os
+números de 1M anteriores, de outras rodadas, não são um braço de comparação desta fatia.
+Na rodada atual, sombras locais CPU OFF-A/OFF-B dão medianas **0,8131 / 0,7567 ms**, contra
+**1,9451 ms** ON. O submit CPU cai de **23,0521 / 22,8896 ms** para **0,2648 ms**, enquanto
+o preparo geral CPU ON ainda fica em **145,43 ms**. A questão de custo GPU contra o clássico
+permanece aberta; GPU-driven continua opt-in.
+
+Memória de conteúdo Local em 1M: **54.002.020 B DEFAULT**, **18.001.632 B staging**,
+**179.764 B UPLOAD** e **7.488 B readback**. Delta contra a referência: **4.500.000 B DEFAULT**
+e **59.904 B UPLOAD**; staging/readback intactos. Em 10k, DEFAULT é 542.020 B. Alinhamento real
+continua no breakdown do tracker. O executável atual foi restaurado com SHA-256 conferido
+antes de sua rodada; ficou instalado ao final e o editor foi fechado.
