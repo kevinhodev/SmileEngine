@@ -3,7 +3,8 @@
 Estado em 2026-11-03: **em implementação; não promovível**. CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
-os opacos. O CSM já compartilha uma máscara das metades de cascata ativas por frame.
+os opacos. O CSM já compartilha uma máscara das metades de cascata ativas por frame; as point
+lights compartilham a máscara das seis faces dentro de cada luz.
 O toggle `gpuIndirectSun` nasce
 desligado, independente de `gpuIndirectMainView`, exigindo os mesmos materiais/transforms
 bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no histórico até
@@ -898,3 +899,75 @@ Conteúdo do owner Sun em 1M: **58.502.020 B DEFAULT**, **18.001.632 B staging**
 slices do CB. São bytes de conteúdo; o breakdown do tracker responde pelo alinhamento real.
 Não houve aumento do heap global de descritores. Continuam pendentes as máscaras entre
 owners/luzes locais, os diagnósticos de fallback por motivo e os gates de desempenho.
+
+## Máscara compartilhada das faces de point lights — 2026-11-03
+
+Cada point light agora calcula os seis bits de visibilidade sobre a lista já compactada pela
+esfera. Um dispatch indireto lê bounds uma vez por sobrevivente e testa os seis frusta; os seis
+passes posteriores leem slot + máscara, sem buscar bounds/meta novamente. Os seis planos de
+cada face incluem near e far. A margem de arredondamento e a aceitação conservadora de bounds
+inválidos são as do filtro anterior. Spots conservam o caminho que compacta esfera e planos
+numa única view; a máscara não acrescenta trabalho a eles.
+
+`FLocalShadows` monta as seis matrizes e `FGpuLocalPassMaskPlan` antes de gravar a primeira face.
+O renderer passa esse plano completo ao owner. O cache só vale para faces consecutivas da
+mesma esfera/grupo, dentro de um Prepare. Trocar a luz ou preparar outro frame invalida a
+máscara; alterar plano/versão de instâncias/publicação enquanto a fonte é reutilizada recusa
+antes de comandos. As tabelas continuam congeladas durante a gravação. O modo sem plano
+permanece como referência com culling independente por face.
+
+`BuildLocalPassMasks` usa a contagem e o DispatchIndirect derivados da compactação na GPU.
+Nenhum readback decide trabalho. Os bits são indexados pela posição na lista compactada,
+nunca pelo slot. `ApplyLocalPassMask` usa o CB de classify cuja contagem foi corrigida na GPU;
+seu último dword reservado carrega o bit da face. Slot inválido permanece visível para os
+validadores, e os canários brutos da esfera continuam suprimindo todos os count buffers.
+
+O buffer DEFAULT de máscaras custa **4 B por slot**, compartilhado sequencialmente por todas
+as luzes. O CB de 592 B tem slices UPLOAD de 768 B por banco view/frame: uma luz posterior não
+pode sobrescrever o CB que uma anterior ainda lerá. No owner de 39 views e dois frames isso
+acrescenta **59.904 B UPLOAD**. O banco Local passa de 42 para 49 descritores, **546 slots**
+adicionais no conjunto de bancos; o heap global conserva sua capacidade. As contas públicas
+incluem ambos os recursos, e o tracker tem rótulo estático `GpuLocalPassMasks`. Protocolo MCP
+continua 18; `LocalMaskBuilds` é diagnóstico interno usado pelos testes.
+
+O WARP mantém a referência de culling independente e compara os mesmos comandos por
+multiconjunto. O caso compartilhado tem dois pools, 137 candidatos, 5 sobreviventes da esfera,
+duas faces opostas, near-crossing e masked. A leitura real dos bits exige o multiconjunto
+`{0x10, 0x2F, 0x2F, 0x2F, 0x3F}`. Uma construção serve a duas faces. O resultado da primeira
+é lido antes de a segunda sobrescrever args/counts; a tentativa de trocar o plano é recusada.
+Outro caso grava duas luzes antes de executar, com volumes diferentes, e confere a primeira.
+Movimento, novo Prepare e canário de candidato obsoleto têm casos próprios. A gravação
+continua sob o contador de zero alocações.
+
+O teste de renderer exige uma máscara por point light e nenhuma para o spot, mantendo sete
+views e igualdade exata de profundidade contra o clássico. Os testes anteriores de alpha
+e two-sided continuam ativos. Nesta fatia, a máscara não reduz a contagem de dispatches por
+face: substitui a leitura repetida de bounds e os testes de plano; não é correto anunciar
+menos CSInvocations na segunda face como no ensaio anterior do CSM.
+
+Um erro do preparo do teste foi corrigido: a restauração de um movimento ainda pendente
+remontava candidatos junto da injeção `RaytracingOnly`, removendo legitimamente o objeto.
+Agora um frame publica a restauração antes de injetar a lista obsoleta; o canário é real.
+
+Dez regressões temporárias ficaram vermelhas e foram restauradas: face errada, near removido,
+bit de aplicação errado, plano alterado aceito, recálculo por face, máscara reutilizada entre
+luzes, CB compartilhado entre luzes, bytes DEFAULT/UPLOAD omitidos e renderer no modo antigo.
+No caso de upload compartilhado, a primeira luz publica 2 comandos em vez dos 3 esperados;
+o teste detecta a leitura tardia do CB, não apenas um contador de construção.
+
+Build Release completo e repetição integral **72/72** (95,69 s). A primeira execução integral
+teve timeout de 240 s no `RendererIdentity`, embora seu log já contivesse `PASS` e "Renderer
+encerrado" após aproximadamente oito segundos. Os outros 71 testes passaram. Sem alterar o
+código, o renderer isolado passou em 7,95 s e depois na repetição integral em 11,72 s. O log
+original foi preservado em `build/phase7-localmask-final-release-tests.log`; o da repetição
+é `build/phase7-localmask-release-repeat.log`. Causa da espera pós-encerramento não confirmada.
+
+Editor Debug compila; os três testes afetados passam (**4/4** com fixture). A espera de captura
+reapareceu no Debug depois de o processo do renderer terminar: onze `nvngx_update.exe` criados
+por ele continuavam vivos. Encerrar somente esses auxiliares órfãos liberou imediatamente o
+ctest, que registrou sucesso (124,23 s incluindo a espera). A lista restrita de PIDs, pai,
+horários e caminhos foi salva em `build/phase7-localmask-debug-helper-cleanup.json`. Isso
+identifica um mecanismo da espera no Debug; não houve alteração no runtime NVIDIA, nos
+serviços ou no código da engine para contornar o teste. O log de timeout Release é mantido.
+
+Continuam pendentes a partilha entre luzes/owners, fallback por motivo e a promoção de custo.

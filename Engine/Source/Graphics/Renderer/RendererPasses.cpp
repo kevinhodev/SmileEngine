@@ -1495,12 +1495,13 @@ namespace Smile {
                     return FullCasters;
                 };
                 Indirect.Build = [this, FrameSlot, CommandList](u32 View, const Vec4* Planes,
-                    const Vec3& LightPos, f32 Radius) -> const FGpuIndirectMainView* {
+                    const Vec3& LightPos, f32 Radius, const FGpuLocalPassMaskPlan* Plan) -> const FGpuIndirectMainView* {
                     FGpuMainViewCull Cull{};
                     Cull.PlaneCount = 6;
                     std::copy_n(Planes, 6, Cull.Planes.begin());
                     Cull.SphereEnabled = true;
                     Cull.LightSphere = {LightPos.X, LightPos.Y, LightPos.Z, Radius};
+                    Cull.LocalPassMasks = Plan;
                     if (View >= FLocalShadows::kMaxShadows)
                         Cull.SharedSphereGroup = (View - FLocalShadows::kMaxShadows) / 6u;
                     else {

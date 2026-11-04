@@ -881,6 +881,8 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(WorkAfter.SphereCompactions - WorkBefore.SphereCompactions == 2 &&
                 WorkAfter.SharedSphereViews - WorkBefore.SharedSphereViews == 7,
                 "local renderer must compact one spot and one point, covering all seven views");
+            Require(WorkAfter.LocalMaskBuilds - WorkBefore.LocalMaskBuilds == 1,
+                "local renderer must build one mask for all six point faces, and none for the spot");
             Require(FRendererIdentityTestAccess::LocalSpotFrustumRejected(R) == 0,
                 "spot classification still receives candidates outside its planes");
             const auto LocalExpected = ExpectedSun();

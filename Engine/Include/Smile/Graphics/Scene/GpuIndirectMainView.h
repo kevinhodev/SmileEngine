@@ -76,6 +76,7 @@
 #include "Smile/Graphics/Scene/GpuSceneCandidates.h"
 #include "Smile/Graphics/Scene/GpuSceneTables.h"
 #include "Smile/Graphics/Scene/GpuSunPassMask.h"
+#include "Smile/Graphics/Scene/GpuLocalPassMask.h"
 
 #include <array>
 #include <span>
@@ -113,6 +114,8 @@ namespace Smile {
         // Complete immutable plan for all active CSM half-views in this Prepare. Null keeps
         // the independent per-view cull as a reference path.
         const FGpuSunPassMaskPlan* SunPassMasks = nullptr;
+        // Optional six-face plan for a point light; null retains independent face culling.
+        const FGpuLocalPassMaskPlan* LocalPassMasks = nullptr;
     };
 
     // Um passe que vai gravar `ExecuteIndirect` com a saida da cadeia: a command signature dele, criada
@@ -183,6 +186,7 @@ namespace Smile {
         u64 SunSourceExpansions = 0;
         u64 SunViewsCompacted = 0;
         u64 SunMaskBuilds = 0;
+        u64 LocalMaskBuilds = 0;
         std::array<u64, GpuMainViewReasonCount> Refusals{}; // por motivo; o indice Ok nao e usado
         u32 LastReason        = GpuMainViewNotBuilt;
         u32 LastDetail        = 0;
@@ -283,6 +287,7 @@ namespace Smile {
         ID3D12Resource* StatusBuffer() const { return Status_.Get(); }
         // Diagnostic readback only; pass masks never return to CPU draw routing.
         ID3D12Resource* SunPassMasksResource() const { return SunPassMasks_.Get(); }
+        ID3D12Resource* LocalPassMasksResource() const { return LocalPassMasks_.Get(); }
 
         const FGpuMainViewStats&       Stats() const { return Stats_; }
         const FGpuMainViewGpuCounters& LastGpuCounters() const { return LastGpuCounters_; }
@@ -337,6 +342,12 @@ namespace Smile {
         Microsoft::WRL::ComPtr<ID3D12Resource> SunPassMasks_;
         GpuResources::FUploadBuffer SunMaskConstants_;
         FGpuSunPassMaskPlan SunMaskPlan_{};
+        FComputePipeline LocalMaskPipeline_, ApplyLocalMaskPipeline_;
+        Microsoft::WRL::ComPtr<ID3D12Resource> LocalPassMasks_;
+        GpuResources::FUploadBuffer LocalMaskConstants_;
+        FGpuLocalPassMaskPlan LocalMaskPlan_{};
+        u64 LocalMaskLayoutVersion_ = 0, LocalMaskPublicationBytes_ = 0;
+        bool LocalMasksReady_ = false;
         u64 SunMaskLayoutVersion_ = 0, SunMaskPublicationBytes_ = 0;
         bool SunMasksReady_ = false;
         bool SunSourceReady_ = false;

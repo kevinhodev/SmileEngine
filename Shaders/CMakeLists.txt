@@ -200,6 +200,8 @@ smile_compile_shader(GpuScene/CompactShadowCandidates.cs.hlsl cs_6_0 main SHADER
 smile_compile_shader(GpuScene/CompactShadowCandidates.cs.hlsl cs_6_0 main SHADER_OUTPUTS
     OUTPUT_NAME CompactSunPassMasks -D SUN_PASS_MASKS=1)
 smile_compile_shader(GpuScene/BuildSunPassMasks.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
+smile_compile_shader(GpuScene/BuildLocalPassMasks.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
+smile_compile_shader(GpuScene/ApplyLocalPassMask.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
 smile_compile_shader(GpuScene/PrepareCompactShadowView.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
 smile_compile_shader(GpuScene/ScatterIndirectArgs.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
 smile_compile_shader(GpuScene/FinalizeDrawCounts.cs.hlsl cs_6_0 main SHADER_OUTPUTS)

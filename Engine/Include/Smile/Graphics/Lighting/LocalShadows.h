@@ -18,6 +18,7 @@ namespace Smile {
     class FGpuMesh;
     class FMaterial;
     class FGpuIndirectMainView;
+    struct FGpuLocalPassMaskPlan;
 
     // Sombras das luzes LOCAIS. Modelado no FSunShadows; mesmos shaders de depth do CSM
     // (ShadowDepth.vs/ps: alpha-test de folhagem de graca). Dois caminhos:
@@ -209,7 +210,8 @@ namespace Smile {
         }
         ID3D12CommandSignature* IndirectSignature() const { return IndirectSignature_.Get(); }
         struct FIndirectCasters {
-            std::function<const FGpuIndirectMainView*(u32, const Vec4*, const Vec3&, f32)> Build;
+            std::function<const FGpuIndirectMainView*(u32, const Vec4*, const Vec3&, f32,
+                const FGpuLocalPassMaskPlan*)> Build;
             std::function<std::span<const FShadowDrawItem>()> FullFallback;
             bool HasCandidates = false;
         };

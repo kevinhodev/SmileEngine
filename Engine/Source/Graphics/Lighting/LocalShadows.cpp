@@ -369,12 +369,12 @@ namespace Smile {
         // Narrow phase + draws desta view (DSV/CB ja setados pelo chamador).
         bool FullBroadReady = false;
         auto DrawView = [&](u32 View, const Mat44& _ViewProj, const Vec3& LightPos, f32 Radius,
-                            D3D12_GPU_VIRTUAL_ADDRESS ViewCB) {
+                            D3D12_GPU_VIRTUAL_ADDRESS ViewCB, const FGpuLocalPassMaskPlan* Plan) {
             Vec4 Planes[6];
             ExtractFrustumPlanes(_ViewProj, Planes);
             bool IndirectDrawn = false;
             if (_Indirect && _Indirect->HasCandidates && BindlessTransforms) {
-                if (const auto* Stream = _Indirect->Build(View, Planes, LightPos, Radius)) {
+                if (const auto* Stream = _Indirect->Build(View, Planes, LightPos, Radius, Plan)) {
                     BindRoot(_CommandList, _SRVHeap, BindlessMaterials, _MaterialTableSrv,
                              BindlessTransforms, _TransformTableSrv);
                     _CommandList->SetGraphicsRootConstantBufferView(0, ViewCB);
@@ -467,7 +467,7 @@ namespace Smile {
 
                 FullBroadReady = false;
                 BroadPhase({_Items, _Count}, Job.LightPos, Job.Radius, CullScratch);
-                DrawView(Slice, Job.ViewProj, Job.LightPos, Job.Radius, SliceCBAddr);
+                DrawView(Slice, Job.ViewProj, Job.LightPos, Job.Radius, SliceCBAddr, nullptr);
 
                 if (_ExtraDraw)
                     _ExtraDraw(_CommandList, SliceCBAddr, Job.ViewProj, Job.LightPos, Job.Radius);
@@ -510,9 +510,18 @@ namespace Smile {
                 FullBroadReady = false;
                 BroadPhase({_Items, _Count}, Job.LightPos, FarP, CullScratch);
 
+                std::array<Mat44, 6> FaceMatrices{};
+                FGpuLocalPassMaskPlan Plan{};
+                Plan.BaseView = kMaxShadows + Cube * 6;
+                Plan.LightSphere = {Job.LightPos.X, Job.LightPos.Y, Job.LightPos.Z, FarP};
                 for (u32 f = 0; f < 6; ++f) {
-                    const Mat44 FaceVP =
-                        Mat44::LookAtLH(Job.LightPos, Job.LightPos + kFaceFwd[f], kFaceUp[f]) * Proj;
+                    FaceMatrices[f] = Mat44::LookAtLH(Job.LightPos,
+                        Job.LightPos + kFaceFwd[f], kFaceUp[f]) * Proj;
+                    ExtractFrustumPlanes(FaceMatrices[f], Plan.Planes[f].data());
+                }
+
+                for (u32 f = 0; f < 6; ++f) {
+                    const Mat44& FaceVP = FaceMatrices[f];
 
                     const u32 CBSlot  = kMaxShadows + Cube * 6 + f;
                     const size_t CBOffset = FrameCBBase + static_cast<size_t>(CBSlot) * 256;
@@ -527,7 +536,7 @@ namespace Smile {
                     _CommandList->ClearDepthStencilView(DSV, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
                     _CommandList->SetGraphicsRootConstantBufferView(0, FaceCBAddr);
 
-                    DrawView(CBSlot, FaceVP, Job.LightPos, FarP, FaceCBAddr);
+                    DrawView(CBSlot, FaceVP, Job.LightPos, FarP, FaceCBAddr, &Plan);
 
                     if (_ExtraDraw)
                         _ExtraDraw(_CommandList, FaceCBAddr, FaceVP, Job.LightPos, FarP);

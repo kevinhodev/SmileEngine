@@ -400,6 +400,9 @@ namespace {
             if(SunResources && !LocalResources) Check(std::any_of(Labels.begin(),Labels.end(),[](const auto& Entry){
                 return std::string_view(Entry.Label)=="GpuSunPassMasks";
             }),"shared sun mask label survives Setup in the real VRAM tracker");
+            if (LocalResources) Check(std::any_of(Labels.begin(), Labels.end(), [](const auto& Entry) {
+                return std::string_view(Entry.Label) == "GpuLocalPassMasks";
+            }), "shared local mask label survives Setup in the real VRAM tracker");
             UltimaCadeia = {};
             for (bool& B : CadeiaNoSlot) B = false;
         }
@@ -581,6 +584,18 @@ namespace {
                     L->ResourceBarrier(1, &B);
                 }
                 if (LateCull && Res.Gravacao == GpuMainViewOk) {
+                    if (Cull && Cull->LocalPassMasks &&
+                        Cull->SharedSphereGroup == LateCull->SharedSphereGroup) {
+                        auto Changed = *Cull->LocalPassMasks;
+                        // Alter another face, keeping the second view itself consistent.
+                        Changed.Planes[FirstView - Changed.BaseView][0].W = -200;
+                        auto Bad = *LateCull; Bad.LocalPassMasks = &Changed;
+                        CheckEq(View.RecordView(L, _Slot, SecondView, Heap, Materials, Meshes, Instances, _Passes, Bad),
+                            GpuMainViewNotPrepared, "changed point plan cannot overwrite the first light's live mask");
+                        Changed = *Cull->LocalPassMasks; Changed.BaseView = 0xFFFFFFFFu;
+                        CheckEq(View.RecordView(L, _Slot, SecondView, Heap, Materials, Meshes, Instances, _Passes, Bad),
+                            GpuMainViewNotPrepared, "point plan base cannot overflow the bank range");
+                    }
                     if(Cull && Cull->SunPassMasks) {
                         auto Changed=*Cull->SunPassMasks;
                         Changed.Cascades[FirstView/2].Planes[0].W=-200;
@@ -643,6 +658,10 @@ namespace {
             if(Cull && Cull->SunPassMasks && Res.Gravacao==GpuMainViewOk) {
                 Ler(L,Lt.Masks,View.SunPassMasksResource(),FGpuIndirectMainView::kExpandedRestState);
                 Lt.MaskOutputs=View.Stats().Outputs;Lt.ActiveMasks=Cull->SunPassMasks->ActiveViews;
+            }
+            if (Cull && Cull->LocalPassMasks && Res.Gravacao == GpuMainViewOk) {
+                Ler(L, Lt.Masks, View.LocalPassMasksResource(), FGpuIndirectMainView::kExpandedRestState);
+                Lt.MaskOutputs = UltimaCadeia.Expand[GpuExpandCounterExpanded]; Lt.ActiveMasks = 0x3Fu;
             }
 
             const HRESULT Fechou = L->Close();
@@ -1402,6 +1421,73 @@ int main() try {
         Hr(C.DepthDrawReadback->Map(0, nullptr, reinterpret_cast<void**>(&Counts)), "compact first-face count map");
         CheckEq(Counts[0] + Counts[1], 3, "first face remains independent of the opposite planes");
         C.DepthDrawReadback->Unmap(0, nullptr);
+
+        FGpuLocalPassMaskPlan Plan{};
+        Plan.BaseView = 33; Plan.LightSphere = Local.LightSphere;
+        for (auto& Planes : Plan.Planes) Planes = Local.Planes;
+        Plan.Planes[4] = Opposite.Planes; // views 38 and 37 exercise the final two face bits
+        Local.LocalPassMasks = Opposite.LocalPassMasks = &Plan;
+        const auto MaskBefore = C.View.Stats();
+        const u32 MaskSlot = C.ProximoSlot;
+        C.Frame(C.Passe, "shared point masks preserve both perspective faces");
+        CheckEq64(C.View.Stats().LocalMaskBuilds - MaskBefore.LocalMaskBuilds, 1,
+            "two point faces build exactly one shared mask");
+        CheckEq64(C.View.Stats().SphereCompactions - MaskBefore.SphereCompactions, 1,
+            "point masks still compact the sphere once");
+        std::vector<u32> MaskValues(5);
+        const auto& MaskBytes = C.Leituras[MaskSlot].Masks.Bytes;
+        Check(MaskBytes.size() >= 20, "point mask readback contains every sphere survivor");
+        if (MaskBytes.size() >= 20) {
+            std::memcpy(MaskValues.data(), MaskBytes.data(), 20);
+            std::sort(MaskValues.begin(), MaskValues.end());
+            Check(MaskValues == std::vector<u32>{0x10, 0x2F, 0x2F, 0x2F, 0x3F},
+                "point mask bits distinguish opposite faces and retain near-crossing bounds");
+        }
+        Hr(C.DepthDrawReadback->Map(0, nullptr, reinterpret_cast<void**>(&Counts)), "masked first-face count map");
+        CheckEq(Counts[0] + Counts[1], 3, "point mask upload survives the second face");
+        C.DepthDrawReadback->Unmap(0, nullptr);
+        const u64 Slots = C.View.SlotCapacity(), Batches = C.View.BatchCapacity();
+        const u64 BaseBytes = Slots * 40u + FGpuIndirectMainView::kRangeCapacity * 12u + Batches * 24u +
+            (static_cast<u32>(GpuExpandCounterCount) + GpuClassifyOutcomeCount + GpuScatterCounterCount + 2u) * 4u;
+        CheckEq64(C.View.ResidentBytes(), BaseBytes + Slots * 8u + 1060u,
+            "local footprint includes compact slots and face masks");
+        CheckEq64(C.View.UploadBytes(), std::max(Batches * 4u, static_cast<u64>(GpuClassifyOutcomeCount) * 4u) +
+            6u * 256u * 2u * 39u + 768u * 2u * 39u,
+            "local upload footprint includes a fenced 592-byte mask CB per bank");
+        C.Frame(C.Passe, "new Prepare rebuilds point masks");
+        CheckEq64(C.View.Stats().LocalMaskBuilds - MaskBefore.LocalMaskBuilds, 2,
+            "point masks cannot survive a new Prepare");
+        FGpuLocalPassMaskPlan OtherPlan = Plan;
+        OtherPlan.BaseView = 27;
+        // An unused face of light two differs too: one upload slice for all lights would
+        // make light one observe light two's volume when the list finally executes.
+        OtherPlan.Planes[5][4] = {0,0,-1,-0.05f};
+        Opposite.LocalPassMasks = &OtherPlan;
+        Opposite.SharedSphereGroup = 3; C.SecondView = 31;
+        const u64 TwoLights = C.View.Stats().LocalMaskBuilds;
+        C.Frame(C.Passe, "two queued point lights keep distinct mask CB banks");
+        CheckEq64(C.View.Stats().LocalMaskBuilds - TwoLights, 2,
+            "a different point light always rebuilds its mask");
+        Hr(C.DepthDrawReadback->Map(0, nullptr, reinterpret_cast<void**>(&Counts)), "two-light first count map");
+        CheckEq(Counts[0] + Counts[1], 3, "later light cannot overwrite an earlier light's mask CB");
+        C.DepthDrawReadback->Unmap(0, nullptr);
+        Opposite.LocalPassMasks = &Plan; Opposite.SharedSphereGroup = 4; C.SecondView = 37;
+        Put(C.IdOpaco[0], {0,0,-2});
+        std::erase_if(C.Rejected, [&](const auto& R) { return R.first == C.R(C.IdOpaco[0]).GpuHandle.Slot; });
+        C.Frame(C.Passe, "point masks follow published bounds after movement");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect], 3,
+            "moving through the near plane updates the opposite face mask");
+        Put(C.IdOpaco[0], {0,0,2});
+        C.Rejected.emplace_back(C.R(C.IdOpaco[0]).GpuHandle.Slot, 0xFFFFFFFEu);
+        C.Frame(C.Passe, "restored point bounds publish before injecting a stale-candidate fault");
+        C.R(C.IdOpaco[1]).RaytracingOnly = true;
+        C.Scene.BumpTransformsVersion(C.Indice(C.IdOpaco[1]));
+        C.Frame(C.Passe, "point masks cannot hide a raw broad-phase canary");
+        CheckEq(C.UltimaCadeia.Status, 0, "shared point mask preserves broad-phase faults");
+        for (u32 D : C.UltimaCadeia.Draw) CheckEq(D, 0, "faulted point mask publishes no draws");
+        C.R(C.IdOpaco[1]).RaytracingOnly = false;
+        C.Scene.BumpStaticCastersVersion(C.Indice(C.IdOpaco[1]));
+        Local.LocalPassMasks = Opposite.LocalPassMasks = nullptr;
         Opposite.LightSphere.W = 0;
         C.SphereRejected.clear(); C.Rejected.clear();
         for (const auto& R : C.Scene.Renderables()) C.SphereRejected.push_back(R.GpuHandle.Slot);
