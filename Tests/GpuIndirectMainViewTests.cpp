@@ -221,7 +221,8 @@ namespace {
     };
 
     struct FLeituras {
-        FLeitura Draw, Contagens, Cursores, Slots, Args, Expand, Classify, Scatter, Status, Masks;
+        FLeitura Draw, Contagens, Cursores, Slots, Args, Expand, Classify, Scatter, Status, Masks, Source;
+        std::vector<u32> ExpectedSource;
         u32 MaskOutputs=0, ActiveMasks=0;
         u64      Ultimo = 0; // o uso da lista em que foram gravadas
     };
@@ -403,6 +404,9 @@ namespace {
             if (LocalResources) Check(std::any_of(Labels.begin(), Labels.end(), [](const auto& Entry) {
                 return std::string_view(Entry.Label) == "GpuLocalPassMasks";
             }), "shared local mask label survives Setup in the real VRAM tracker");
+            if (LocalResources) Check(std::any_of(Labels.begin(), Labels.end(), [](const auto& Entry) {
+                return std::string_view(Entry.Label) == "GpuLocalExpandedSource";
+            }), "pristine local source label survives Setup in the real VRAM tracker");
             UltimaCadeia = {};
             for (bool& B : CadeiaNoSlot) B = false;
         }
@@ -523,6 +527,7 @@ namespace {
                   "a publicacao preparada e gravada");
 
             u64 Alocacoes = 0;
+            const u64 SourceBefore = View.Stats().LocalSourceExpansions;
             {
                 FContagemDeAlocacoes Contagem;
                 if (Independent) {
@@ -616,6 +621,9 @@ namespace {
                 Alocacoes    = Contagem.Total();
             }
             CheckEq64(Alocacoes, 0ull, "gravar a cadeia nao aloca");
+            if (LocalResources && Cull && Cull->SharedSphereGroup != 0xFFFFFFFFu && Res.Gravacao == GpuMainViewOk)
+                CheckEq64(View.Stats().LocalSourceExpansions - SourceBefore, 1,
+                    "all local views in a Prepare share exactly one raw expansion");
             ++GravacoesContadas;
 
             // A telemetria coletada no inicio da gravacao e a da cadeia ANTERIOR deste slot.
@@ -663,6 +671,13 @@ namespace {
                 Ler(L, Lt.Masks, View.LocalPassMasksResource(), FGpuIndirectMainView::kExpandedRestState);
                 Lt.MaskOutputs = UltimaCadeia.Expand[GpuExpandCounterExpanded]; Lt.ActiveMasks = 0x3Fu;
             }
+            Lt.ExpectedSource.clear();
+            if (LocalResources && Cull && Cull->SharedSphereGroup != 0xFFFFFFFFu && Res.Gravacao == GpuMainViewOk) {
+                Ler(L, Lt.Source, View.ShadowExpandedSourceResource(), FGpuIndirectMainView::kExpandedRestState);
+                std::array<u32, GpuExpandCounterCount> RawCounters{};
+                Lt.ExpectedSource = ExpandirComoAGpu(View.Candidates().Ranges(), View.Candidates().InstanceIds(),
+                    Instances.PublishedMeta(), RawCounters);
+            }
 
             const HRESULT Fechou = L->Close();
             if (FAILED(Fechou)) Drenar("gravacao");
@@ -689,7 +704,7 @@ namespace {
 
             FLeituras& Lt = Leituras[_Slot];
             for (FLeitura* P : { &Lt.Draw, &Lt.Contagens, &Lt.Cursores, &Lt.Slots, &Lt.Args, &Lt.Expand,
-                                 &Lt.Classify, &Lt.Scatter, &Lt.Status, &Lt.Masks }) {
+                                 &Lt.Classify, &Lt.Scatter, &Lt.Status, &Lt.Masks, &Lt.Source }) {
                 if (!P->Buffer) continue;
                 const u64 Bytes = P->Buffer->GetDesc().Width;
                 P->Bytes.resize(static_cast<size_t>(Bytes));
@@ -713,6 +728,10 @@ namespace {
                 return V;
             };
             CheckEq(U32(Lt.Status, 0), E.Status, C + ": status");
+            Check(Lt.Source.Bytes.size() >= Lt.ExpectedSource.size() * sizeof(u32),
+                C + ": pristine source readback is actually mapped");
+            for (size_t I = 0; I < Lt.ExpectedSource.size(); ++I)
+                CheckEq(U32(Lt.Source, I), Lt.ExpectedSource[I], C + ": pristine local source keeps every raw candidate");
             if(Lt.MaskOutputs) {
                 Check(Lt.Masks.Bytes.size()>=static_cast<size_t>(Lt.MaskOutputs)*4,
                     C+": actual sun mask readback covers every source candidate");
@@ -1449,8 +1468,8 @@ int main() try {
         const u64 Slots = C.View.SlotCapacity(), Batches = C.View.BatchCapacity();
         const u64 BaseBytes = Slots * 40u + FGpuIndirectMainView::kRangeCapacity * 12u + Batches * 24u +
             (static_cast<u32>(GpuExpandCounterCount) + GpuClassifyOutcomeCount + GpuScatterCounterCount + 2u) * 4u;
-        CheckEq64(C.View.ResidentBytes(), BaseBytes + Slots * 8u + 1060u,
-            "local footprint includes compact slots and face masks");
+        CheckEq64(C.View.ResidentBytes(), BaseBytes + Slots * 12u + 1060u,
+            "local footprint includes pristine source, compact slots and face masks");
         CheckEq64(C.View.UploadBytes(), std::max(Batches * 4u, static_cast<u64>(GpuClassifyOutcomeCount) * 4u) +
             6u * 256u * 2u * 39u + 768u * 2u * 39u,
             "local upload footprint includes a fenced 592-byte mask CB per bank");
@@ -1471,6 +1490,10 @@ int main() try {
         Hr(C.DepthDrawReadback->Map(0, nullptr, reinterpret_cast<void**>(&Counts)), "two-light first count map");
         CheckEq(Counts[0] + Counts[1], 3, "later light cannot overwrite an earlier light's mask CB");
         C.DepthDrawReadback->Unmap(0, nullptr);
+        Hr(C.SecondViewStatistics->Map(0, nullptr, reinterpret_cast<void**>(&Pipeline)), "second-light pipeline map");
+        CheckEq64(Pipeline->CSInvocations, 2u * 3u * 64u + 4u * 64u + 2u,
+            "second point light skips the three raw expand groups");
+        C.SecondViewStatistics->Unmap(0, nullptr);
         Opposite.LocalPassMasks = &Plan; Opposite.SharedSphereGroup = 4; C.SecondView = 37;
         Put(C.IdOpaco[0], {0,0,-2});
         std::erase_if(C.Rejected, [&](const auto& R) { return R.first == C.R(C.IdOpaco[0]).GpuHandle.Slot; });
@@ -1482,11 +1505,16 @@ int main() try {
         C.Frame(C.Passe, "restored point bounds publish before injecting a stale-candidate fault");
         C.R(C.IdOpaco[1]).RaytracingOnly = true;
         C.Scene.BumpTransformsVersion(C.Indice(C.IdOpaco[1]));
+        Opposite.LocalPassMasks = &OtherPlan; Opposite.SharedSphereGroup = 3; C.SecondView = 31;
         C.Frame(C.Passe, "point masks cannot hide a raw broad-phase canary");
         CheckEq(C.UltimaCadeia.Status, 0, "shared point mask preserves broad-phase faults");
         for (u32 D : C.UltimaCadeia.Draw) CheckEq(D, 0, "faulted point mask publishes no draws");
+        Hr(C.DepthDrawReadback->Map(0, nullptr, reinterpret_cast<void**>(&Counts)), "shared raw fault first-light map");
+        CheckEq(Counts[0] + Counts[1], 0, "raw canary suppresses both different lights");
+        C.DepthDrawReadback->Unmap(0, nullptr);
         C.R(C.IdOpaco[1]).RaytracingOnly = false;
         C.Scene.BumpStaticCastersVersion(C.Indice(C.IdOpaco[1]));
+        Opposite.SharedSphereGroup = 4; C.SecondView = 37;
         Local.LocalPassMasks = Opposite.LocalPassMasks = nullptr;
         Opposite.LightSphere.W = 0;
         C.SphereRejected.clear(); C.Rejected.clear();

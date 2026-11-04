@@ -1747,7 +1747,8 @@ comportamento conservador.
 > máscara para todas as metades de cascata ativas numa passagem, compactando cada view a partir
 > dos bits. O cache estático preserva seu repouso. As point lights agora calculam os bits das
 > seis faces sobre a lista compactada da esfera, lendo bounds uma vez por luz. O spot conserva
-> seu filtro único. A partilha entre luzes e entre owners ainda segue pendente.
+> seu filtro único. Spot/point compartilham agora uma expansão bruta por frame, preservando
+> contadores e slots imutáveis antes dos filtros por luz. A partilha entre owners segue pendente.
 > Em 2026-11-03, CSM e spot/point também recebem classes masked/two-sided, com PSO de alpha-clip
 > própria e preflight de todas as classes antes do primeiro draw. A continuação migra as três
 > classes raster também no main view, preservando os ramos depth-only/depth-normal e o late HZB.

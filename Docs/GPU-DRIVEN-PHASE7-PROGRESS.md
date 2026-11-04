@@ -5,6 +5,7 @@ casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passo
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
 os opacos. O CSM já compartilha uma máscara das metades de cascata ativas por frame; as point
 lights compartilham a máscara das seis faces dentro de cada luz.
+Spot/point também compartilham a expansão bruta dentro do owner Local por frame.
 O toggle `gpuIndirectSun` nasce
 desligado, independente de `gpuIndirectMainView`, exigindo os mesmos materiais/transforms
 bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no histórico até
@@ -1014,3 +1015,63 @@ Memória de conteúdo Local em 1M: **54.002.020 B DEFAULT**, **18.001.632 B stag
 e **59.904 B UPLOAD**; staging/readback intactos. Em 10k, DEFAULT é 542.020 B. Alinhamento real
 continua no breakdown do tracker. O executável atual foi restaurado com SHA-256 conferido
 antes de sua rodada; ficou instalado ao final e o editor foi fechado.
+
+## Expansão bruta compartilhada entre luzes locais — 2026-11-03
+
+O owner Local agora valida slot/generation e expande candidatos uma vez por Prepare ativo,
+antes de qualquer esfera ou frustum. Spot e point leem a mesma fonte imutável e filtram sua
+própria esfera/planos. Point continua compartilhando a lista da esfera entre faces e a máscara
+das seis faces; spot continua compactando seus seis planos junto da esfera. Luzes diferentes,
+inclusive com a mesma chave/esfera e planos opostos, não herdam uma fonte já filtrada.
+
+O expand local grava **diretamente** no buffer `GpuLocalExpandedSource` via UAV. Não há cópia
+de 4 B por candidato após a expansão. Os contadores brutos são copiados uma vez para o
+`BroadCounters` já existente e ficam imutáveis até o Prepare seguinte. A finalização de cada
+luz recebe esses canários: uma inconsistência bruta não some porque uma esfera ou face a
+descartou. A geração do trabalho segue na GPU; nenhum readback roteia luzes ou draws.
+
+`SunExpandedSource_`/`SunSourceReady_` foram renomeados internamente para `ShadowExpandedSource_`
+e `ShadowSourceReady_`, porque ambos os owners usam a mesma política. O caminho CSM conserva
+seus recursos, orçamento e construção. Não há partilha entre os owners Main/Sun/Local nesta
+fatia. O cache de origem confere versão de layout e acumulado publicado das instâncias antes
+de qualquer comando ao reutilizar a fonte; as tabelas permanecem congeladas durante as views.
+Prepare e Release invalidam a origem. Se não há jobs locais, nenhuma expansão é gravada.
+
+Orçamento adicional Local: **4 B por slot DEFAULT**, sem staging/upload/readback novo. O banco
+passa de 49 para **56 descritores**: quatro SRVs e uma UAV para o cull da fonte, mais duas UAVs
+para o expand direto. Com 39 views e dois frames são mais 546 slots lógicos. O heap global
+conserva a capacidade. As contas públicas incluem o buffer; o tracker usa rótulo estático.
+`LocalSourceExpansions` é contador interno de diagnóstico/teste; protocolo MCP permanece 18.
+
+Prova WARP: leitura real da fonte bruta confrontada posição por posição com a expansão de
+referência, incluindo todos os candidatos rejeitados pelas luzes. A conferência é feita depois
+das duas views, para pegar destruição por qualquer uma. O fixture de 137 candidatos e dois
+pools mede a segunda point light: **642 CSInvocations**, contra **834** quando a expansão é
+reintroduzida por luz. São três grupos de 64 threads removidos, sem mudar args/counts. O teste
+de renderer exige uma expansão para spot + point no mesmo frame, mantendo igualdade exata
+dos mapas de profundidade e a máscara única das seis faces.
+
+Há casos para dois spots com planos opostos, spot → point e point → spot, duas point lights,
+mesma chave com esfera alterada, novo frame, movimento e um canário bruto que suprime duas
+luzes diferentes. A primeira luz é lida antes de a segunda sobrescrever args/counts; a fonte
+bruta é lida depois das duas. A gravação continua sob a guarda de zero alocações.
+
+Um erro do harness foi corrigido durante a implementação: o recurso novo era copiado para
+readback, mas faltava incluí-lo no laço de `Map`. A comparação devolvia zeros por falta de
+bytes lidos. Além do Map, agora há uma pré-condição exigindo bytes suficientes antes de
+comparar os slots. A primeira versão fazia cópia integral após expand; a implementação final
+grava diretamente na fonte para evitar esse custo.
+
+Oito negativos temporários foram restaurados depois de reprovar: expansão repetida por luz,
+cull lendo o buffer mutável, seletor de fonte desligado, cache sobrevivendo ao Prepare,
+contadores brutos zerados, contadores brutos sobrescritos pela segunda luz, UAV de expansão
+apontando para o recurso errado e bytes da fonte fora do orçamento. Reintroduzir expansão
+por luz dá **834**, não 642, no query da segunda luz; portanto o teste confere trabalho GPU,
+além do contador CPU. O caso que zera contadores reprova também frames válidos por perder a
+âncora; não prova isoladamente uma defesa de canário redundante com o classify.
+
+Build Release completo e suíte **72/72**, 101,37 s, incluindo renderer em 8,38 s. Editor Debug
+compila e os três testes afetados passam (**4/4** com fixture), 32,72 s. Nesta execução não
+houve timeout nem limpeza de auxiliares. `git diff --check` limpo. A medição de runtime desta
+fatia usa a implementação anterior `6e9912d` como referência e continua sendo registrada
+separadamente da prova de redução de invocações.

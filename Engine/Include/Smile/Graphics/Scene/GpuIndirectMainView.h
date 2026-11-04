@@ -187,6 +187,7 @@ namespace Smile {
         u64 SunViewsCompacted = 0;
         u64 SunMaskBuilds = 0;
         u64 LocalMaskBuilds = 0;
+        u64 LocalSourceExpansions = 0;
         std::array<u64, GpuMainViewReasonCount> Refusals{}; // por motivo; o indice Ok nao e usado
         u32 LastReason        = GpuMainViewNotBuilt;
         u32 LastDetail        = 0;
@@ -288,6 +289,7 @@ namespace Smile {
         // Diagnostic readback only; pass masks never return to CPU draw routing.
         ID3D12Resource* SunPassMasksResource() const { return SunPassMasks_.Get(); }
         ID3D12Resource* LocalPassMasksResource() const { return LocalPassMasks_.Get(); }
+        ID3D12Resource* ShadowExpandedSourceResource() const { return ShadowExpandedSource_.Get(); }
 
         const FGpuMainViewStats&       Stats() const { return Stats_; }
         const FGpuMainViewGpuCounters& LastGpuCounters() const { return LastGpuCounters_; }
@@ -338,7 +340,9 @@ namespace Smile {
         // Direct-queue scratch, reused sequentially between lights/faces. No per-face scene copy.
         Microsoft::WRL::ComPtr<ID3D12Resource> CompactSlots_, CompactCount_, BroadCounters_;
         Microsoft::WRL::ComPtr<ID3D12Resource> CompactConstants_, CompactDispatch_;
-        Microsoft::WRL::ComPtr<ID3D12Resource> SunExpandedSource_;
+        // Raw slots and BroadCounters stay immutable across all compact views in a Prepare.
+        // CompactSlots is narrower: it belongs only to the current light/sphere group.
+        Microsoft::WRL::ComPtr<ID3D12Resource> ShadowExpandedSource_;
         Microsoft::WRL::ComPtr<ID3D12Resource> SunPassMasks_;
         GpuResources::FUploadBuffer SunMaskConstants_;
         FGpuSunPassMaskPlan SunMaskPlan_{};
@@ -350,7 +354,8 @@ namespace Smile {
         bool LocalMasksReady_ = false;
         u64 SunMaskLayoutVersion_ = 0, SunMaskPublicationBytes_ = 0;
         bool SunMasksReady_ = false;
-        bool SunSourceReady_ = false;
+        bool ShadowSourceReady_ = false;
+        u64 ShadowSourceLayoutVersion_ = 0, ShadowSourcePublicationBytes_ = 0;
         u32 SharedSphereGroup_ = 0xFFFFFFFFu;
         Vec4 SharedSphere_{};
 
