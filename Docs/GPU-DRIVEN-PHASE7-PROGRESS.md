@@ -1075,3 +1075,56 @@ compila e os três testes afetados passam (**4/4** com fixture), 32,72 s. Nesta 
 houve timeout nem limpeza de auxiliares. `git diff --check` limpo. A medição de runtime desta
 fatia usa a implementação anterior `6e9912d` como referência e continua sendo registrada
 separadamente da prova de redução de invocações.
+
+### Comparação GPU concluída — 2026-11-06
+
+A tentativa anterior em 03/11 não foi promovida: a referência terminou, mas o relatório atual
+`phase7-local-2026-11-04T01-17-26-011Z.json` ficou `passed=false` no startup do controle sem
+sombras de 1M. O log `SmileEditor-20261104T011225.896Z-p35568.log` registra renderer pronto
+e encerramento normal antes de atender à pipe; a causa desse encerramento não foi confirmada.
+Os braços principais haviam passado, mas o protocolo incompleto foi preservado e não entra
+nos resultados abaixo. Não houve correção de código para transformar essa rodada em sucesso.
+
+Nova comparação completa em **06/11/2026, 09:17–09:23** (America/Sao_Paulo), referência
+`6e9912d` contra implementação `57bf551`, ambas limpas. Mesma RTX 3060 Ti, cenas privadas
+10k/1M com um spot e um point, 1300x730 nativo. DDGI, iluminação indireta, CSM e ReSTIR DI
+desligados; main view indireto e GPU culling ligados. Os quatro manifestos por cena conferem
+câmera, dimensões, iluminação/horário, configurações, warmup e fase temporal entre versões.
+Um editor por vez, sem builds/testes concorrentes. OFF-A/ON/OFF-B têm 16 frames CPU/GPU
+distintos cada; o controle `castShadows:false` tem oito.
+
+Relatórios locais, mais os respectivos `-compared.json`:
+
+- Referência: `build/bin/Release/Captures/Validation/phase7-local/phase7-local-2026-11-06T12-20-02-946Z.json`.
+- Atual: `build/bin/Release/Captures/Validation/phase7-local/phase7-local-2026-11-06T12-23-11-601Z.json`.
+- Resumo cruzado: `build/phase7-local-source-hardware-summary-nov06.json`.
+
+O protocolo e o comparador passaram nas duas versões, sem alterar tolerâncias. Em 10k, OFF/OFF
+e ON contra a média OFF são exatos. Em 1M atual, a média absoluta ON é **0,00001282**, máximo
+**2**, nenhum pixel acima de cinco níveis; piso OFF/OFF **0,00000808**. Desligar `castShadows`
+muda **9,82% / 10,59%** dos pixels em 10k/1M acima de cinco níveis, confirmando sombras reais.
+Todos os logs têm zero erros. Em ON há sete views válidas, motivos CPU/GPU zero e nenhuma
+reconstrução da lista completa CPU; sem sombras, não há jobs locais.
+
+GPU de sombras locais ON, referência → atual, em ms:
+
+- 10k: mediana **0,5094 → 0,5053**; p95 **0,5184 → 0,5140** — diferença pequena.
+- 1M: mediana **2,4294 → 1,8719** (**−23,0%** nesta rodada); p95 **6,8367 → 5,9807**.
+- Frame GPU ON em 1M: mediana **38,8132 → 29,9402**; p95 **68,9590 → 63,5200**.
+
+O ganho observado no passe é consistente com o trabalho removido, mas a variação do frame
+inteiro não pode ser atribuída toda a ele: o delta do passe é **0,5575 ms**, enquanto os
+controles OFF também variam entre rodadas. O preparo geral CPU ON praticamente não mudou,
+**140,66 → 140,11 ms**. O submit CPU ON fica **0,2559 → 0,2522 ms**; na versão atual OFF-A/OFF-B
+custam **22,4436 / 22,4660 ms**. O custo GPU local ainda supera o clássico nessa rodada:
+**1,8719 ms** ON contra **1,1274 / 1,3204 ms** OFF-A/OFF-B. O gate de custo geral permanece
+aberto; este resultado não promove a Fase 7 nem torna GPU-driven o padrão.
+
+Memória de conteúdo Local em 1M: **58.502.020 B DEFAULT**, **18.001.632 B staging**,
+**179.764 B UPLOAD**, **7.488 B readback**. Delta contra a referência: **4.500.000 B DEFAULT**;
+os demais orçamentos permanecem iguais. Em 10k, DEFAULT é **587.020 B**. O executável atual
+foi preservado/restaurado com SHA-256 conferido e permanece instalado; editor fechado ao fim.
+
+Esta fatia compartilha a expansão e sua validação de identidade, não todos os testes espaciais:
+cada luz ainda percorre a fonte bruta para sua esfera. A partilha entre owners, os diagnósticos
+de fallback por motivo e os gates de desempenho continuam pendentes.
