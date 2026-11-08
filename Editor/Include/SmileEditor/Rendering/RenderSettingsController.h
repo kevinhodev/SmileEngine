@@ -71,6 +71,7 @@ namespace SmileEditor {
         bool   GpuCulling                   = false;
         bool   GpuIndirectSun               = false;
         bool   GpuIndirectLocal             = false;
+        bool   GpuShadowSourceSharing       = true;
         bool   FrustumCulling               = true;
         bool   OcclusionCulling             = true;
         bool   GpuIndirectMainViewAvailable = false;
@@ -118,6 +119,7 @@ namespace SmileEditor {
         std::optional<bool> GpuCulling;
         std::optional<bool> GpuIndirectSun;
         std::optional<bool> GpuIndirectLocal;
+        std::optional<bool> GpuShadowSourceSharing;
         std::optional<bool> ReSTIRDI;
         std::optional<bool> FrustumCulling;
         std::optional<bool> OcclusionCulling;

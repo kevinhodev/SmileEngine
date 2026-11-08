@@ -79,7 +79,7 @@ function check(condition, what, detail = "") {
   failures += 1;
 }
 
-// Snapshot minimo VALIDO, no formato do protocolo 20.
+// Snapshot minimo VALIDO, no formato do protocolo 21.
 const rasterReasonKeys = ["eligible", "blend", "unsupportedClass", "meshOffsets", "meshIndexCount", "missingInstance", "invalidMaterial", "invalidMesh"];
 const refusalKeys = ["notBuilt", "noCommandList", "notPrepared", "candidatesOverflow", "tooManyRanges", "tooManyOutputs", "dispatchTooLarge", "badPoolViews", "uploadRefused", "layoutRefused", "smallBatchBuffers", "regionsRefused", "classifyRefused", "recordRefused", "missingClassConsumer"];
 function emptyRasterGroup() { return { enabled:false, considered:0, reasons:Object.fromEntries(rasterReasonKeys.map(k=>[k,0])), topMaterials:[] }; }
@@ -90,6 +90,7 @@ function snapshotValido() {
     directGpuSourceFrameIndex: 10,
     asyncComputeSourceFrameIndex: null,
     frameIndex: 10,
+    settings: {gpuShadowSourceSharing:true},
     cpu: {
       rasterFallback: { scope:"preCullPartition", scratchBytesReserved:0, main:emptyRasterGroup(), shadows:emptyRasterGroup(),
         chainRefusals:Object.fromEntries(["main","sun","local"].map(k=>[k,Object.fromEntries(refusalKeys.map(r=>[r,0]))])) },
@@ -162,7 +163,7 @@ async function comEditorFalso(payload, body) {
               // que ele queria provar.
               payload.replace("__ID__", JSON.stringify(pedido.id))
             : JSON.stringify({
-                version: 20,
+                version: 21,
                 id: pedido.id,
                 ok: true,
                 result: typeof payload === "function" ? payload(pedido) : payload,
@@ -266,7 +267,7 @@ for (const campo of ["capacity", "live", "retired", "exhausted"]) {
 //     para ele aqui -- o que chega no lugar e null, ja coberto acima.
 {
   const cru =
-    '{"version":20,"id":__ID__,"ok":true,"result":' +
+    '{"version":21,"id":__ID__,"ok":true,"result":' +
     JSON.stringify(snapshotValido()).replace('"capacity":8', '"capacity":1e400') +
     "}";
   await esperaErro(cru, "capacity", "capacity = 1e400 (Infinity na borda JSON)");
@@ -621,6 +622,14 @@ for (const owner of ["main","sun","local"]) {
   }
 }
 
+for (const value of [undefined,null,0,1,"true",{},[]]) {
+  const p=snapshotValido();p.settings.gpuShadowSourceSharing=value;
+  await esperaErro(p,"gpuShadowSourceSharing","source-sharing policy must have boolean provenance");
+}
+for(const value of [false,true]) {
+  const p=snapshotValido();p.settings.gpuShadowSourceSharing=value;
+  await esperaOk(p,"both source-sharing policies are valid");
+}
 rmSync(outDir, { recursive: true, force: true });
 
 if (failures > 0) {

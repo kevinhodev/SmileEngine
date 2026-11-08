@@ -547,6 +547,7 @@ namespace Smile {
         S.GpuCulling = S.GpuIndirectMainView && UseGpuCulling;
         S.GpuIndirectSun = CpuStatsBuilding.GpuSunActive;
         S.GpuIndirectLocal = CpuStatsBuilding.GpuLocalActive;
+        S.GpuShadowSourceSharing = UseGpuShadowSourceSharing;
         S.DerivedTemporalTransforms = Settings().GetDerivedTemporalTransforms();
         // Pre-requisitos da leitura dos contadores de sombra. Ver a nota no FrameCapture.h.
         S.UseSunShadows      = UseSunShadows;

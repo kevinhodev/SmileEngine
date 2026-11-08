@@ -48,7 +48,8 @@ import path from "node:path";
 // 18: local shadows, physical view banks and an explicit raster-direct profiling override.
 // 19: pre-cull raster complement and owner-lifetime chain refusal diagnostics.
 // 20: cumulative local raw expansions and cross-owner source imports.
-const PROTOCOL_VERSION = 20;
+// 21: same-executable A/B policy for shadow source sharing, required in profile settings.
+const PROTOCOL_VERSION = 21;
 const DEFAULT_PIPE_NAME = "SmileEngine-MCP-v1";
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_INLINE_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -475,6 +476,7 @@ export interface ProfileOverrides {
   gpuCulling?: boolean;
   gpuIndirectSun?: boolean;
   gpuIndirectLocal?: boolean;
+  gpuShadowSourceSharing?: boolean;
   restirDI?: boolean;
   frustumCulling?: boolean;
   occlusionCulling?: boolean;
@@ -697,6 +699,8 @@ export class SmileEditorBridge {
       throw new Error("Snapshot de perfil invalido retornado pelo editor.");
     }
     const snapshot = result as Partial<ProfileSnapshot>;
+    if (typeof snapshot.settings?.gpuShadowSourceSharing !== "boolean")
+      throw new Error("Snapshot sem settings.gpuShadowSourceSharing valido (protocolo 21).");
     if (!Array.isArray(snapshot.direct) || !Array.isArray(snapshot.asyncCompute)) {
       throw new Error("Snapshot de perfil sem timestamps de GPU.");
     }

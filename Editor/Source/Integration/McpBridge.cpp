@@ -43,7 +43,8 @@ namespace SmileEditor {
         // 18: local shadow streams, per-frame jobs/views/fallback and raster-direct validation.
         // 19: pre-cull CPU complement by reason/material and owner-lifetime chain refusals.
         // 20: cumulative local raw expansions and cross-owner source imports.
-        constexpr int kProtocolVersion = 20;
+        // 21: same-executable A/B policy for pristine shadow source sharing.
+        constexpr int kProtocolVersion = 21;
         constexpr qsizetype kMaxRequestBytes = 64 * 1024;
 
         bool ReadInteger(const QJsonObject& _Object, const char* _Name,
@@ -220,6 +221,7 @@ namespace SmileEditor {
                 { QStringLiteral("gpuCulling"), _Settings.GpuCulling },
                 { QStringLiteral("gpuIndirectSun"), _Settings.GpuIndirectSun },
                 { QStringLiteral("gpuIndirectLocal"), _Settings.GpuIndirectLocal },
+                { QStringLiteral("gpuShadowSourceSharing"), _Settings.GpuShadowSourceSharing },
                 { QStringLiteral("frustumCulling"), _Settings.FrustumCulling },
                 { QStringLiteral("occlusionCulling"), _Settings.OcclusionCulling },
                 { QStringLiteral("derivedTemporalTransforms"),
@@ -931,6 +933,7 @@ namespace SmileEditor {
             ReadOptionalBool(_Arguments, "gpuCulling", Overrides.GpuCulling) &&
             ReadOptionalBool(_Arguments, "gpuIndirectSun", Overrides.GpuIndirectSun) &&
             ReadOptionalBool(_Arguments, "gpuIndirectLocal", Overrides.GpuIndirectLocal) &&
+            ReadOptionalBool(_Arguments, "gpuShadowSourceSharing", Overrides.GpuShadowSourceSharing) &&
             ReadOptionalBool(_Arguments, "restirDI", Overrides.ReSTIRDI) &&
             ReadOptionalBool(_Arguments, "frustumCulling", Overrides.FrustumCulling) &&
             ReadOptionalBool(_Arguments, "occlusionCulling", Overrides.OcclusionCulling) &&

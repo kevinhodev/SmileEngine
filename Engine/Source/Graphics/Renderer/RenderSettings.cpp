@@ -259,6 +259,9 @@ namespace Smile {
             R.LocalShadows.IndirectSignature();
     }
 
+    void FRenderSettings::SetGpuShadowSourceSharing(bool _Use) { R.UseGpuShadowSourceSharing = _Use; }
+    bool FRenderSettings::GetGpuShadowSourceSharing() const { return R.UseGpuShadowSourceSharing; }
+
     void FRenderSettings::SetDerivedTemporalTransforms(bool _Use) {
         const bool Available = DerivedTemporalTransformsAvailable();
         if (!_Use) {

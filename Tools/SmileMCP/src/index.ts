@@ -965,6 +965,9 @@ server.registerTool(
       gpuIndirectLocal: z.boolean().nullish().describe(
         "A/B Fase 7: opacos spot/point por ExecuteIndirect, esfera e seis planos; exige shaders/tabelas bindless.",
       ),
+      gpuShadowSourceSharing: z.boolean().nullish().describe(
+        "Politica A/B Fase 7: reutilizar a fonte bruta do CSM nas sombras locais. Mantem ambas as cadeias ativas; localIndirect.sourceImports/sourceExpansions provam o caminho efetivo. Default true.",
+      ),
       restirDI: z.boolean().nullish().describe(
         "Override depois do preset. false usa a direta raster, necessario para provar consumo dos mapas de sombras locais.",
       ),

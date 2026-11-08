@@ -9,6 +9,7 @@ Spot/point também compartilham a expansão bruta dentro do owner Local por fram
 O protocolo 19 expõe complemento por motivo/material e recusas acumuladas por owner; o
 protocolo 20 acrescenta expansões/importações da fonte Local. A partilha CSM→Local está
 implementada; main view independente e gates de custo continuam abertos.
+O protocolo 21 permite A/B somente da partilha, sem desligar nenhum dos dois owners.
 O toggle `gpuIndirectSun` nasce
 desligado, independente de `gpuIndirectMainView`, exigindo os mesmos materiais/transforms
 bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no histórico até
@@ -1329,3 +1330,32 @@ O nono negativo (borda MCP sem a validação dos dois totais) produziu 16 falhas
 restaurado passou. A igualdade exata dos mapas spot/cube está no teste de hardware; este
 smoke não captura nem compara imagens. Também não substitui o A/B de tempo com CSM e Local
 indiretos ativos nos dois lados, necessário para medir o custo líquido da cópia.
+
+## Controle isolado da partilha — 2026-11-08
+
+`gpuShadowSourceSharing` expõe a política já existente através de `FRenderSettings`, perfil
+MCP e manifesto da captura, com protocolo **21**. Default true; false apenas retira a fonte
+opcional do cull Local. Não altera classes, owners, recursos, PSOs nem histórico e não exige
+dreno. O readback da política não prova importação: a prova continua sendo o delta por frame
+de `sourceImports`/`sourceExpansions`. Ambos os valores booleanos são válidos; ausência ou
+outro tipo no snapshot é recusado na borda.
+
+O teste de hardware alterna OFF→ON com CSM e Local indiretos sempre ativos, exige o caminho
+correto pelos totais internos e confronta exatamente os mapas CSM, spot e cube antes/depois.
+A ferramenta `validate:gpu-driven:phase7-cross-owner-ab -- --1m` usa OFF-A/ON-A/OFF-B/ON-B,
+24 frames CPU e GPU-direct distintos por braço, warmup de seis segundos e intervalo de
+250 ms. Os dois owners permanecem indiretos, o cache CSM desligado e as quatro cascatas
+regravadas. Cada braço também produz captura científica em fase temporal 64, com reset de
+histórico, pose e horário fixados.
+
+`compare-gpu-driven-phase7-cross-owner.py` exige mesma configuração entre amostras, exceto
+a política de partilha, e os mesmos campos de câmera/resolução/iluminação/fase temporal nos
+quatro manifestos. Confronta ON-A e ON-B com a média dos OFFs e seu piso visual. Mede somente
+`rawMilliseconds` da fila direta, sem substituir por timestamps suavizados. Publica mediana,
+p95 interpolado e extremos dos passes Local, CSM+Local e Frame GPU, mais CPU e footprint.
+Os deltas dos contadores são conferidos novamente pelo comparador.
+
+Checks do controle: Release completo **73/73**, 111,44 s (renderer 8,62 s; borda 46,68 s).
+Editor Debug compila e o renderer passa (**2/2** com fixture), 32,86 s. Dois negativos
+restaurados: ignorar a política reprova no caminho realmente executado; remover a validação
+da política reprova na borda. Nenhum timeout ou limpeza de auxiliares nesta rodada.

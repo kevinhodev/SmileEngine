@@ -1187,6 +1187,7 @@ namespace Smile {
         bool              UseGpuCulling = false;
         bool              UseGpuIndirectSun = false;
         bool              UseGpuIndirectLocal = false;
+        bool              UseGpuShadowSourceSharing = true;
 
         FHiZOcclusion     HiZ; // occlusion culling HZB (build + teste + readback ring)
         bool              UseOcclusionCulling = true;

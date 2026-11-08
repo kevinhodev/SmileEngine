@@ -75,6 +75,7 @@ namespace SmileEditor {
         Out.GpuCulling                   = Settings.GetGpuCulling();
         Out.GpuIndirectSun               = Settings.GetGpuIndirectSun();
         Out.GpuIndirectLocal             = Settings.GetGpuIndirectLocal();
+        Out.GpuShadowSourceSharing       = Settings.GetGpuShadowSourceSharing();
         Out.FrustumCulling               = Settings.GetFrustumCulling();
         Out.OcclusionCulling             = Settings.GetOcclusionCulling();
         Out.GpuIndirectMainViewAvailable = Settings.GpuIndirectMainViewAvailable();
@@ -291,6 +292,7 @@ namespace SmileEditor {
                 Settings.SetGpuCulling(*_Overrides.GpuCulling);
             if (_Overrides.GpuIndirectSun) Settings.SetGpuIndirectSun(*_Overrides.GpuIndirectSun);
             if (_Overrides.GpuIndirectLocal) Settings.SetGpuIndirectLocal(*_Overrides.GpuIndirectLocal);
+            if (_Overrides.GpuShadowSourceSharing) Settings.SetGpuShadowSourceSharing(*_Overrides.GpuShadowSourceSharing);
             if (_Overrides.ReSTIRDI) Settings.SetUseReSTIRDI(*_Overrides.ReSTIRDI);
             if (_Overrides.FrustumCulling) Settings.SetFrustumCulling(*_Overrides.FrustumCulling);
             if (_Overrides.OcclusionCulling) Settings.SetOcclusionCulling(*_Overrides.OcclusionCulling);

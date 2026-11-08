@@ -103,6 +103,10 @@ namespace Smile {
         bool GetGpuIndirectSun() const;
         void SetGpuIndirectLocal(bool Use);
         bool GetGpuIndirectLocal() const;
+        // Diagnostic A/B policy only. Actual use is proved by sourceImports/sourceExpansions;
+        // changing it preserves both shadow consumers, resources and temporal history.
+        void SetGpuShadowSourceSharing(bool Use);
+        bool GetGpuShadowSourceSharing() const;
         // Experimental A/B for Phase 4 temporal reprojection. The three consumers move
         // together so a mixed frame cannot be mistaken for a valid comparison.
         void SetDerivedTemporalTransforms(bool Use);

@@ -911,6 +911,28 @@ int wmain(int Argc, wchar_t** Argv) try {
                 "local renderer did not import the current CSM source instead of expanding it again");
             Require(FRendererIdentityTestAccess::LocalDepth(R) == ClassicLocal,
                 "cross-owner source import changed actual spot/cube shadow depth");
+            const auto SharedSunDepth = FRendererIdentityTestAccess::SunDepth(R);
+            Settings.SetGpuShadowSourceSharing(false); Frames(R,2);
+            Require(!Settings.GetGpuShadowSourceSharing(),"source sharing policy refused OFF");
+            const auto ReferenceBefore = FRendererIdentityTestAccess::LocalStreamStats(R); Frames(R,1);
+            const auto ReferenceAfter = FRendererIdentityTestAccess::LocalStreamStats(R);
+            Require(R.CpuStats().GpuSunActive && R.CpuStats().GpuLocalActive &&
+                ReferenceAfter.ShadowSourceImports == ReferenceBefore.ShadowSourceImports &&
+                ReferenceAfter.LocalSourceExpansions-ReferenceBefore.LocalSourceExpansions==1,
+                "source-sharing OFF must preserve both indirect owners and execute independent expansion");
+            Require(FRendererIdentityTestAccess::LocalDepth(R)==ClassicLocal &&
+                FRendererIdentityTestAccess::SunDepth(R)==SharedSunDepth,
+                "source-sharing OFF changed the actual CSM or spot/cube depth");
+            Settings.SetGpuShadowSourceSharing(true); Frames(R,2);
+            const auto AgainBefore = FRendererIdentityTestAccess::LocalStreamStats(R); Frames(R,1);
+            const auto AgainAfter = FRendererIdentityTestAccess::LocalStreamStats(R);
+            Require(Settings.GetGpuShadowSourceSharing() &&
+                AgainAfter.ShadowSourceImports-AgainBefore.ShadowSourceImports==1 &&
+                AgainAfter.LocalSourceExpansions==AgainBefore.LocalSourceExpansions,
+                "source-sharing ON did not restore import without independent expansion");
+            Require(FRendererIdentityTestAccess::LocalDepth(R)==ClassicLocal &&
+                FRendererIdentityTestAccess::SunDepth(R)==SharedSunDepth,
+                "source-sharing ON changed the actual CSM or spot/cube depth");
             Settings.SetGpuIndirectSun(false); Settings.SetUseSunShadows(false); Frames(R,2);
             const auto UnsharedBefore = FRendererIdentityTestAccess::LocalStreamStats(R);
             Frames(R,1);

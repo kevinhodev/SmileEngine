@@ -25,7 +25,7 @@ try {
     await call("smile_run_editor",{configuration:"Release",scenePath:`build/Tests/SyntheticScenes/Synthetic_${size}.sscene`,
       waitUntilReady:true,startupTimeoutSeconds:300});
     scene.editorStatus=await call("smile_editor_status",{timeoutSeconds:3});
-    check(scene.editorStatus.protocolVersion===20,"diagnostic smoke requires editor protocol 20");
+    check(scene.editorStatus.protocolVersion===21,"diagnostic smoke requires editor protocol 21");
     for(const enabled of [false,true,false]) {
       await call("smile_profile_configure",{preset:"controlled_native",bookmarkSlot:1,timeOfDayHours:16,
         backgroundThrottle:false,bindlessMaterials:true,bindlessTransforms:true,gpuIndirectMainView:enabled,

@@ -546,6 +546,7 @@ namespace Smile {
                 File << "  \"gpuCulling\": " << Bool(_State.GpuCulling) << ",\n";
                 File << "  \"gpuIndirectSun\": " << Bool(_State.GpuIndirectSun) << ",\n";
                 File << "  \"gpuIndirectLocal\": " << Bool(_State.GpuIndirectLocal) << ",\n";
+                File << "  \"gpuShadowSourceSharing\": " << Bool(_State.GpuShadowSourceSharing) << ",\n";
                 File << "  \"derivedTemporalTransforms\": "
                      << Bool(_State.DerivedTemporalTransforms) << ",\n";
                 File << "  \"useSunShadows\": "

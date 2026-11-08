@@ -1756,8 +1756,10 @@ comportamento conservador.
 > Blend continua na CPU. A telemetria de fallback distingue complemento pré-culling,
 > top materiais e recusas acumuladas dos owners; o protocolo 20 inclui expansões/importações
 > acumuladas da fonte Local. Partilha global e promoção de custo
-> continuam pendentes. Contratos,
-> evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
+> continuam pendentes.
+> O controle `gpuShadowSourceSharing` (protocolo 21) permite medir somente a partilha,
+> mantendo CSM e Local indiretos ativos no mesmo executável, com proveniência no manifesto.
+> Contratos, evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 
 ### Objetivo
 
