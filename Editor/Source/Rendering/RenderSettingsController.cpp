@@ -394,6 +394,9 @@ namespace SmileEditor {
         Out.GpuIndirectStagingBytes   = S.GpuIndirectStagingBytes;
         Out.GpuIndirectUploadBytes    = S.GpuIndirectUploadBytes;
         Out.GpuIndirectReadbackBytes  = S.GpuIndirectReadbackBytes;
+        Out.RasterFallbackMain = S.RasterFallbackMain; Out.RasterFallbackShadows = S.RasterFallbackShadows;
+        Out.IndirectChainRefusals = S.IndirectChainRefusals;
+        Out.RasterFallbackScratchReservedBytes = S.RasterFallbackScratchReservedBytes;
         Out.GpuSunActive = S.GpuSunActive; Out.GpuSunChains = S.GpuSunChains;
         Out.GpuSunLastReason = S.GpuSunLastReason; Out.GpuSunValidViews = S.GpuSunValidViews;
         Out.GpuSunReason = S.GpuSunReason; Out.SunRefreshMask = S.SunRefreshMask;

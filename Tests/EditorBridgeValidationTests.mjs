@@ -79,7 +79,10 @@ function check(condition, what, detail = "") {
   failures += 1;
 }
 
-// Snapshot minimo VALIDO, no formato do protocolo 18.
+// Snapshot minimo VALIDO, no formato do protocolo 19.
+const rasterReasonKeys = ["eligible", "blend", "unsupportedClass", "meshOffsets", "meshIndexCount", "missingInstance", "invalidMaterial", "invalidMesh"];
+const refusalKeys = ["notBuilt", "noCommandList", "notPrepared", "candidatesOverflow", "tooManyRanges", "tooManyOutputs", "dispatchTooLarge", "badPoolViews", "uploadRefused", "layoutRefused", "smallBatchBuffers", "regionsRefused", "classifyRefused", "recordRefused", "missingClassConsumer"];
+function emptyRasterGroup() { return { enabled:false, considered:0, reasons:Object.fromEntries(rasterReasonKeys.map(k=>[k,0])), topMaterials:[] }; }
 function snapshotValido() {
   return {
     direct: [],
@@ -88,6 +91,8 @@ function snapshotValido() {
     asyncComputeSourceFrameIndex: null,
     frameIndex: 10,
     cpu: {
+      rasterFallback: { scope:"preCullPartition", scratchBytesReserved:0, main:emptyRasterGroup(), shadows:emptyRasterGroup(),
+        chainRefusals:Object.fromEntries(["main","sun","local"].map(k=>[k,Object.fromEntries(refusalKeys.map(r=>[r,0]))])) },
       sourceFrameIndex: 10,
       timingsMs: { buildDrawLists: 1, cullSort: 1, batchSort: 1, shadowLists: 1, submit: 1 },
       // NAO vazio: com lista vazia o laco de validacao por passe nao roda, e o snapshot valido
@@ -156,7 +161,7 @@ async function comEditorFalso(payload, body) {
               // que ele queria provar.
               payload.replace("__ID__", JSON.stringify(pedido.id))
             : JSON.stringify({
-                version: 18,
+                version: 19,
                 id: pedido.id,
                 ok: true,
                 result: typeof payload === "function" ? payload(pedido) : payload,
@@ -260,7 +265,7 @@ for (const campo of ["capacity", "live", "retired", "exhausted"]) {
 //     para ele aqui -- o que chega no lugar e null, ja coberto acima.
 {
   const cru =
-    '{"version":18,"id":__ID__,"ok":true,"result":' +
+    '{"version":19,"id":__ID__,"ok":true,"result":' +
     JSON.stringify(snapshotValido()).replace('"capacity":8', '"capacity":1e400') +
     "}";
   await esperaErro(cru, "capacity", "capacity = 1e400 (Infinity na borda JSON)");
@@ -523,6 +528,89 @@ for (const campo of ["objectConstantBytes", "objectConstantBytesReserved"]) {
   p.cpu.objectConstantBytes = 0;
   p.cpu.objectConstantBytesReserved = 0;
   await esperaOk(p, "zero nos dois (ObjectCB aposentado) e aceito");
+}
+
+// Protocol 19: production boundary, with positive cases as well as refusals.
+{
+  const p=snapshotValido(); delete p.cpu.rasterFallback;
+  await esperaErro(p,"rasterFallback","raster diagnostics are mandatory");
+}
+for (const invalid of [null,[],0,"x"]) {
+  const p=snapshotValido();p.cpu.rasterFallback=invalid;
+  await esperaErro(p,"rasterFallback","invalid root rejected");
+}
+{
+  const p=snapshotValido();p.cpu.rasterFallback.scope="draws";
+  await esperaErro(p,"scope","draw count cannot impersonate pre-cull items");
+}
+for (const group of ["main","shadows"]) {
+  for (const field of ["enabled","considered","reasons","topMaterials"]) {
+    const p=snapshotValido();delete p.cpu.rasterFallback[group][field];
+    await esperaErro(p,group,`${group}.${field} required`);
+  }
+  for (const reason of rasterReasonKeys) {
+    const p=snapshotValido();delete p.cpu.rasterFallback[group].reasons[reason];
+    await esperaErro(p,"reasons",`${group}.${reason} required`);
+    for (const invalid of [-1,2**32,"x",null]) {
+      const q=snapshotValido();q.cpu.rasterFallback[group].reasons[reason]=invalid;
+      await esperaErro(q,reason,`${group}.${reason} invalid count`);
+    }
+  }
+  const good=()=>{const p=snapshotValido();p.cpu.rasterFallback[group].enabled=true;
+    p.cpu.rasterFallback[group].considered=3;p.cpu.rasterFallback[group].reasons.blend=3;
+    p.cpu.rasterFallback[group].topMaterials=[{materialRow:0,items:3}];return p;};
+  await esperaOk(good(),`${group}: real fallback and top material accepted`);
+  {
+    const p=good();p.cpu.rasterFallback[group].considered=1.5;
+    p.cpu.rasterFallback[group].reasons.blend=1.5;p.cpu.rasterFallback[group].topMaterials=[];
+    await esperaErro(p,"considered","fractional coherent partition rejected");
+  }
+  {
+    const p=good();p.cpu.rasterFallback[group].considered=4;
+    await esperaErro(p,"partition","missing outcome rejected");
+  }
+  {
+    const p=good();p.cpu.rasterFallback[group].enabled=false;
+    await esperaErro(p,"partition","disabled owner cannot claim policy fallback");
+  }
+  for (const top of [[{materialRow:0,items:4}],[{materialRow:0,items:0}],
+    [{materialRow:snapshotValido().cpu.materialTable.rows,items:1}],[{materialRow:0,items:1},{materialRow:0,items:1}],
+    [{materialRow:0,items:1},{materialRow:0,items:2}],Array(9).fill({materialRow:0,items:1}),
+    [{materialRow:0,items:"3"}],[{materialRow:0.5,items:1}],[{materialRow:0,items:0.5}],null]) {
+    const p=good();p.cpu.rasterFallback[group].topMaterials=top;
+    await esperaErro(p,"rasterFallback",`${group}: malformed top rejected`);
+  }
+  {
+    const p=good();p.cpu.materialTable.rows=4;p.cpu.rasterFallback[group].topMaterials=[{materialRow:2,items:2},{materialRow:1,items:1}];
+    await esperaOk(p,"descending top accepted");
+    p.cpu.rasterFallback[group].topMaterials=[{materialRow:2,items:1},{materialRow:1,items:1}];
+    await esperaErro(p,"ordem","tie must use ascending row");
+  }
+  {
+    const p=good();p.cpu.rasterFallback[group].considered=2**32-1;
+    p.cpu.rasterFallback[group].reasons.blend=2**32-1;p.cpu.rasterFallback[group].topMaterials=[];
+    await esperaOk(p,"u32 edge accepted");
+  }
+}
+for (const bytes of [undefined,-1,null,"0",0.5,Number.MAX_SAFE_INTEGER+1]) {
+  const p=snapshotValido();p.cpu.rasterFallback.scratchBytesReserved=bytes;
+  await esperaErro(p,"scratchBytesReserved","reserved CPU bytes must be exact");
+}
+{
+  const p=snapshotValido();p.cpu.rasterFallback.scratchBytesReserved=2**32;
+  await esperaOk(p,"reserved CPU bytes may exceed u32");
+}
+for (const owner of ["main","sun","local"]) {
+  for (const key of refusalKeys) {
+    const p=snapshotValido();delete p.cpu.rasterFallback.chainRefusals[owner][key];
+    await esperaErro(p,owner,`${owner}.${key} total mandatory`);
+    const q=snapshotValido();q.cpu.rasterFallback.chainRefusals[owner][key]=2**32;
+    await esperaOk(q,`${owner}.${key} cumulative count can exceed u32`);
+    q.cpu.rasterFallback.chainRefusals[owner][key]=0.5;
+    await esperaErro(q,key,`${owner}.${key} fractional cumulative total rejected`);
+    q.cpu.rasterFallback.chainRefusals[owner][key]=Number.MAX_SAFE_INTEGER+1;
+    await esperaErro(q,key,`${owner}.${key} inexact cumulative total rejected`);
+  }
 }
 
 rmSync(outDir, { recursive: true, force: true });

@@ -165,6 +165,13 @@ namespace Smile {
     };
 
     const char* GpuMainViewReason(u32 Reason);
+    inline const char* GpuMainViewReasonKey(u32 Reason) {
+        constexpr const char* Keys[]{"ok", "notBuilt", "noCommandList", "notPrepared", "candidatesOverflow",
+            "tooManyRanges", "tooManyOutputs", "dispatchTooLarge", "badPoolViews", "uploadRefused",
+            "layoutRefused", "smallBatchBuffers", "regionsRefused", "classifyRefused", "recordRefused", "missingClassConsumer"};
+        static_assert(std::size(Keys) == GpuMainViewReasonCount);
+        return Reason < GpuMainViewReasonCount ? Keys[Reason] : "unknown";
+    }
 
     // Contadores da GPU de UMA cadeia executada, lidos de volta no uso seguinte do mesmo slot. So
     // telemetria.
@@ -292,6 +299,9 @@ namespace Smile {
         ID3D12Resource* ShadowExpandedSourceResource() const { return ShadowExpandedSource_.Get(); }
 
         const FGpuMainViewStats&       Stats() const { return Stats_; }
+        void ReportConsumerRefusal(u32 Detail) noexcept {
+            if (Detail != GpuIndirectRecordOk) Refuse(GpuMainViewRecordRefused, Detail);
+        }
         const FGpuMainViewGpuCounters& LastGpuCounters() const { return LastGpuCounters_; }
 
         // Bytes de CONTEUDO por orcamento, como no FGpuTableFootprint: VRAM, staging do host, upload dos

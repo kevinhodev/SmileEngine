@@ -5,6 +5,7 @@
 #include "Smile/Core/Logger.h"
 #include "Smile/Core/VersionInfo.h"
 #include "Smile/Graphics/GI/DDGI.h"
+#include "Smile/Graphics/Scene/GpuIndirectMainView.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -40,7 +41,8 @@ namespace SmileEditor {
         // telemetria da cadeia. Um cliente 13 nao consegue distinguir fallback CPU de cadeia
         // ativa e portanto nao pode validar o gate da Fase 5.
         // 18: local shadow streams, per-frame jobs/views/fallback and raster-direct validation.
-        constexpr int kProtocolVersion = 18;
+        // 19: pre-cull CPU complement by reason/material and owner-lifetime chain refusals.
+        constexpr int kProtocolVersion = 19;
         constexpr qsizetype kMaxRequestBytes = 64 * 1024;
 
         bool ReadInteger(const QJsonObject& _Object, const char* _Name,
@@ -249,6 +251,32 @@ namespace SmileEditor {
         // Uma amostra e uma AMOSTRA: para benchmark, o agente coleta varios frames distintos
         // depois do aquecimento e calcula mediana/p95/min/max. Um snapshot unico nao e resultado
         // de performance.
+        QJsonObject SerializeRasterGroup(const Smile::FGpuRasterFallbackStats& S) {
+            QJsonObject Reasons;
+            for (Smile::u32 R = 0; R < Smile::GpuRasterReasonCount; ++R)
+                Reasons.insert(QString::fromUtf8(Smile::GpuRasterFallbackKey(R)), static_cast<double>(S.Reasons[R]));
+            QJsonArray Top;
+            for (Smile::u32 I = 0; I < S.TopCount; ++I) Top.append(QJsonObject{
+                {QStringLiteral("materialRow"), static_cast<double>(S.TopMaterials[I].MaterialRow)},
+                {QStringLiteral("items"), static_cast<double>(S.TopMaterials[I].Items)}});
+            return {{QStringLiteral("enabled"), S.Enabled}, {QStringLiteral("considered"), static_cast<double>(S.Considered)},
+                {QStringLiteral("reasons"), Reasons}, {QStringLiteral("topMaterials"), Top}};
+        }
+        QJsonObject SerializeRasterFallback(const FCpuProfileSnapshot& S) {
+            QJsonObject Owners;
+            constexpr const char* Names[]{"main", "sun", "local"};
+            for (Smile::u32 O = 0; O < 3; ++O) {
+                QJsonObject Counts;
+                for (Smile::u32 R = 1; R < Smile::GpuMainViewReasonCount; ++R)
+                    Counts.insert(QString::fromUtf8(Smile::GpuMainViewReasonKey(R)), static_cast<double>(S.IndirectChainRefusals[O][R]));
+                Owners.insert(QString::fromUtf8(Names[O]), Counts);
+            }
+            return {{QStringLiteral("scope"), QStringLiteral("preCullPartition")},
+                {QStringLiteral("scratchBytesReserved"), static_cast<double>(S.RasterFallbackScratchReservedBytes)},
+                {QStringLiteral("main"), SerializeRasterGroup(S.RasterFallbackMain)},
+                {QStringLiteral("shadows"), SerializeRasterGroup(S.RasterFallbackShadows)},
+                {QStringLiteral("chainRefusals"), Owners}};
+        }
         QJsonObject SerializeCpuStats(const FCpuProfileSnapshot& _Cpu) {
             QJsonArray Passes;
             for (const FCpuSubmitPassSnapshot& P : _Cpu.Passes) {
@@ -277,6 +305,7 @@ namespace SmileEditor {
                 });
             }
             return QJsonObject{
+                {QStringLiteral("rasterFallback"), SerializeRasterFallback(_Cpu)},
                 // ⚠️ Identidade da serie de CPU. A serie de GPU tem a sua propria
                 // (directGpuSourceFrameIndex/asyncComputeSourceFrameIndex, no nivel de cima) e
                 // estao ATRASADAS: sao series

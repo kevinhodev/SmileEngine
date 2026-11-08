@@ -1752,7 +1752,8 @@ comportamento conservador.
 > Em 2026-11-03, CSM e spot/point também recebem classes masked/two-sided, com PSO de alpha-clip
 > própria e preflight de todas as classes antes do primeiro draw. A continuação migra as três
 > classes raster também no main view, preservando os ramos depth-only/depth-normal e o late HZB.
-> Blend continua na CPU. Partilha global, fallback por motivo e promoção de custo
+> Blend continua na CPU. A telemetria de fallback distingue complemento pré-culling,
+> top materiais e recusas acumuladas dos owners (protocolo 19). Partilha global e promoção de custo
 > continuam pendentes. Contratos,
 > evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 

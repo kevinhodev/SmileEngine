@@ -1098,6 +1098,7 @@ namespace Smile {
         FGpuIndirectMainView   IndirectMainView;
         FGpuIndirectMainView   IndirectSun;
         FGpuIndirectMainView   IndirectLocal;
+        std::vector<u32> RasterMainMaterialCounts, RasterShadowMaterialCounts;
 
         FRaytracingScene RaytracingScene;
         // Recursos neutros quando nao existe volume DDGI.

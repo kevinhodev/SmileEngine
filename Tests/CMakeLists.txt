@@ -523,6 +523,13 @@ set_tests_properties(Smile.GpuIndirectArgsWarp PROPERTIES
 add_executable(SmileSubmitStatsTests
     SubmitStatsTests.cpp
 )
+add_executable(SmileRasterFallbackTests RasterFallbackTests.cpp)
+target_link_libraries(SmileRasterFallbackTests PRIVATE SmileEngine)
+target_compile_features(SmileRasterFallbackTests PRIVATE cxx_std_20)
+target_compile_definitions(SmileRasterFallbackTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+set_target_properties(SmileRasterFallbackTests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF FOLDER "Tests")
+add_test(NAME Smile.RasterFallback COMMAND SmileRasterFallbackTests)
+set_tests_properties(Smile.RasterFallback PROPERTIES LABELS "telemetry;gpu-driven" TIMEOUT 30)
 
 target_compile_features(SmileSubmitStatsTests PRIVATE cxx_std_20)
 target_link_libraries(SmileSubmitStatsTests PRIVATE SmileEngine d3d12 dxgi)

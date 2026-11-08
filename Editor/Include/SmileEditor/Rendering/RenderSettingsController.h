@@ -1,4 +1,5 @@
 #pragma once
+#include "Smile/Graphics/Scene/GpuRasterFallback.h"
 
 #include "SmileEditor/Viewport/RenderThread.h"
 #include "Smile/Graphics/GI/IndirectPolicy.h"
@@ -157,6 +158,9 @@ namespace SmileEditor {
     };
 
     struct FCpuProfileSnapshot {
+        Smile::FGpuRasterFallbackStats RasterFallbackMain, RasterFallbackShadows;
+        Smile::u64 RasterFallbackScratchReservedBytes = 0;
+        std::array<std::array<Smile::u64, 16>, 3> IndirectChainRefusals{};
         // Frame que ESTES numeros descrevem. Difere do FrameIndex geral, que ja avancou quando
         // o snapshot e lido — sem isso uma automacao correlacionaria CPU e GPU de frames
         // diferentes sem perceber.

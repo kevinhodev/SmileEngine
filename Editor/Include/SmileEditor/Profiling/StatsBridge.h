@@ -40,6 +40,7 @@ namespace SmileEditor {
         // editor. Ver Smile::FCpuFrameStats.
         Q_PROPERTY(QVariantList cpuTimings READ GetCpuTimings NOTIFY Updated)
         Q_PROPERTY(QVariantList submitPasses READ GetSubmitPasses NOTIFY Updated)
+        Q_PROPERTY(QVariantList rasterFallback READ GetRasterFallback NOTIFY Updated)
         Q_PROPERTY(int sceneMeshDraws READ GetSceneMeshDraws NOTIFY Updated)
         Q_PROPERTY(int materialBinds READ GetMaterialBinds NOTIFY Updated)
         // Draws que CONSOMEM MATERIAL e ainda o amarram por item (Fase 3). Nao e
@@ -94,6 +95,7 @@ namespace SmileEditor {
         QString      GetGpuSlotsText() const;
         QString      GetMaterialTableText() const;
         QString      GetOmmRebakeText() const;
+        QVariantList GetRasterFallback() const { return Snapshot.RasterFallback; }
         double       GetSrvHeapFrac() const;
 
     signals:
@@ -126,6 +128,7 @@ namespace SmileEditor {
             QVariantList ShadowCascades;
             QVariantList CpuTimings;
             QVariantList SubmitPasses;
+            QVariantList RasterFallback;
             int          SceneMeshDraws = 0;
             int          MaterialBinds  = 0;
             int          MaterialFallbackDraws = 0;

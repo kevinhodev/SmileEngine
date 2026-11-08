@@ -712,8 +712,10 @@ namespace Smile {
                     {GpuPipelineClassOpaqueOneSided, OpaqueVsBindlessPSO.Get()},
                     {GpuPipelineClassOpaqueTwoSided, OpaqueVsBindlessPSO.Get()},
                     {GpuPipelineClassMasked, MaskedVsBindlessPSO.Get()}};
-                IndirectDrawn = GpuRecordIndirectBatches(_CommandList, Stream->Layout(),
-                    Stream->PoolViews(), Targets, Batches, Stream->PipelineClasses(), Calls) == GpuIndirectRecordOk;
+                const u32 Result = GpuRecordIndirectBatches(_CommandList, Stream->Layout(),
+                    Stream->PoolViews(), Targets, Batches, Stream->PipelineClasses(), Calls);
+                IndirectDrawn = Result == GpuIndirectRecordOk;
+                if (!IndirectDrawn && _Indirect->ConsumerRefused) _Indirect->ConsumerRefused(Result);
                 if (_Stats && IndirectDrawn) _Stats->IndirectCalls += Calls;
             }
         }

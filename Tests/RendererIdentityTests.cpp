@@ -225,6 +225,7 @@ namespace Smile {
             return Out;
         }
         static FGpuMainViewStats LocalStreamStats(const Renderer& R) { return R.IndirectLocal.Stats(); }
+        static u32 MaterialRow(Renderer& R, const FMaterial* M) { return R.MaterialTable.RowOf(M); }
         static u32 LocalSpotFrustumRejected(const Renderer& R) {
             u32 Rejected = 0;
             for (u32 S = 0; S < FLocalShadows::kMaxShadows; ++S)
@@ -888,6 +889,10 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(FRendererIdentityTestAccess::LocalSpotFrustumRejected(R) == 0,
                 "spot classification still receives candidates outside its planes");
             const auto LocalExpected = ExpectedSun();
+            const auto& Policy = R.CpuStats().RasterFallbackShadows;
+            Require(Policy.Enabled && Policy.Considered == LocalExpected[0]+LocalExpected[1]+LocalExpected[2] &&
+                Policy.Reasons[GpuRasterEligible] == LocalExpected[1]+LocalExpected[2] && Policy.TopCount == 0,
+                "shadow complement diagnostics must count unique eligible items, not seven views");
             Require(R.CpuStats().GpuLocalActive && R.CpuStats().GpuLocalViews == 7 &&
                 R.CpuStats().GpuLocalValidViews >= 7 && R.CpuStats().GpuLocalReason == 0 &&
                 R.CpuStats().GpuLocalCpuListItems == LocalExpected[0] &&
@@ -897,6 +902,8 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(FRendererIdentityTestAccess::LocalDepth(R) == ClassicLocal,
                 "spot/cube indirect depth differs from classic geometry");
             FRendererIdentityTestAccess::LocalBatchCapacity(R,true); Frames(R,2);
+            Require(R.CpuStats().IndirectChainRefusals[2][GpuMainViewSmallBatchBuffers] > 0,
+                "local chain refusal must reach the published reason totals");
             Require(R.CpuStats().GpuLocalLastReason == GpuMainViewSmallBatchBuffers &&
                 R.CpuStats().GpuLocalViews == 0 && R.CpuStats().GpuLocalFullListBuilds == 1 &&
                 R.CpuStats().GpuLocalFullListItems == LocalExpected[0]+LocalExpected[1]+LocalExpected[2] &&
@@ -943,6 +950,9 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(R.CpuStats().GpuSunCpuListItems==0 && R.CpuStats().GpuLocalCpuListItems==0 &&
                 R.CpuStats().GpuSunStaticCandidates==3 && R.CpuStats().GpuLocalCandidates==3,
                 "three raster classes must enter shadows exactly once, Blend excluded");
+            Require(R.CpuStats().RasterFallbackShadows.Considered == 3 &&
+                R.CpuStats().RasterFallbackShadows.Reasons[GpuRasterBlend] == 0,
+                "blend must not enter shadow fallback diagnostics");
             Require(FRendererIdentityTestAccess::SunDepth(R)==AlphaSun,
                 "masked/two-sided indirect CSM lost cutouts or geometry");
             Require(FRendererIdentityTestAccess::LocalDepth(R)==AlphaLocal,
@@ -1007,6 +1017,22 @@ int wmain(int Argc, wchar_t** Argv) try {
             Settings.SetUseAO(true); Settings.SetGpuCulling(true);
             Settings.SetGpuIndirectMainView(true); Frames(R,6);
             const auto CutoutMain = FRendererIdentityTestAccess::MainGeometry(R);
+            const auto& MainPolicy = R.CpuStats().RasterFallbackMain;
+            u32 LiveItems = 0, BlendedItems = 0;
+            for (const auto& Item : Scene.Renderables()) {
+                if (!Item.Visible || Item.RaytracingOnly || !Item.Mesh || !Item.Mesh->IsValid()) continue;
+                ++LiveItems;
+                if (Item.Material && Item.Material->Blend) ++BlendedItems;
+            }
+            Require(MainPolicy.Enabled && MainPolicy.Considered == LiveItems &&
+                MainPolicy.Reasons[GpuRasterBlend] == BlendedItems,
+                "main complement diagnostics must come from the production partition");
+            Require(BlendedItems > 0 && MainPolicy.TopCount > 0,
+                "main diagnostic fixture needs a real CPU complement");
+            const u32 BlendRow = FRendererIdentityTestAccess::MaterialRow(R, Scene.FindRenderable(Cards.BlendId)->Material);
+            Require(std::any_of(MainPolicy.TopMaterials.begin(), MainPolicy.TopMaterials.begin()+MainPolicy.TopCount,
+                [&](const auto& Top) { return Top.MaterialRow == BlendRow && Top.Items > 0; }),
+                "real blend material must appear among top CPU offenders");
             Cards.Masked->Constants.AlphaTest=0; Cards.Masked->UpdateConstants();
             Settings.NotifyMaterialRTStateChanged(); Frames(R,6);
             const auto FilledMain = FRendererIdentityTestAccess::MainGeometry(R);

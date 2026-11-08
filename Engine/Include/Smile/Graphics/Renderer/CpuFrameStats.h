@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Smile/Core/Types.h"
+#include "Smile/Graphics/Scene/GpuRasterFallback.h"
 #include <chrono>
 
 namespace Smile {
@@ -133,6 +134,10 @@ namespace Smile {
     };
 
     struct FCpuFrameStats {
+        FGpuRasterFallbackStats RasterFallbackMain, RasterFallbackShadows;
+        u64 RasterFallbackScratchReservedBytes = 0;
+        // Owner lifetime totals, not per-frame deltas. Enum count is checked by the producer.
+        std::array<std::array<u64, 16>, 3> IndirectChainRefusals{};
         static constexpr u32 kPassCount = static_cast<u32>(ESubmitPass::Count);
 
         // --- Tempos de CPU (ms). Preparacao e submissao separadas de proposito: o GPU-driven

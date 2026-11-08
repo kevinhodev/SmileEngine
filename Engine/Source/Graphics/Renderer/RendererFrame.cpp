@@ -897,6 +897,12 @@ namespace Smile {
             RetireObjectCB();
         }
 
+        // Diagnostic scratch grows only before the command list opens. Counts are indexed by
+        // canonical material row; no map allocation or second renderable scan in BuildDrawLists.
+        if (UseGpuIndirectMainView || UseGpuIndirectSun || UseGpuIndirectLocal) {
+            RasterMainMaterialCounts.assign(MaterialTable.RowCount(), 0u);
+            RasterShadowMaterialCounts.assign(MaterialTable.RowCount(), 0u);
+        }
         Backend->DirectQueue.BeginFrame();
         IndirectSun.CollectFrame(Backend->DirectQueue.FrameIndex());
         IndirectLocal.CollectFrame(Backend->DirectQueue.FrameIndex());
@@ -962,6 +968,7 @@ namespace Smile {
                     IndirectConsumerReason = GpuIndirectBatchesPreflight(IndirectMainView.Layout(),
                         IndirectMainView.PoolViews(), DrawTargets, Geometry, IndirectMainView.PipelineClasses());
                 IndirectActive = IndirectConsumerReason == GpuIndirectRecordOk;
+                if (!IndirectActive) IndirectMainView.ReportConsumerRefusal(IndirectConsumerReason);
                 if (!IndirectActive) LogError("main-view indirect consumer preflight refused; using CPU lists");
             }
         }
@@ -1233,6 +1240,11 @@ namespace Smile {
         CpuStatsBuilding.GpuLocalStaging = IndirectLocal.StagingBytes();
         CpuStatsBuilding.GpuLocalUpload = IndirectLocal.UploadBytes();
         CpuStatsBuilding.GpuLocalReadback = IndirectLocal.ReadbackBytes();
+        static_assert(std::tuple_size_v<decltype(CpuStatsBuilding.IndirectChainRefusals)::value_type> == GpuMainViewReasonCount);
+        CpuStatsBuilding.IndirectChainRefusals = {IndirectMainView.Stats().Refusals,
+            IndirectSun.Stats().Refusals, IndirectLocal.Stats().Refusals};
+        CpuStatsBuilding.RasterFallbackScratchReservedBytes =
+            (static_cast<u64>(RasterMainMaterialCounts.capacity()) + RasterShadowMaterialCounts.capacity()) * sizeof(u32);
         // Antes do ++ do FrameIndex la embaixo: aqui ele ainda e o indice do frame que acabou
         // de ser submetido, que e exatamente o frame que estes numeros descrevem.
         CpuStatsBuilding.SourceFrameIndex = FrameState->FrameIndex;

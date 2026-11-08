@@ -46,7 +46,8 @@ import path from "node:path";
 // 16: independent CSM streams, delayed diagnostics, footprint and static refresh mask.
 // 17: CPU shadow complement and lazy full fallback, required in samples and summary.
 // 18: local shadows, physical view banks and an explicit raster-direct profiling override.
-const PROTOCOL_VERSION = 18;
+// 19: pre-cull raster complement and owner-lifetime chain refusal diagnostics.
+const PROTOCOL_VERSION = 19;
 const DEFAULT_PIPE_NAME = "SmileEngine-MCP-v1";
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_INLINE_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -214,6 +215,7 @@ export interface CpuProfileStats {
     rowsScanned: number;
     bytesUploadedTotal: number;
   };
+  rasterFallback: RasterFallbackProfile;
   indirectMainView: {
     active: boolean;
     chainsRecorded: number;
@@ -246,6 +248,61 @@ export interface CpuProfileStats {
     staticCandidates: number; dynamicCandidates: number;
   };
   passes: CpuSubmitPass[];
+}
+
+const RASTER_REASON_KEYS = ["eligible", "blend", "unsupportedClass", "meshOffsets", "meshIndexCount", "missingInstance", "invalidMaterial", "invalidMesh"] as const;
+const CHAIN_REFUSAL_KEYS = ["notBuilt", "noCommandList", "notPrepared", "candidatesOverflow", "tooManyRanges", "tooManyOutputs", "dispatchTooLarge", "badPoolViews", "uploadRefused", "layoutRefused", "smallBatchBuffers", "regionsRefused", "classifyRefused", "recordRefused", "missingClassConsumer"] as const;
+export interface RasterFallbackProfile {
+  scope: "preCullPartition";
+  scratchBytesReserved: number;
+  main: RasterFallbackGroup;
+  shadows: RasterFallbackGroup;
+  chainRefusals: Record<"main" | "sun" | "local", Record<string, number>>;
+}
+interface RasterFallbackGroup {
+  enabled: boolean; considered: number;
+  reasons: Record<(typeof RASTER_REASON_KEYS)[number], number>;
+  topMaterials: { materialRow: number; items: number }[];
+}
+function validateRasterFallback(value: unknown, materialRows: number): void {
+  const record = (v: unknown, path: string): Record<string, unknown> => {
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`rasterFallback.${path} invalido`);
+    return v as Record<string, unknown>;
+  };
+  const count = (v: unknown, max: number, path: string): number => {
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > max) throw new Error(`rasterFallback.${path} invalido`);
+    return v;
+  };
+  const exact = (v: Record<string, unknown>, keys: readonly string[], path: string) => {
+    if (Object.keys(v).length !== keys.length || keys.some(k => !(k in v))) throw new Error(`rasterFallback.${path} incompleto`);
+  };
+  const root = record(value, "root");
+  if (root.scope !== "preCullPartition") throw new Error("rasterFallback.scope invalido");
+  count(root.scratchBytesReserved, Number.MAX_SAFE_INTEGER, "scratchBytesReserved");
+  for (const key of ["main", "shadows"]) {
+    const g = record(root[key], key);
+    if (typeof g.enabled !== "boolean") throw new Error(`rasterFallback.${key}.enabled invalido`);
+    const n = count(g.considered, 0xFFFFFFFF, `${key}.considered`);
+    const reasons = record(g.reasons, `${key}.reasons`); exact(reasons, RASTER_REASON_KEYS, `${key}.reasons`);
+    let sum = 0;
+    for (const reason of RASTER_REASON_KEYS) sum += count(reasons[reason], 0xFFFFFFFF, `${key}.reasons.${reason}`);
+    if (sum !== n || (!g.enabled && n !== 0)) throw new Error(`rasterFallback.${key}.partition invalida`);
+    if (!Array.isArray(g.topMaterials) || g.topMaterials.length > 8) throw new Error(`rasterFallback.${key}.topMaterials invalido`);
+    const seen = new Set<number>(); let topSum = 0, lastItems = Infinity, lastRow = -1;
+    for (const entry of g.topMaterials) {
+      const e = record(entry, `${key}.topMaterials`);
+      const row = count(e.materialRow, 0xFFFFFFFF, `${key}.materialRow`);
+      const items = count(e.items, 0xFFFFFFFF, `${key}.items`);
+      if (!items || row >= materialRows || seen.has(row) || items > lastItems || (items === lastItems && row <= lastRow)) throw new Error(`rasterFallback.${key}.topMaterials ordem/linha invalida`);
+      seen.add(row); topSum += items; lastItems = items; lastRow = row;
+    }
+    if (topSum > n - (reasons.eligible as number)) throw new Error(`rasterFallback.${key}.topMaterials excede complemento`);
+  }
+  const owners = record(root.chainRefusals, "chainRefusals"); exact(owners, ["main", "sun", "local"], "chainRefusals");
+  for (const owner of ["main", "sun", "local"]) {
+    const counts = record(owners[owner], `chainRefusals.${owner}`); exact(counts, CHAIN_REFUSAL_KEYS, `chainRefusals.${owner}`);
+    for (const k of CHAIN_REFUSAL_KEYS) count(counts[k], Number.MAX_SAFE_INTEGER, `chainRefusals.${owner}.${k}`);
+  }
 }
 
 export interface ProfileSnapshot {
@@ -746,6 +803,7 @@ export class SmileEditorBridge {
         }
       }
     }
+    validateRasterFallback(cpu.rasterFallback, cpu.materialTable?.rows ?? 0);
     const indirect = cpu.indirectMainView as
       | Partial<CpuProfileStats["indirectMainView"]>
       | undefined;

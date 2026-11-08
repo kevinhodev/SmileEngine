@@ -6,6 +6,8 @@ classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaix
 os opacos. O CSM já compartilha uma máscara das metades de cascata ativas por frame; as point
 lights compartilham a máscara das seis faces dentro de cada luz.
 Spot/point também compartilham a expansão bruta dentro do owner Local por frame.
+O protocolo 19 expõe complemento por motivo/material e recusas acumuladas por owner; os
+gates de custo e a partilha entre owners continuam abertos.
 O toggle `gpuIndirectSun` nasce
 desligado, independente de `gpuIndirectMainView`, exigindo os mesmos materiais/transforms
 bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no histórico até
@@ -1128,3 +1130,86 @@ foi preservado/restaurado com SHA-256 conferido e permanece instalado; editor fe
 Esta fatia compartilha a expansão e sua validação de identidade, não todos os testes espaciais:
 cada luz ainda percorre a fonte bruta para sua esfera. A partilha entre owners, os diagnósticos
 de fallback por motivo e os gates de desempenho continuam pendentes.
+
+## Diagnósticos de fallback — 2026-11-06
+
+O novo `cpu.rasterFallback` do **protocolo 19** separa dois fenômenos que não devem ser somados:
+
+- `main` e `shadows`: itens únicos na partição CPU/GPU, **antes** do frustum/oclusão e dos
+  filtros de cada cascata/luz. `scope = preCullPartition` é obrigatório. Não são draws nem
+  comandos GPU. Main inclui Blend, que continua no caminho CPU; sombras excluem Blend por
+  completo, pois ele não é caster. Itens ocultos, só-RT ou com malha CPU inválida já ficaram
+  fora da lista de raster e não entram nesse denominador.
+- `chainRefusals.main/sun/local`: totais por motivo desde a construção do owner, incluindo
+  suas preparações/gravações recusadas e os consumidores que recusaram o ExecuteIndirect.
+  Persistem ao trocar cena/Setup e não são deltas do frame; o resumo publica a última amostra,
+  sem somar totais históricos. Desligar o toggle não transforma toda a cena em fallback de
+  política: o grupo fica desabilitado e zerado. Uma recusa inteira continua observável nos
+  totais e nos campos existentes de estado/último motivo.
+
+Cada grupo fecha `sum(reasons) == considered`. A lista de motivos é fechada:
+`eligible`, `blend`, `unsupportedClass`, `meshOffsets`, `meshIndexCount`, `missingInstance`,
+`invalidMaterial`, `invalidMesh`. Blend/classe/flags de malha são política; os três últimos
+são inconsistências de identidade/tabelas. A precedência dá exatamente um motivo por item:
+valida identidade e ids antes de ler linhas; depois elegibilidade, Blend, classe e flags.
+`GpuRasterFallbackFor` consulta o mesmo `GpuIndirectEligible` usado antes e os testes
+confrontam a equivalência; a escolha dos desenhos permanece a mesma. Um bit novo de política
+de malha exige atualizar explicitamente a atribuição, por `static_assert`.
+
+`topMaterials` contém até oito linhas canônicas com mais itens do complemento, contagem
+exata, ordem decrescente e empate por linha crescente. Main e sombras têm rankings separados;
+não se somam os dois para contar objetos. Linha de material é uma referência da tabela da
+cena/publicação corrente, não um Id persistente do editor. Identidade/material desconhecido
+continua contado no motivo, mas não é atribuído falsamente à linha cinza/default. Por isso
+o ranking pode cobrir menos que o complemento inteiro, além do limite de oito entradas.
+
+A contagem entra no laço de produção de `BuildDrawLists`, reutilizando meta/linhas que ele já
+consulta. Não há outra varredura de renderáveis nem mapa por objeto. Dois vetores de u32 por
+linha de material crescem/zeram antes do `BeginFrame`; contagem e seleção top-8 usam spans e
+arrays, sem alocação. A seleção custa O(materiais × 8), não sort de objetos. A memória desses
+vetores aparece em `scratchBytesReserved`, calculada pelas capacidades reais: aproximadamente
+8 B por linha, podendo continuar reservada com os toggles desligados. Não é VRAM e não está
+escondida dentro do footprint das tabelas GPU.
+
+As recusas vêm dos próprios owners e dos pontos de decisão do consumidor; sucesso não
+incrementa recusa. Chaves estáveis em inglês acompanham os índices; `GpuMainViewReasonCount`
+é amarrado ao snapshot por assert. Os canários GPU atrasados continuam em seus blocos
+existentes e não roteiam fallback. Não houve novo readback, shader ou formato de argumentos.
+
+Painel: seção **FALLBACK · ITENS ANTES DO CULLING**, com motivos, materiais, reserva CPU e
+recusas acumuladas. MCP: o snapshot e o resumo de `smile_profile_gpu` publicam o mesmo bloco
+da última amostra CPU. A borda exige grupos/chaves completos, tipos exatos, soma fechada,
+ranking válido/ordenado/sem duplicatas e limite da tabela. Contagens por frame são u32;
+bytes e acumulados aceitam inteiros exatos até `Number.MAX_SAFE_INTEGER`. Cliente/editor
+anteriores são recusados pelo protocolo, sem alterar o nome da pipe.
+
+`Smile.RasterFallback` é CPU puro e cobre decisão, precedência, ids fora da tabela, igualdade
+da porta em classes/flags, partição, ranking exato de oito, empates, grupo desligado, reset e
+recusas de consumidor. `RendererIdentity` confere a partição real, Blend real no ranking,
+Blend fora de sombras e a recusa local forçada chegando aos totais. A suíte de borda tem
+positivos (incluindo acumulados acima de u32) e negativos para as novas estruturas. Um caso
+inicial usava linha 1 como inválida num fixture com três materiais: corrigido para usar a
+capacidade exata. Outro payload cru ainda carregava protocolo 18; foi atualizado para 19.
+
+Nove regressões foram reintroduzidas e restauradas: perder a porta de malha, contar elegível
+no ranking, inverter empate, desligar a contagem real do main view, contar Blend como caster,
+remover a validação de borda, perder a cópia do snapshot Qt, perder a projeção do resumo e
+aceitar contagens fracionárias. O caso fracionário fecha a soma de propósito: só a guarda de
+inteiros o rejeita, em vez de uma inconsistência acidental da partição.
+As perdas do snapshot Qt e do resumo foram provadas no editor vivo: os testes de tipos sozinhos não alcançariam
+esses erros de fiação. Ferramenta versionada: `npm run validate:gpu-driven:phase7-fallback`
+(`-- --1m` inclui escala); verifica OFF→ON→OFF, amostras e resumo, sem modificar cenas ou
+sidecars. Requer editor inicialmente fechado e encerra somente sua sessão de validação.
+
+Build completo e suíte Release **73/73**, 152,13 s (incluindo QML lint e borda MCP); renderer
+em 8,81 s. Editor Debug compila e os dois testes afetados passam (**3/3** com fixture),
+34,49 s. As frações e o respectivo negativo foram acrescentados e verificados na suíte de
+borda separadamente depois da rodada integral; código de produção sem mudança funcional.
+Não houve timeout ou limpeza de auxiliares nesta rodada. O smoke inicial foi ajustado para
+cinco amostras, mínimo exigido pela API; a primeira tentativa com quatro foi recusada antes
+de medir. Os smokes de desenvolvimento são shakedown; a rodada final registra o commit limpo.
+
+Os diagnósticos não promovem os gates de custo: o overhead de CPU desta instrumentação não
+foi isolado por A/B, e o painel não recebeu inspeção visual automatizada. Compilação/QML lint,
+dados do renderer e transporte MCP são as provas realizadas. Partilha entre owners e custo
+geral continuam pendentes.

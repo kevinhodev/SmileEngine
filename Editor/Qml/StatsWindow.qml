@@ -766,6 +766,28 @@ Rectangle {
                     // DrawIndexedInstanced. A diferença entre os dois É o filtro do passe.
                     Card {
                         width: parent.width
+                        height: 64 + root.statsModel.rasterFallback.length * 22
+                        visible: root.statsModel.rasterFallback.length > 0
+                        Text {
+                            x: 16; y: 14
+                            text: "FALLBACK · ITENS ANTES DO CULLING"
+                            color: root.textPrimary; font.pixelSize: 11; font.weight: Font.DemiBold
+                        }
+                        Column {
+                            x: 16; y: 38; width: parent.width - 32
+                            Repeater {
+                                model: root.statsModel.rasterFallback
+                                delegate: Item {
+                                    required property var modelData
+                                    width: parent.width; height: 22
+                                    Text { text: parent.modelData.label; color: root.textMuted; font.pixelSize: 10 }
+                                    Text { anchors.right: parent.right; text: parent.modelData.value; color: root.textNormal; font.pixelSize: 10 }
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        width: parent.width
                         height: 88 + (root.statsModel.cpuTimings.length + root.statsModel.submitPasses.length) * 22
                         visible: root.statsModel.submitPasses.length > 0
 

@@ -1393,6 +1393,7 @@ namespace Smile {
                     };
                     if (const auto* Drag = SceneState->Scene.FindRenderable(SceneState->DraggingRenderableId))
                         Indirect.ForcedDynamicSlot = Drag->GpuHandle.Slot;
+                    Indirect.ConsumerRefused = [this](u32 Reason) { IndirectSun.ReportConsumerRefusal(Reason); };
                     Indirect.Build = [this, FrameSlot, CommandList](u32 Cascade, bool Dynamic,
                         const FGpuSunPassMaskPlan& Plan) -> const FGpuIndirectMainView* {
                         FGpuMainViewCull Cull{};
@@ -1494,6 +1495,7 @@ namespace Smile {
                     }
                     return FullCasters;
                 };
+                Indirect.ConsumerRefused = [this](u32 Reason) { IndirectLocal.ReportConsumerRefusal(Reason); };
                 Indirect.Build = [this, FrameSlot, CommandList](u32 View, const Vec4* Planes,
                     const Vec3& LightPos, f32 Radius, const FGpuLocalPassMaskPlan* Plan) -> const FGpuIndirectMainView* {
                     FGpuMainViewCull Cull{};
@@ -1620,7 +1622,7 @@ namespace Smile {
                     if (Result == GpuIndirectRecordOk) {
                         CpuStatsBuilding.Pass(ESubmitPass::ZPrepassOpaque).IndirectCalls += Calls;
                         IndirectRecorded = true;
-                    }
+                    } else IndirectMainView.ReportConsumerRefusal(Result);
                 }
                 FDrawSubmitCache Submit;
                 Submit.Stats = &CpuStatsBuilding.Pass(ESubmitPass::ZPrepassOpaque);
@@ -1660,9 +1662,11 @@ namespace Smile {
                     const FGpuIndirectDrawTargets IndirectTargets{PipelineState.IndirectDrawSignature(),
                         IndirectMainView.IndirectArgs(), IndirectMainView.DrawCounts()};
                     u32 Calls = 0;
-                    IndirectRecorded = GpuRecordIndirectBatches(CommandList, IndirectMainView.Layout(),
+                    const u32 Result = GpuRecordIndirectBatches(CommandList, IndirectMainView.Layout(),
                         IndirectMainView.PoolViews(), IndirectTargets, std::span(DepthBatches).subspan(1),
-                        kGpuIndirectRasterClasses & ~kGpuIndirectOpaqueClasses, Calls) == GpuIndirectRecordOk;
+                        kGpuIndirectRasterClasses & ~kGpuIndirectOpaqueClasses, Calls);
+                    IndirectRecorded = Result == GpuIndirectRecordOk;
+                    if (!IndirectRecorded) IndirectMainView.ReportConsumerRefusal(Result);
                     if (IndirectRecorded) CpuStatsBuilding.Pass(ESubmitPass::ZPrepassMasked).IndirectCalls += Calls;
                 }
                 FDrawSubmitCache Submit;
@@ -1837,7 +1841,7 @@ namespace Smile {
                     if (Result == GpuIndirectRecordOk) {
                         CpuStatsBuilding.Pass(ESubmitPass::GBuffer).IndirectCalls += Calls;
                         IndirectRecorded = true;
-                    }
+                    } else IndirectMainView.ReportConsumerRefusal(Result);
                 }
 
                 // Front-to-back serve o Z-prepass (Hi-Z). Depois do EQUAL, ordem de
@@ -2268,6 +2272,11 @@ namespace Smile {
         const auto PublishedMaterials = MaterialTable.PublishedRows();
         const auto PublishedMeshes = MeshTable.PublishedRows();
         const bool PartitionIndirect = _Ctx.GpuIndirectMainView || _Ctx.GpuIndirectSun || _Ctx.GpuIndirectLocal;
+        auto& MainFallback = CpuStatsBuilding.RasterFallbackMain;
+        auto& ShadowFallback = CpuStatsBuilding.RasterFallbackShadows;
+        MainFallback = {}; ShadowFallback = {};
+        MainFallback.Enabled = _Ctx.GpuIndirectMainView;
+        ShadowFallback.Enabled = _Ctx.GpuIndirectSun || _Ctx.GpuIndirectLocal;
 
         u32             SelectedSlot  = kInvalidSlot;
         const FGpuMesh* SelectedMesh  = nullptr;
@@ -2317,13 +2326,18 @@ namespace Smile {
                 bool Eligible = false, ShadowEligible = false;
                 if (PartitionIndirect) {
                     FGpuSceneInstanceMeta Meta{};
-                    if (InstanceTable.MetaFor(R.GpuHandle, Meta) &&
-                        Meta.MaterialId < PublishedMaterials.size() && Meta.MeshId < PublishedMeshes.size()) {
-                        const auto Class = PublishedMaterials[Meta.MaterialId].PipelineClass;
-                        const auto Flags = PublishedMeshes[Meta.MeshId].Flags;
-                        Eligible = GpuIndirectEligible(Class, Flags, IndirectMainView.PipelineClasses());
-                        ShadowEligible = GpuIndirectEligible(Class, Flags, kGpuIndirectRasterClasses);
-                    }
+                    const bool HasInstance = InstanceTable.MetaFor(R.GpuHandle, Meta);
+                    const u32 MainReason = GpuRasterFallbackFor(HasInstance, Meta.MaterialId, Meta.MeshId,
+                        PublishedMaterials, PublishedMeshes, IndirectMainView.PipelineClasses());
+                    const u32 ShadowReason = IndirectMainView.PipelineClasses() == kGpuIndirectRasterClasses ? MainReason :
+                        GpuRasterFallbackFor(HasInstance, Meta.MaterialId, Meta.MeshId,
+                            PublishedMaterials, PublishedMeshes, kGpuIndirectRasterClasses);
+                    Eligible = MainReason == GpuRasterEligible;
+                    ShadowEligible = ShadowReason == GpuRasterEligible;
+                    const u32 Row = HasInstance ? Meta.MaterialId : kInvalidSlot;
+                    MainFallback.Count(MainReason, Row, RasterMainMaterialCounts);
+                    // Blend is never a shadow caster, so it is not a CPU shadow fallback.
+                    if (!Mat || !Mat->Blend) ShadowFallback.Count(ShadowReason, Row, RasterShadowMaterialCounts);
                 }
                 const FDrawItem Item{ &R, Mat, Slot, static_cast<u32>(si), Eligible, ShadowEligible };
                 AllItems.push_back(Item);
@@ -2340,6 +2354,8 @@ namespace Smile {
                 }
             }
         }
+        MainFallback.Finish(RasterMainMaterialCounts);
+        ShadowFallback.Finish(RasterShadowMaterialCounts);
         // A selecao entra no contexto AQUI, no unico laco que ja varre a cena: o contorno a
         // consome ~1400 linhas abaixo, e recompor la exigiria varrer tudo de novo.
         _Ctx.Selection = {

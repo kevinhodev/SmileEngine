@@ -1,4 +1,5 @@
 #pragma once
+#include "Smile/Graphics/Scene/GpuRasterFallback.h"
 
 // Tabelas CANONICAS residentes na GPU (Fase 2 do GPU-DRIVEN-PLAN).
 //
@@ -285,6 +286,23 @@ namespace Smile {
         u32 _Classes = kGpuIndirectOpaqueClasses) {
         return GpuPipelineClassIndirectEligible(_PipelineClass, _Classes) &&
                (_MeshFlags & kGpuMeshIndirectBlocked) == 0u;
+    }
+
+    // Attribution of the existing gate. Identity failures precede reads, policy precedes
+    // mesh flags; exactly one reason per item, including when multiple flags are set.
+    inline u32 GpuRasterFallbackFor(bool HasInstance, u32 MaterialId, u32 MeshId,
+        std::span<const FGpuMaterialRecord> Materials, std::span<const FGpuMeshRecord> Meshes, u32 Classes) {
+        static_assert(kGpuMeshIndirectBlocked == (GpuMeshOffsetsUnrepresentable | GpuMeshIndexCountUnusable),
+            "a new mesh policy needs an explicit CPU fallback reason");
+        if (!HasInstance) return GpuRasterMissingInstance;
+        if (MaterialId >= Materials.size()) return GpuRasterInvalidMaterial;
+        if (MeshId >= Meshes.size()) return GpuRasterInvalidMesh;
+        const u32 Class = Materials[MaterialId].PipelineClass, Flags = Meshes[MeshId].Flags;
+        if (GpuIndirectEligible(Class, Flags, Classes)) return GpuRasterEligible;
+        if (Class == GpuPipelineClassBlend) return GpuRasterBlend;
+        if (!GpuPipelineClassIndirectEligible(Class, Classes)) return GpuRasterUnsupportedClass;
+        if (Flags & GpuMeshOffsetsUnrepresentable) return GpuRasterMeshOffsets;
+        return GpuRasterMeshIndexCount;
     }
 
     inline bool operator==(const FGpuMeshRecord& A, const FGpuMeshRecord& B) {

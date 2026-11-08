@@ -217,6 +217,7 @@ function summarizeProfile(snapshots: ProfileSnapshot[], includeSamples: boolean)
           uploadBytes: cpuStats.at(-1)?.indirectMainView.uploadBytes ?? null,
           readbackBytes: cpuStats.at(-1)?.indirectMainView.readbackBytes ?? null,
         },
+        rasterFallback: cpuStats.at(-1)?.rasterFallback ?? null,
         sunIndirect: cpuStats.at(-1)?.sunIndirect ?? null,
         localIndirect: cpuStats.at(-1)?.localIndirect ?? null,
         passes: [...passKeys].map((key) => {

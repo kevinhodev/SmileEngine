@@ -213,6 +213,7 @@ namespace Smile {
             std::function<const FGpuIndirectMainView*(u32, const Vec4*, const Vec3&, f32,
                 const FGpuLocalPassMaskPlan*)> Build;
             std::function<std::span<const FShadowDrawItem>()> FullFallback;
+            std::function<void(u32)> ConsumerRefused;
             bool HasCandidates = false;
         };
 

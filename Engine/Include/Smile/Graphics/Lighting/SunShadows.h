@@ -144,6 +144,7 @@ namespace Smile {
             // Only on CPU refusal: entire sorted list, constructed at most once/frame.
             // The normal Items span already contains ONLY the CPU complement.
             std::function<std::span<const FShadowDrawItem>()> FullFallback;
+            std::function<void(u32)> ConsumerRefused;
             const FGpuIndirectMainView* Stream = nullptr;
             bool HasStatic = false, HasDynamic = false;
             u32 Candidates = 0;

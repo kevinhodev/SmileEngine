@@ -491,6 +491,31 @@ namespace SmileEditor {
                 M[QStringLiteral("ms")]    = _Ms;
                 return QVariant(M);
             };
+            Next.RasterFallback.clear();
+            auto FallbackRow = [&](const QString& Label, const QString& Value) {
+                Next.RasterFallback.append(QVariantMap{{QStringLiteral("label"), Label},
+                    {QStringLiteral("value"), Value}});
+            };
+            auto Group = [&](const QString& Name, const Smile::FGpuRasterFallbackStats& S) {
+                if (!S.Enabled) return;
+                FallbackRow(Name + QStringLiteral(" · complemento"), QStringLiteral("%1 / %2 itens")
+                    .arg(S.Considered - S.Reasons[Smile::GpuRasterEligible]).arg(S.Considered));
+                for (Smile::u32 R = 1; R < Smile::GpuRasterReasonCount; ++R)
+                    if (S.Reasons[R]) FallbackRow(QString::fromUtf8(Smile::GpuRasterFallbackKey(R)), Loc.toString(S.Reasons[R]));
+                for (Smile::u32 I = 0; I < S.TopCount; ++I)
+                    FallbackRow(QStringLiteral("Material #%1").arg(S.TopMaterials[I].MaterialRow),
+                        QStringLiteral("%1 itens").arg(S.TopMaterials[I].Items));
+            };
+            Group(QStringLiteral("Main"), Cpu.RasterFallbackMain);
+            Group(QStringLiteral("Sombras"), Cpu.RasterFallbackShadows);
+            if (Cpu.RasterFallbackScratchReservedBytes) FallbackRow(QStringLiteral("Contadores CPU reservados"),
+                FormatBytes(Cpu.RasterFallbackScratchReservedBytes));
+            constexpr const char* Owners[]{"Main", "CSM", "Local"};
+            for (Smile::u32 O = 0; O < 3; ++O)
+                for (Smile::u32 R = 1; R < Smile::GpuMainViewReasonCount; ++R)
+                    if (Cpu.IndirectChainRefusals[O][R]) FallbackRow(QStringLiteral("%1 · %2")
+                        .arg(QString::fromUtf8(Owners[O]), QString::fromUtf8(Smile::GpuMainViewReasonKey(R))),
+                        QStringLiteral("%1 recusas acum.").arg(Cpu.IndirectChainRefusals[O][R]));
             Next.CpuTimings = {
                 Row(QStringLiteral("Listas de draw"),   Cpu.BuildDrawListsMs),
                 Row(QStringLiteral("Culling + sort"),   Cpu.CullSortMs),

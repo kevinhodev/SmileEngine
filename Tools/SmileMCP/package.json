@@ -49,6 +49,7 @@
     "validate:gpu-driven:phase7-sun": "npm run build && node scripts/gpu-driven-phase7-sun-validation.mjs",
     "validate:gpu-driven:phase7-local": "npm run build && node scripts/gpu-driven-phase7-local-validation.mjs",
     "validate:gpu-driven:phase7-main": "npm run build && node scripts/gpu-driven-phase7-main-validation.mjs",
+    "validate:gpu-driven:phase7-fallback": "npm run build && node scripts/gpu-driven-phase7-fallback-validation.mjs",
     "baseline:promote": "node scripts/promote-baseline.mjs"
   },
   "engines": {
