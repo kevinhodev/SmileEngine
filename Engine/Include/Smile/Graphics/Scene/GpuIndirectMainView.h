@@ -87,6 +87,7 @@
 namespace Smile {
     class FScene;
     class FTextureSRVHeap;
+    class FGpuIndirectMainView;
 
     struct FGpuMainViewCull {
         Mat44 ViewProjection = Mat44::Identity();
@@ -111,6 +112,10 @@ namespace Smile {
         // CSM views share one pristine expansion per Prepare, then filter/compact their
         // own five planes, mobility and size. No near plane, including cached static views.
         bool CompactSunView = false;
+        // Optional pristine source recorded earlier on this direct command list. Import is
+        // a GPU copy into this owner's scratch, never a borrowed descriptor or CPU readback.
+        // An absent/incompatible source keeps the independent expansion reference path.
+        const FGpuIndirectMainView* ShadowSource = nullptr;
         // Complete immutable plan for all active CSM half-views in this Prepare. Null keeps
         // the independent per-view cull as a reference path.
         const FGpuSunPassMaskPlan* SunPassMasks = nullptr;
@@ -195,6 +200,7 @@ namespace Smile {
         u64 SunMaskBuilds = 0;
         u64 LocalMaskBuilds = 0;
         u64 LocalSourceExpansions = 0;
+        u64 ShadowSourceImports = 0;
         std::array<u64, GpuMainViewReasonCount> Refusals{}; // por motivo; o indice Ok nao e usado
         u32 LastReason        = GpuMainViewNotBuilt;
         u32 LastDetail        = 0;
@@ -245,8 +251,10 @@ namespace Smile {
 
         // FASE 1, antes do BeginFrame e depois de a publicacao das tabelas ser aceita. Devolve o motivo;
         // recusada, `Record` recusa tambem.
+        // FrameTicket identifies the direct-queue frame across owners, not the rotating fence
+        // slot. Leaving it unspecified disables cross-owner imports, never independent work.
         u32 Prepare(const FScene& Scene, const FGpuMeshTable& Meshes,
-                    ID3D12GraphicsCommandList* CommandList);
+                    ID3D12GraphicsCommandList* CommandList, u64 FrameTicket = ~0ull);
 
         // FASE 2, depois de `GpuSceneRecordPublication`, com a MESMA lista. Nao aloca nem lanca. Grava a
         // cadeia inteira ou nada. `Passes` sao os consumidores dos draws deste frame (pode ser vazio).
@@ -318,6 +326,8 @@ namespace Smile {
                        const FGpuSceneInstanceTable&, std::span<const FGpuIndirectPassSignature>,
                        const FGpuMainViewCull*, bool Late, u32 ViewIndex) noexcept;
         u32  Refuse(u32 Reason, u32 Detail = 0) noexcept;
+        bool CanImportShadowSource(const FGpuIndirectMainView& Source,
+            const FGpuSceneInstanceTable& Instances, ID3D12GraphicsCommandList* List, u32 Slot) const noexcept;
         void CollectGpuCounters(u32 Slot) noexcept;
 
         Microsoft::WRL::ComPtr<ID3D12Device> Device_;
@@ -366,6 +376,10 @@ namespace Smile {
         bool SunMasksReady_ = false;
         bool ShadowSourceReady_ = false;
         u64 ShadowSourceLayoutVersion_ = 0, ShadowSourcePublicationBytes_ = 0;
+        const FScene* PreparedScene_ = nullptr;
+        u64 PreparedFrameTicket_ = ~0ull;
+        const FGpuSceneInstanceTable* ShadowSourceInstances_ = nullptr;
+        u32 ShadowSourceFrameSlot_ = 0;
         u32 SharedSphereGroup_ = 0xFFFFFFFFu;
         Vec4 SharedSphere_{};
 

@@ -79,7 +79,7 @@ function check(condition, what, detail = "") {
   failures += 1;
 }
 
-// Snapshot minimo VALIDO, no formato do protocolo 19.
+// Snapshot minimo VALIDO, no formato do protocolo 20.
 const rasterReasonKeys = ["eligible", "blend", "unsupportedClass", "meshOffsets", "meshIndexCount", "missingInstance", "invalidMaterial", "invalidMesh"];
 const refusalKeys = ["notBuilt", "noCommandList", "notPrepared", "candidatesOverflow", "tooManyRanges", "tooManyOutputs", "dispatchTooLarge", "badPoolViews", "uploadRefused", "layoutRefused", "smallBatchBuffers", "regionsRefused", "classifyRefused", "recordRefused", "missingClassConsumer"];
 function emptyRasterGroup() { return { enabled:false, considered:0, reasons:Object.fromEntries(rasterReasonKeys.map(k=>[k,0])), topMaterials:[] }; }
@@ -114,6 +114,7 @@ function snapshotValido() {
                        rowsDirty: 0, bytesDirty: 0, copyRegions: 0, rowsScanned: 0,
                        bytesUploadedTotal: 1440 },
       localIndirect: { active: false, chainsRecorded: 0, lastReason: 0, validViews: 0, gpuReason: 0,
+        sourceExpansions: 0, sourceImports: 0,
         viewsRecorded: 0, spotJobs: 0, cubeJobs: 0, cpuListItems: 0, fullListBuilds: 0, fullListItems: 0,
         candidates: 0, residentBytes: 0, stagingBytes: 0, uploadBytes: 0, readbackBytes: 0 },
       sunIndirect: { active: false, chainsRecorded: 0, lastReason: 0, validViews: 0, gpuReason: 0,
@@ -161,7 +162,7 @@ async function comEditorFalso(payload, body) {
               // que ele queria provar.
               payload.replace("__ID__", JSON.stringify(pedido.id))
             : JSON.stringify({
-                version: 19,
+                version: 20,
                 id: pedido.id,
                 ok: true,
                 result: typeof payload === "function" ? payload(pedido) : payload,
@@ -265,7 +266,7 @@ for (const campo of ["capacity", "live", "retired", "exhausted"]) {
 //     para ele aqui -- o que chega no lugar e null, ja coberto acima.
 {
   const cru =
-    '{"version":19,"id":__ID__,"ok":true,"result":' +
+    '{"version":20,"id":__ID__,"ok":true,"result":' +
     JSON.stringify(snapshotValido()).replace('"capacity":8', '"capacity":1e400') +
     "}";
   await esperaErro(cru, "capacity", "capacity = 1e400 (Infinity na borda JSON)");
@@ -396,6 +397,7 @@ for (const campo of ["chainsRecorded", "residentBytes", "stagingBytes", "uploadB
 }
 
 for (const key of ["active", "chainsRecorded", "lastReason", "validViews", "gpuReason", "viewsRecorded",
+                   "sourceExpansions", "sourceImports",
                    "spotJobs", "cubeJobs", "cpuListItems", "fullListBuilds", "fullListItems", "candidates",
                    "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes"]) {
   const p = snapshotValido(); delete p.cpu.localIndirect[key];
@@ -406,11 +408,17 @@ for (const key of ["lastReason", "validViews", "gpuReason", "viewsRecorded", "sp
   const p = snapshotValido(); p.cpu.localIndirect[key] = 2 ** 32;
   await esperaErro(p, key, `localIndirect.${key} acima de u32`);
 }
-for (const key of ["chainsRecorded", "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes"]) {
+for (const key of ["sourceExpansions", "sourceImports", "chainsRecorded", "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes"]) {
   const p = snapshotValido(); p.cpu.localIndirect[key] = 2 ** 32;
   await esperaOk(p, `localIndirect.${key} acima de u32 ainda exato`);
   p.cpu.localIndirect[key] = Number.MAX_SAFE_INTEGER + 1;
   await esperaErro(p, key, `localIndirect.${key} inexato`);
+}
+for (const key of ["sourceExpansions", "sourceImports"]) {
+  for (const value of [null,"1",-1,0.5,{},[]]) {
+    const p=snapshotValido();p.cpu.localIndirect[key]=value;
+    await esperaErro(p,key,`localIndirect.${key} must be a nonnegative exact integer`);
+  }
 }
 for (const key of ["active", "chainsRecorded", "lastReason", "validViews", "gpuReason", "staticRefreshMask",
                    "residentBytes", "stagingBytes", "uploadBytes", "readbackBytes", "cpuListItems",

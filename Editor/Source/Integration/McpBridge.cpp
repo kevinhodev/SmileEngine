@@ -42,7 +42,8 @@ namespace SmileEditor {
         // ativa e portanto nao pode validar o gate da Fase 5.
         // 18: local shadow streams, per-frame jobs/views/fallback and raster-direct validation.
         // 19: pre-cull CPU complement by reason/material and owner-lifetime chain refusals.
-        constexpr int kProtocolVersion = 19;
+        // 20: cumulative local raw expansions and cross-owner source imports.
+        constexpr int kProtocolVersion = 20;
         constexpr qsizetype kMaxRequestBytes = 64 * 1024;
 
         bool ReadInteger(const QJsonObject& _Object, const char* _Name,
@@ -438,6 +439,8 @@ namespace SmileEditor {
                 { QStringLiteral("localIndirect"), QJsonObject{
                     { QStringLiteral("active"), _Cpu.GpuLocalActive },
                     { QStringLiteral("chainsRecorded"), static_cast<double>(_Cpu.GpuLocalChains) },
+                    { QStringLiteral("sourceExpansions"), static_cast<double>(_Cpu.GpuLocalSourceExpansions) },
+                    { QStringLiteral("sourceImports"), static_cast<double>(_Cpu.GpuLocalSourceImports) },
                     { QStringLiteral("lastReason"), static_cast<double>(_Cpu.GpuLocalLastReason) },
                     { QStringLiteral("validViews"), static_cast<double>(_Cpu.GpuLocalValidViews) },
                     { QStringLiteral("gpuReason"), static_cast<double>(_Cpu.GpuLocalReason) },

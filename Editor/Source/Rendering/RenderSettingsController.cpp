@@ -407,6 +407,8 @@ namespace SmileEditor {
         Out.GpuSunStaticCandidates = S.GpuSunStaticCandidates;
         Out.GpuSunDynamicCandidates = S.GpuSunDynamicCandidates;
         Out.GpuLocalActive = S.GpuLocalActive; Out.GpuLocalChains = S.GpuLocalChains;
+        Out.GpuLocalSourceExpansions = S.GpuLocalSourceExpansions;
+        Out.GpuLocalSourceImports = S.GpuLocalSourceImports;
         Out.GpuLocalLastReason = S.GpuLocalLastReason; Out.GpuLocalValidViews = S.GpuLocalValidViews;
         Out.GpuLocalReason = S.GpuLocalReason; Out.GpuLocalViews = S.GpuLocalViews;
         Out.LocalSpotJobs = S.LocalSpotJobs; Out.LocalCubeJobs = S.LocalCubeJobs;

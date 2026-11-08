@@ -901,6 +901,25 @@ int wmain(int Argc, wchar_t** Argv) try {
                 "local indirect path did not partition/execute all seven views");
             Require(FRendererIdentityTestAccess::LocalDepth(R) == ClassicLocal,
                 "spot/cube indirect depth differs from classic geometry");
+            Settings.SetUseSunShadows(true); Settings.SetShadowCascadeCache(false);
+            Settings.SetGpuIndirectSun(true); Frames(R,4);
+            const auto SharedBefore = FRendererIdentityTestAccess::LocalStreamStats(R);
+            Frames(R,1);
+            const auto SharedAfter = FRendererIdentityTestAccess::LocalStreamStats(R);
+            Require(SharedAfter.ShadowSourceImports - SharedBefore.ShadowSourceImports == 1 &&
+                SharedAfter.LocalSourceExpansions == SharedBefore.LocalSourceExpansions,
+                "local renderer did not import the current CSM source instead of expanding it again");
+            Require(FRendererIdentityTestAccess::LocalDepth(R) == ClassicLocal,
+                "cross-owner source import changed actual spot/cube shadow depth");
+            Settings.SetGpuIndirectSun(false); Settings.SetUseSunShadows(false); Frames(R,2);
+            const auto UnsharedBefore = FRendererIdentityTestAccess::LocalStreamStats(R);
+            Frames(R,1);
+            const auto UnsharedAfter = FRendererIdentityTestAccess::LocalStreamStats(R);
+            Require(UnsharedAfter.ShadowSourceImports == UnsharedBefore.ShadowSourceImports &&
+                UnsharedAfter.LocalSourceExpansions - UnsharedBefore.LocalSourceExpansions == 1,
+                "disabled CSM left a stale source imported by local lights");
+            Require(FRendererIdentityTestAccess::LocalDepth(R) == ClassicLocal,
+                "independent local expansion did not recover after disabling CSM");
             FRendererIdentityTestAccess::LocalBatchCapacity(R,true); Frames(R,2);
             Require(R.CpuStats().IndirectChainRefusals[2][GpuMainViewSmallBatchBuffers] > 0,
                 "local chain refusal must reach the published reason totals");

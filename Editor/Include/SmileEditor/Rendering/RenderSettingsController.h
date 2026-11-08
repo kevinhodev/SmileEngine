@@ -239,6 +239,7 @@ namespace SmileEditor {
         quint32 GpuSunStaticCandidates = 0, GpuSunDynamicCandidates = 0;
         bool GpuLocalActive = false;
         quint64 GpuLocalChains = 0;
+        quint64 GpuLocalSourceExpansions = 0, GpuLocalSourceImports = 0;
         quint32 GpuLocalLastReason = 0, GpuLocalValidViews = 0, GpuLocalReason = 0;
         quint32 GpuLocalViews = 0, LocalSpotJobs = 0, LocalCubeJobs = 0;
         quint32 GpuLocalCpuListItems = 0, GpuLocalFullListBuilds = 0, GpuLocalFullListItems = 0, GpuLocalCandidates = 0;

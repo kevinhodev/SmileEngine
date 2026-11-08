@@ -1,13 +1,14 @@
 # Fase 7 — streams de sombras e classes restantes
 
-Estado em 2026-11-03: **em implementação; não promovível**. CSM e sombras locais suportam
+Estado em 2026-11-08: **em implementação; não promovível**. CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
 os opacos. O CSM já compartilha uma máscara das metades de cascata ativas por frame; as point
 lights compartilham a máscara das seis faces dentro de cada luz.
 Spot/point também compartilham a expansão bruta dentro do owner Local por frame.
-O protocolo 19 expõe complemento por motivo/material e recusas acumuladas por owner; os
-gates de custo e a partilha entre owners continuam abertos.
+O protocolo 19 expõe complemento por motivo/material e recusas acumuladas por owner; o
+protocolo 20 acrescenta expansões/importações da fonte Local. A partilha CSM→Local está
+implementada; main view independente e gates de custo continuam abertos.
 O toggle `gpuIndirectSun` nasce
 desligado, independente de `gpuIndirectMainView`, exigindo os mesmos materiais/transforms
 bindless e tabelas publicadas. O trabalho de OMM do Opus está preservado no histórico até
@@ -1235,3 +1236,69 @@ forçada estão cobertos no `RendererIdentity`; ordenação/top-8 e todos os mot
 CPU e na borda MCP. A nona regressão (frações) reprovou com 52 falhas e a borda restaurada
 passou. Este smoke valida dados e transporte em escala; não é benchmark do overhead,
 inspeção visual do painel nem promoção da Fase 7.
+
+## Expansão bruta entre CSM e Local — 2026-11-08
+
+Quando uma view compactada do CSM já gravou sua fonte bruta no mesmo frame, o owner Local
+pode importá-la antes da primeira luz. As demais luzes continuam reutilizando a fonte Local.
+O main view permanece independente. Não se compartilham lista compactada, culling, máscaras,
+argumentos, count buffer ou readback entre owners.
+
+`FGpuMainViewCull::ShadowSource` é opcional. A importação exige fonte construída e pronta,
+mesma cena, mesmas versões do produtor de candidatos, mesmo número de saídas, mesma tabela
+de instâncias e sua publicação (versão de layout + total de bytes), mesma command list,
+mesmo slot protegido por fence e **mesmo ticket de frame**. O renderer passa seu FrameIndex
+às preparações; chamadas que omitem o ticket conservam a expansão independente. Endereço de
+lista/slot sozinho se repete e aceitaria conteúdo de dois frames atrás com o CSM desligado.
+Prepare e Release invalidam a prontidão. Fonte incompatível não invalida a cadeia: apenas
+mantém o caminho independente já existente, sem readback decidindo draw.
+
+A importação copia na fila direta os slots **brutos** e os quatro contadores **brutos** para
+o scratch já pertencente ao Local. Os dois owners voltam ao repouso SRV antes dos filtros
+seguintes. Os dispatches locais seguintes não referenciam descritor, buffer nem cbuffer do
+CSM. A cópia gravada ainda exige a fonte viva até sua fence: Setup/Release conservam o
+contrato de dreno anterior, sem antecipar liberação por causa da importação.
+Não há alocação, dreno, descritor novo ou memória GPU adicional. O custo adicional de banda
+é **4 × candidatos + 16 B por frame importado**; em 1M, aproximadamente 4 MB. Troca-se um
+dispatch de expansão/validação e seus incrementos atômicos por uma cópia, não por trabalho
+gratuito. As três listas CPU de candidatos e seus uploads continuam independentes.
+
+`ShadowSourceImports` conta importações no owner; `LocalSourceExpansions` conta expansões
+próprias efetivamente gravadas. Snapshot/MCP **20** publica os dois totais acumulados como
+`localIndirect.sourceImports` e `sourceExpansions`, com inteiros exatos até 2^53−1. O resumo
+usa a última amostra, sem somar totais históricos. A borda cobre ausência, tipos inválidos,
+fração, sinal, limite exato e valores válidos acima de u32. Ferramenta versionada:
+`npm run validate:gpu-driven:phase7-cross-owner -- --1m`; cria somente fixtures privados,
+preserva editor preexistente e exige deltas por ticket, além de conferir as sete views.
+
+O WARP confronta a fonte copiada e todos os argumentos/contagens com a referência independente,
+em dois pools. A cascata doadora rejeita todos os objetos, enquanto a luz local mantém seis
+comandos: ler o resultado filtrado ou os contadores corrigidos pela view fica vermelho.
+Pipeline statistics mede apenas o consumidor Local, depois da construção do CSM: **386 →
+322 CSInvocations**, exatamente um grupo de 64 threads removido, sem mudar os comandos.
+Isso não mede o custo da cópia nem o tempo total do frame.
+
+Os casos incluem fonte preparada mas não gravada, frame antigo com slot/lista repetidos,
+ticket diferente, slot diferente, cena diferente com os mesmos números de versão, fonte
+liberada e canário de expansão. Gravação segue sob contagem de zero alocações. O teste de
+renderer liga CSM e Local juntos, exige uma importação e zero expansões próprias naquele
+frame, confere igualdade exata dos mapas spot/cube, desliga o CSM e exige a expansão própria
+com os mesmos mapas. A comparação de profundidade precede e sucede a troca de disponibilidade.
+
+Oito regressões temporárias foram detectadas e restauradas: importação desligada, cópia de
+slots filtrados, cópia de contadores corrigidos, cópia dos contadores omitida, ticket ignorado,
+cena ignorada, slot ignorado e fiação do renderer removida. A omissão dos contadores altera
+o motivo bruto (3072 → 512), embora outro canário ainda suprima os draws; não é prova de que
+essa cópia sozinha impeça desenho indevido. O script de negativos inicialmente esperava a
+asserção de status nesse caso; foi corrigido para exigir a divergência real do motivo e a
+rodada inteira foi refeita. As fontes e binários restaurados passaram novamente.
+
+Build completo e suíte Release **73/73**, 138,10 s; renderer em 11,30 s e borda MCP em
+45,92 s. Editor Debug compila e os dois testes afetados passam (**3/3** com fixture),
+37,39 s. A prova negativa da borda, acrescentada separadamente, retira a validação dos dois
+totais: ausência, valores inexatos e tipos inválidos deixam o teste vermelho. Não houve
+timeout ou limpeza de auxiliares nesta rodada.
+
+Esta fatia não promove desempenho: ainda falta comparar custo total contra a referência
+com ambas as famílias de sombras ativas. A redução de invocações não mede a largura de banda
+da cópia; partilha com main view e os gates gerais de custo continuam pendentes.

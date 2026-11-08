@@ -267,6 +267,7 @@ namespace Smile {
         u32 GpuSunStaticCandidates = 0, GpuSunDynamicCandidates = 0;
         bool GpuLocalActive = false;
         u64 GpuLocalChains = 0;
+        u64 GpuLocalSourceExpansions = 0, GpuLocalSourceImports = 0; // owner-lifetime totals
         u32 GpuLocalLastReason = 0, GpuLocalValidViews = 0, GpuLocalReason = 0;
         u32 GpuLocalViews = 0, LocalSpotJobs = 0, LocalCubeJobs = 0;
         u32 GpuLocalCpuListItems = 0, GpuLocalFullListBuilds = 0, GpuLocalFullListItems = 0;

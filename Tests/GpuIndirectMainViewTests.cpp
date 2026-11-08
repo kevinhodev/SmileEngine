@@ -281,9 +281,15 @@ namespace {
         std::vector<u32> SphereRejected; // literal sphere-only rejections, independent of face planes
         wrl::ComPtr<ID3D12QueryHeap> SecondViewQuery;
         wrl::ComPtr<ID3D12Resource> SecondViewStatistics;
+        bool QueryFirstView = false;
         wrl::ComPtr<ID3D12Resource> DepthDrawReadback;
         bool Independent = false;
         u32 FirstView = 0, SecondView = 7;
+        FGpuIndirectMainView SourceView;
+        bool PrepareSource = false, RecordSource = false, ExpectSourceImport = false;
+        u64 FrameTicket = 0, SourceTicketOffset = 0;
+        u32 SourceSlotOffset = 0;
+        const FScene* SourceScene = nullptr;
 
         void Construir(u32 PassCapacity = 2, bool Local = false, u32 Classes = kGpuIndirectOpaqueClasses) {
             wrl::ComPtr<ID3D12Debug> Debug;
@@ -519,7 +525,10 @@ namespace {
             Instances.PrepareFrame(Scene, Meshes, Materials);
             Res.Publicacao = GpuScenePreparePublication(Materials, Meshes, Instances, L);
             if (Res.Publicacao != GpuScenePublicationOk) return Res;
-            Res.Preparo = View.Prepare(Scene, Meshes, L);
+            ++FrameTicket;
+            Res.Preparo = View.Prepare(Scene, Meshes, L, FrameTicket);
+            if (PrepareSource) CheckEq(SourceView.Prepare(SourceScene ? *SourceScene : Scene, Meshes, L,
+                FrameTicket + SourceTicketOffset), GpuMainViewOk, "source owner prepares before opening the list");
 
             Hr(Allocator[_Slot]->Reset(), "Reset do allocator");
             Hr(L->Reset(Allocator[_Slot].Get(), nullptr), "Reset da lista");
@@ -528,8 +537,18 @@ namespace {
 
             u64 Alocacoes = 0;
             const u64 SourceBefore = View.Stats().LocalSourceExpansions;
+            const u64 ImportsBefore = View.Stats().ShadowSourceImports;
             {
                 FContagemDeAlocacoes Contagem;
+                if (RecordSource) {
+                    FGpuMainViewCull SourceCull{};
+                    SourceCull.CompactSunView = true; SourceCull.PlaneCount = 5; SourceCull.Mobility = 1;
+                    // Every caster is outside this cascade. Its raw expansion is nevertheless
+                    // complete: importing culled slots or patched counters must fail the local oracle.
+                    for (auto& P : SourceCull.Planes) P = {1,0,0,-100000};
+                    CheckEq(SourceView.RecordView(L, (_Slot + SourceSlotOffset) % 2, 0, Heap, Materials,
+                        Meshes, Instances, _Passes, SourceCull), GpuMainViewOk, "source CSM view records first");
+                }
                 if (Independent) {
                     auto MissingPlanes = *Cull;
                     MissingPlanes.PlaneCount = 0;
@@ -565,9 +584,15 @@ namespace {
                         }
                     }
                 }
+                if (QueryFirstView) L->BeginQuery(SecondViewQuery.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
                 Res.Gravacao = Independent
                     ? View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances, _Passes, *Cull)
                     : View.Record(L, _Slot, Heap, Materials, Meshes, Instances, _Passes, Cull);
+                if (QueryFirstView) {
+                    L->EndQuery(SecondViewQuery.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, 0);
+                    L->ResolveQueryData(SecondViewQuery.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS,
+                        0, 1, SecondViewStatistics.Get(), 0);
+                }
                 if (Independent) {
                     CheckEq(View.RecordView(L, _Slot, FirstView, Heap, Materials, Meshes, Instances,
                         _Passes, *Cull), GpuMainViewNotPrepared, "a view cannot overwrite its live CB bank");
@@ -622,8 +647,10 @@ namespace {
             }
             CheckEq64(Alocacoes, 0ull, "gravar a cadeia nao aloca");
             if (LocalResources && Cull && Cull->SharedSphereGroup != 0xFFFFFFFFu && Res.Gravacao == GpuMainViewOk)
-                CheckEq64(View.Stats().LocalSourceExpansions - SourceBefore, 1,
-                    "all local views in a Prepare share exactly one raw expansion");
+                CheckEq64(View.Stats().LocalSourceExpansions - SourceBefore, ExpectSourceImport ? 0 : 1,
+                    "local raw expansion runs only without a compatible source owner");
+            CheckEq64(View.Stats().ShadowSourceImports - ImportsBefore, ExpectSourceImport ? 1 : 0,
+                "compatible source is imported exactly once, otherwise independent expansion remains");
             ++GravacoesContadas;
 
             // A telemetria coletada no inicio da gravacao e a da cadeia ANTERIOR deste slot.
@@ -1562,6 +1589,62 @@ int main() try {
         C.DepthDrawReadback->Unmap(0, nullptr);
         C.View.Release(C.Heap);
         C.Drenar("local shadow end");
+    }
+    {
+        FRig C; C.Construir(39, true); C.Montar(C.Instances.Capacity(), 2);
+        C.Independent = true; C.FirstView = 32;
+        FGpuMainViewCull Local{};
+        Local.PlaneCount = 6; Local.SphereEnabled = true; Local.LightSphere = {0,0,0,100};
+        Local.SharedSphereGroup = 0;
+        Local.Planes = {{{1,0,0,10},{-1,0,0,10},{0,1,0,10},{0,-1,0,10},{0,0,1,10},{0,0,-1,10}}};
+        C.Cull = &Local;
+        D3D12_QUERY_HEAP_DESC Q{}; Q.Type = D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS; Q.Count = 1;
+        Hr(C.Device->CreateQueryHeap(&Q, IID_PPV_ARGS(&C.SecondViewQuery)), "cross-owner pipeline query");
+        C.SecondViewStatistics = GpuResources::CreateReadbackBuffer(C.Device.Get(), sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS));
+        C.QueryFirstView = true;
+        auto Invocations = [&]() {
+            D3D12_QUERY_DATA_PIPELINE_STATISTICS* P = nullptr;
+            Hr(C.SecondViewStatistics->Map(0, nullptr, reinterpret_cast<void**>(&P)), "cross-owner pipeline statistics map");
+            const u64 N = P->CSInvocations; C.SecondViewStatistics->Unmap(0,nullptr); return N;
+        };
+        C.Frame(C.Passe, "cross-owner independent reference");
+        const u64 IndependentWork = Invocations();
+        CheckEq64(IndependentWork,6u*64u+2u,"reference query covers the six candidate dispatches and two serial steps");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],6,"reference actually contains six commands across two pools");
+        const u64 Budget = C.View.ResidentBytes();
+        C.SourceView.Initialize(C.Device.Get(), 8, FGpuIndirectMainView::EResources::Sun);
+        C.SourceView.Setup(C.Device.Get(), C.Heap, C.Instances.Capacity(), 2);
+        Local.ShadowSource = &C.SourceView;
+        C.PrepareSource = true;
+        C.Frame(C.Passe, "prepared source without a recorded view is not reusable");
+        C.RecordSource = true; C.ExpectSourceImport = true;
+        C.Frame(C.Passe, "CSM raw source feeds local lights despite an empty cascade");
+        CheckEq64(IndependentWork, Invocations() + 64,
+            "GPU query proves one raw expansion group removed from the local consumer");
+        CheckEq(C.UltimaCadeia.Classify[GpuClassifyIndirect],6,"import preserves geometry hidden from the source cascade");
+        CheckEq64(C.View.ResidentBytes(),Budget,"import uses existing scratch, without another per-slot allocation");
+        C.PrepareSource = C.RecordSource = C.ExpectSourceImport = false;
+        for (u32 I = 0; I < 3; ++I) C.Frame(C.Passe,"cached or disabled CSM cannot donate a previous frame");
+        C.PrepareSource = C.RecordSource = true; C.SourceTicketOffset = 1;
+        C.Frame(C.Passe,"different frame ticket stays independent");
+        C.SourceTicketOffset = 0; C.SourceSlotOffset = 1;
+        C.Frame(C.Passe,"different fenced slot stays independent");
+        C.SourceSlotOffset = 0;
+        FScene Other;
+        for (const auto& R : C.Scene.Renderables()) Other.AddRenderable(R);
+        CheckEq64(Other.StructureVersion(),C.Scene.StructureVersion(),"foreign scene deliberately has equal version numbers");
+        C.SourceScene = &Other;
+        C.Frame(C.Passe,"foreign scene with matching versions is not a source");
+        C.SourceScene = nullptr; C.ExpectSourceImport = true;
+        C.R(C.IdOpaco[1]).RaytracingOnly = true;
+        C.Scene.BumpTransformsVersion(C.Indice(C.IdOpaco[1])); // stale producer, real raw canary
+        C.Frame(C.Passe,"source canary survives the cross-owner copy");
+        CheckEq(C.UltimaCadeia.Status,0,"imported raw canary suppresses all local commands");
+        for(u32 N:C.UltimaCadeia.Draw) CheckEq(N,0,"imported canary cannot expose previous valid commands");
+        C.SourceView.Release(C.Heap);
+        C.ExpectSourceImport = false; C.PrepareSource = C.RecordSource = false;
+        C.Frame(C.Passe,"released source stays independent");
+        C.View.Release(C.Heap); C.Drenar("cross-owner end");
     }
     if (Failures == 0) std::cout << "  OK\n";
     return Failures == 0 ? 0 : 1;

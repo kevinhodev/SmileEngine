@@ -433,6 +433,9 @@ namespace Smile {
         LocalMasksReady_ = false;
         SunMasksReady_ = false;
         ShadowSourceReady_ = false;
+        PreparedScene_ = nullptr;
+        PreparedFrameTicket_ = ~0ull;
+        ShadowSourceInstances_ = nullptr;
         SharedSphereGroup_ = kInvalidSlot;
         Zeros_           = {};
         ConstantBuffers_ = {};
@@ -473,7 +476,7 @@ namespace Smile {
     }
 
     u32 FGpuIndirectMainView::Prepare(const FScene& _Scene, const FGpuMeshTable& _Meshes,
-                                      ID3D12GraphicsCommandList* _CommandList) {
+                                      ID3D12GraphicsCommandList* _CommandList, u64 _FrameTicket) {
         Prepared_     = false;
         PreparedList_ = nullptr;
         LateList_     = nullptr;
@@ -481,6 +484,9 @@ namespace Smile {
         RecordedViews_ = 0;
         SharedSphereGroup_ = kInvalidSlot;
         ShadowSourceReady_ = false;
+        PreparedScene_ = nullptr;
+        PreparedFrameTicket_ = ~0ull;
+        ShadowSourceInstances_ = nullptr;
         SunMasksReady_ = false;
         if (!Built_) return Refuse(GpuMainViewNotBuilt);
         LocalMasksReady_ = false;
@@ -529,9 +535,27 @@ namespace Smile {
         PreparedOutputs_ = Saidas;
         PreparedPools_   = NumPools;
         PreparedList_    = _CommandList;
+        PreparedScene_   = &_Scene;
+        PreparedFrameTicket_ = _FrameTicket;
         Prepared_        = true;
         ViewsPrepared_   = true;
         return GpuMainViewOk;
+    }
+
+    bool FGpuIndirectMainView::CanImportShadowSource(const FGpuIndirectMainView& S,
+        const FGpuSceneInstanceTable& Instances, ID3D12GraphicsCommandList* List, u32 Slot) const noexcept {
+        // A frame slot/list address alone repeats. The explicit ticket prevents importing the
+        // previous use of that slot when CSM is disabled or its static cache schedules no work.
+        // Candidate versions are comparable only for the same scene and deterministic producer.
+        return &S != this && S.Built_ && S.ShadowSourceReady_ && S.ShadowExpandedSource_ && S.BroadCounters_ &&
+            PreparedFrameTicket_ != ~0ull && S.PreparedFrameTicket_ == PreparedFrameTicket_ &&
+            PreparedScene_ && S.PreparedScene_ == PreparedScene_ && S.PreparedList_ == List &&
+            S.ShadowSourceFrameSlot_ == Slot && S.ShadowSourceInstances_ == &Instances &&
+            S.ShadowSourceLayoutVersion_ == Instances.LayoutInputsVersion() &&
+            S.ShadowSourcePublicationBytes_ == Instances.TotalBytesUploaded() &&
+            S.PreparedOutputs_ == PreparedOutputs_ && S.SlotCapacity_ >= PreparedOutputs_ &&
+            S.Candidates_.BuiltStructureVersion() == Candidates_.BuiltStructureVersion() &&
+            S.Candidates_.BuiltStaticCastersVersion() == Candidates_.BuiltStaticCastersVersion();
     }
 
     void FGpuIndirectMainView::CollectGpuCounters(u32 _Slot) noexcept {
@@ -650,6 +674,9 @@ namespace Smile {
         // All compact shadow views share the pristine slots and their RAW expand counters.
         // Different lights must never inherit a source already filtered by another light.
         const bool ReuseSource = Compact && ShadowSourceReady_;
+        const auto* Source = _Cull ? _Cull->ShadowSource : nullptr;
+        const bool ImportSource = Compact && !ReuseSource && Source &&
+            CanImportShadowSource(*Source, _Instances, _CommandList, Slot);
         if (Compact && (!ShadowExpandedSource_ || (ReuseSource &&
             (ShadowSourceLayoutVersion_ != _Instances.LayoutInputsVersion() ||
              ShadowSourcePublicationBytes_ != _Instances.TotalBytesUploaded()))))
@@ -865,11 +892,11 @@ namespace Smile {
         {
             FBarrierBatch B;
             B.Transition(ExpandedSlots_.Get(), kExpandedRestState, UAV);
-            if (SharedSphere && !ReuseSource) B.Transition(ShadowExpandedSource_.Get(), SRV, UAV);
+            if (SharedSphere && !ReuseSource && !ImportSource) B.Transition(ShadowExpandedSource_.Get(), SRV, UAV);
             if (!_Late) B.Transition(ExpandCounters_.Get(), DEST, UAV);
             B.Flush(_CommandList);
         }
-        if (!_Late && !ReuseSphere && !ReuseSource) {
+        if (!_Late && !ReuseSphere && !ReuseSource && !ImportSource) {
             Amarrar(ExpandPipeline_, kCbExpand, SharedSphere ? kLocalExpand : kExpand);
             if (Grupos > 0) _CommandList->Dispatch(Grupos, 1, 1);
         }
@@ -879,28 +906,48 @@ namespace Smile {
                 LocalMasksReady_ = false; // the next light replaces the compact source
                 FBarrierBatch B;
                 if (!ReuseSource) {
-                    // Local expand writes the pristine source directly: no full-scene copy.
-                    if (SharedSphere) B.Transition(ShadowExpandedSource_.Get(), UAV, SRV);
-                    else {
-                        B.Transition(ExpandedSlots_.Get(), UAV, SOURCE);
+                    if (ImportSource) {
+                        // Read the immutable RAW source, not ExpandedSlots (already culled) or
+                        // the per-view expand counters patched by PrepareCompact. Restore both
+                        // owners' resting states before any downstream view is recorded.
+                        B.Transition(Source->ShadowExpandedSource_.Get(), SRV, SOURCE);
+                        B.Transition(Source->BroadCounters_.Get(), SRV, SOURCE);
                         B.Transition(ShadowExpandedSource_.Get(), SRV, DEST);
-                    }
-                    B.Transition(ExpandCounters_.Get(), UAV, SOURCE);
-                    B.Transition(BroadCounters_.Get(), SRV, DEST); B.Flush(_CommandList);
-                    if (!SharedSphere && Saidas) _CommandList->CopyBufferRegion(ShadowExpandedSource_.Get(), 0,
-                        ExpandedSlots_.Get(), 0, static_cast<u64>(Saidas) * sizeof(u32));
-                    _CommandList->CopyBufferRegion(BroadCounters_.Get(), 0, ExpandCounters_.Get(), 0, kExpandBytes);
-                    if (!SharedSphere) {
-                        B.Transition(ExpandedSlots_.Get(), SOURCE, UAV);
+                        B.Transition(BroadCounters_.Get(), SRV, DEST); B.Flush(_CommandList);
+                        if (Saidas) _CommandList->CopyBufferRegion(ShadowExpandedSource_.Get(), 0,
+                            Source->ShadowExpandedSource_.Get(), 0, static_cast<u64>(Saidas) * sizeof(u32));
+                        _CommandList->CopyBufferRegion(BroadCounters_.Get(), 0, Source->BroadCounters_.Get(), 0, kExpandBytes);
+                        B.Transition(Source->ShadowExpandedSource_.Get(), SOURCE, SRV);
+                        B.Transition(Source->BroadCounters_.Get(), SOURCE, SRV);
                         B.Transition(ShadowExpandedSource_.Get(), DEST, SRV);
+                        B.Transition(BroadCounters_.Get(), DEST, SRV); B.Flush(_CommandList);
+                        ++Stats_.ShadowSourceImports;
+                    } else {
+                        // Local independent expand writes the pristine source directly.
+                        if (SharedSphere) B.Transition(ShadowExpandedSource_.Get(), UAV, SRV);
+                        else {
+                            B.Transition(ExpandedSlots_.Get(), UAV, SOURCE);
+                            B.Transition(ShadowExpandedSource_.Get(), SRV, DEST);
+                        }
+                        B.Transition(ExpandCounters_.Get(), UAV, SOURCE);
+                        B.Transition(BroadCounters_.Get(), SRV, DEST); B.Flush(_CommandList);
+                        if (!SharedSphere && Saidas) _CommandList->CopyBufferRegion(ShadowExpandedSource_.Get(), 0,
+                            ExpandedSlots_.Get(), 0, static_cast<u64>(Saidas) * sizeof(u32));
+                        _CommandList->CopyBufferRegion(BroadCounters_.Get(), 0, ExpandCounters_.Get(), 0, kExpandBytes);
+                        if (!SharedSphere) {
+                            B.Transition(ExpandedSlots_.Get(), SOURCE, UAV);
+                            B.Transition(ShadowExpandedSource_.Get(), DEST, SRV);
+                        }
+                        B.Transition(ExpandCounters_.Get(), SOURCE, UAV);
+                        B.Transition(BroadCounters_.Get(), DEST, SRV); B.Flush(_CommandList);
+                        if (SunCompact) ++Stats_.SunSourceExpansions;
+                        else ++Stats_.LocalSourceExpansions;
                     }
-                    B.Transition(ExpandCounters_.Get(), SOURCE, UAV);
-                    B.Transition(BroadCounters_.Get(), DEST, SRV); B.Flush(_CommandList);
                     ShadowSourceReady_ = true;
                     ShadowSourceLayoutVersion_ = _Instances.LayoutInputsVersion();
                     ShadowSourcePublicationBytes_ = _Instances.TotalBytesUploaded();
-                    if (SunCompact) ++Stats_.SunSourceExpansions;
-                    else ++Stats_.LocalSourceExpansions;
+                    ShadowSourceInstances_ = &_Instances;
+                    ShadowSourceFrameSlot_ = Slot;
                 }
                 if (SunMasks) {
                     if (!SunMasksReady_) {

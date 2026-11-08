@@ -1503,6 +1503,7 @@ namespace Smile {
                     std::copy_n(Planes, 6, Cull.Planes.begin());
                     Cull.SphereEnabled = true;
                     Cull.LightSphere = {LightPos.X, LightPos.Y, LightPos.Z, Radius};
+                    Cull.ShadowSource = &IndirectSun;
                     Cull.LocalPassMasks = Plan;
                     if (View >= FLocalShadows::kMaxShadows)
                         Cull.SharedSphereGroup = (View - FLocalShadows::kMaxShadows) / 6u;

@@ -1748,12 +1748,14 @@ comportamento conservador.
 > dos bits. O cache estático preserva seu repouso. As point lights agora calculam os bits das
 > seis faces sobre a lista compactada da esfera, lendo bounds uma vez por luz. O spot conserva
 > seu filtro único. Spot/point compartilham agora uma expansão bruta por frame, preservando
-> contadores e slots imutáveis antes dos filtros por luz. A partilha entre owners segue pendente.
+> contadores e slots imutáveis antes dos filtros por luz. Em 2026-11-08, Local pode importar a
+> expansão bruta do CSM já gravada no mesmo frame/publicação; main view continua independente.
 > Em 2026-11-03, CSM e spot/point também recebem classes masked/two-sided, com PSO de alpha-clip
 > própria e preflight de todas as classes antes do primeiro draw. A continuação migra as três
 > classes raster também no main view, preservando os ramos depth-only/depth-normal e o late HZB.
 > Blend continua na CPU. A telemetria de fallback distingue complemento pré-culling,
-> top materiais e recusas acumuladas dos owners (protocolo 19). Partilha global e promoção de custo
+> top materiais e recusas acumuladas dos owners; o protocolo 20 inclui expansões/importações
+> acumuladas da fonte Local. Partilha global e promoção de custo
 > continuam pendentes. Contratos,
 > evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 

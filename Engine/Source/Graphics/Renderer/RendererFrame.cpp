@@ -859,11 +859,11 @@ namespace Smile {
         const bool IndirectPrepared =
             UseGpuIndirectMainView && GpuIndirectMainViewReady() &&
             IndirectMainView.Prepare(SceneState->Scene, MeshTable,
-                                     Backend->DirectQueue.List()) == GpuMainViewOk;
+                                     Backend->DirectQueue.List(), FrameState->FrameIndex) == GpuMainViewOk;
         const bool SunPrepared = UseGpuIndirectSun && UseSunShadows && Settings().GetGpuIndirectSun() &&
-            IndirectSun.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List()) == GpuMainViewOk;
+            IndirectSun.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List(), FrameState->FrameIndex) == GpuMainViewOk;
         const bool LocalPrepared = UseGpuIndirectLocal && Settings().GetGpuIndirectLocal() &&
-            IndirectLocal.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List()) == GpuMainViewOk;
+            IndirectLocal.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List(), FrameState->FrameIndex) == GpuMainViewOk;
 
         // RECONCILIACAO do ObjectCB, ANTES de abrir a command list (Fase 4).
         //
@@ -1228,6 +1228,8 @@ namespace Smile {
         CpuStatsBuilding.GpuLocalActive = Ctx.GpuIndirectLocal;
         CpuStatsBuilding.GpuLocalCandidates = Ctx.LocalIndirectCandidates;
         CpuStatsBuilding.GpuLocalChains = IndirectLocal.Stats().ChainsRecorded;
+        CpuStatsBuilding.GpuLocalSourceExpansions = IndirectLocal.Stats().LocalSourceExpansions;
+        CpuStatsBuilding.GpuLocalSourceImports = IndirectLocal.Stats().ShadowSourceImports;
         CpuStatsBuilding.GpuLocalLastReason = IndirectLocal.Stats().LastReason;
         CpuStatsBuilding.GpuLocalValidViews = CpuStatsBuilding.GpuLocalReason = 0;
         for (u32 View = 0; View < FLocalShadows::kIndirectViews; ++View) {
