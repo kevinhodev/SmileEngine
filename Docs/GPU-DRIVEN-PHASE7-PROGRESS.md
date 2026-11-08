@@ -1302,3 +1302,30 @@ timeout ou limpeza de auxiliares nesta rodada.
 Esta fatia não promove desempenho: ainda falta comparar custo total contra a referência
 com ambas as famílias de sombras ativas. A redução de invocações não mede a largura de banda
 da cópia; partilha com main view e os gates gerais de custo continuam pendentes.
+
+### Evidência do editor em escala — 2026-11-08
+
+Editor Release limpo **`4c142e7`**, protocolo **20**, executado das 12:59:13 às 13:00:25
+(America/Sao_Paulo), um editor por vez e sem build/teste concorrente. Relatório local:
+`build/bin/Release/Captures/Validation/phase7-cross-owner/phase7-cross-owner-2026-11-08T16-00-25-941Z.json`.
+Fixtures privados 10k/1M, um spot e um point. Oito frames CPU distintos em cada um dos quatro
+braços por cena: independente-A, compartilhado, independente-B e CSM cacheado. **64 amostras**.
+
+As sete views locais fecharam sem recusa/canário e o resumo coincidiu com a última amostra.
+No braço compartilhado, o delta de importações foi exatamente o delta dos tickets CPU, e
+expansões próprias não avançaram. Nos braços independentes e cacheados ocorreu o inverso.
+Entre primeira e última amostras, em 10k os deltas de frames/importações/expansões foram
+453/0/453, 459/459/0, 391/0/391 e 520/0/520; em 1M, 7/0/7, 14/14/0, 7/0/7 e 14/0/14.
+Os números diferentes de frames não são medição de velocidade: os braços mudam também o
+caminho do CSM. A prova é a igualdade por ticket dentro de cada braço.
+
+O refresh estático ficou em zero no braço cacheado; Local voltou à expansão independente
+sem usar uma fonte guardada do frame anterior. Os bytes residentes **de conteúdo** do Local
+permaneceram iguais nos quatro braços: 587.020 B em 10k e 58.502.020 B em 1M. Não são bytes
+de alocação alinhada do driver. Logs auditados sem os erros de device/renderer buscados pela
+ferramenta. As sessões de validação foram encerradas.
+
+O nono negativo (borda MCP sem a validação dos dois totais) produziu 16 falhas; o validador
+restaurado passou. A igualdade exata dos mapas spot/cube está no teste de hardware; este
+smoke não captura nem compara imagens. Também não substitui o A/B de tempo com CSM e Local
+indiretos ativos nos dois lados, necessário para medir o custo líquido da cópia.
