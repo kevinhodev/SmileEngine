@@ -1213,3 +1213,25 @@ Os diagnósticos não promovem os gates de custo: o overhead de CPU desta instru
 foi isolado por A/B, e o painel não recebeu inspeção visual automatizada. Compilação/QML lint,
 dados do renderer e transporte MCP são as provas realizadas. Partilha entre owners e custo
 geral continuam pendentes.
+
+### Smoke final dos diagnósticos — 2026-11-08
+
+Commit de execução **`b021881`**, limpo, protocolo **19**, editor Release recompilado.
+Ferramenta versionada executada com `--1m`, das 12:36:26 às 12:37:14 (São Paulo).
+Relatório local:
+`build/bin/Release/Captures/Validation/phase7-fallback/phase7-fallback-2026-11-08T15-37-14-034Z.json`.
+
+As cenas 10k e 1M passaram **OFF→ON→OFF**, cinco amostras de cinco frames CPU distintos
+por etapa, trinta amostras no total. Em ON, main e sombras contaram respectivamente
+10.000 e 1.000.000 itens por grupo, todos elegíveis; em OFF, grupos desabilitados e
+contagens zero. Cada resumo corresponde exatamente ao diagnóstico da última amostra.
+Os 144 B de scratch CPU apareceram ao ligar e permaneceram reservados ao desligar,
+como determina o contador de capacidade. Logs auditados sem os erros de device/renderer
+procurados pela ferramenta. As duas sessões foram encerradas pela validação.
+
+O fixture sintético não tem ofensores: top vazio nessa rodada é o resultado esperado,
+não prova de transporte de um ranking não vazio. Blend real no ranking e a recusa local
+forçada estão cobertos no `RendererIdentity`; ordenação/top-8 e todos os motivos, no teste
+CPU e na borda MCP. A nona regressão (frações) reprovou com 52 falhas e a borda restaurada
+passou. Este smoke valida dados e transporte em escala; não é benchmark do overhead,
+inspeção visual do painel nem promoção da Fase 7.
