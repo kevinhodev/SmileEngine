@@ -1300,9 +1300,9 @@ Build completo e suíte Release **73/73**, 138,10 s; renderer em 11,30 s e borda
 totais: ausência, valores inexatos e tipos inválidos deixam o teste vermelho. Não houve
 timeout ou limpeza de auxiliares nesta rodada.
 
-Esta fatia não promove desempenho: ainda falta comparar custo total contra a referência
-com ambas as famílias de sombras ativas. A redução de invocações não mede a largura de banda
-da cópia; partilha com main view e os gates gerais de custo continuam pendentes.
+Esta fatia não promove desempenho só pela redução de invocações: ela não mede a largura de
+banda da cópia. A comparação líquida, com ambas as famílias indiretas ativas, está registrada
+na seção de A/B isolado abaixo; partilha com main view e os gates gerais continuam pendentes.
 
 ### Evidência do editor em escala — 2026-11-08
 
@@ -1328,8 +1328,8 @@ ferramenta. As sessões de validação foram encerradas.
 
 O nono negativo (borda MCP sem a validação dos dois totais) produziu 16 falhas; o validador
 restaurado passou. A igualdade exata dos mapas spot/cube está no teste de hardware; este
-smoke não captura nem compara imagens. Também não substitui o A/B de tempo com CSM e Local
-indiretos ativos nos dois lados, necessário para medir o custo líquido da cópia.
+smoke não captura nem compara imagens. O A/B de tempo com CSM e Local indiretos ativos nos
+dois lados, necessário para medir a cópia, foi executado na seção seguinte.
 
 ## Controle isolado da partilha — 2026-11-08
 
@@ -1359,3 +1359,58 @@ Checks do controle: Release completo **73/73**, 111,44 s (renderer 8,62 s; borda
 Editor Debug compila e o renderer passa (**2/2** com fixture), 32,86 s. Dois negativos
 restaurados: ignorar a política reprova no caminho realmente executado; remover a validação
 da política reprova na borda. Nenhum timeout ou limpeza de auxiliares nesta rodada.
+
+### A/B isolado medido — 2026-11-08
+
+RTX 3060 Ti, Release limpo **`e3506ea`**, protocolo **21**, 13:21:10–13:24:18
+(America/Sao_Paulo). Um editor por vez, sem builds ou testes concorrentes. CSM e Local
+indiretos ativos nos quatro braços, cache CSM desligado, mesma câmera/horário 16h,
+1300×730 nativo, iluminação indireta e ReSTIR DI desligados. São 24 frames CPU e GPU-direct
+distintos por braço: **192 amostras** no total e oito capturas científicas. Manifestos,
+configurações e deltas dos contadores passaram no comparador versionado.
+
+Relatório local e análise (mesmo nome com sufixo `-compared`):
+`build/bin/Release/Captures/Validation/phase7-cross-owner-ab/phase7-cross-owner-2026-11-08T16-24-18-608Z.json`.
+Os dois ONs importaram uma vez por ticket e não expandiram; os dois OFFs fizeram o inverso.
+Em 1M, cada intervalo entre primeira/última amostras cobriu 46 frames, com deltas 0/46
+importações/expansões em OFF e 46/0 em ON. Conteúdo DEFAULT, staging, upload e readback do
+Local permaneceram idênticos em todos os braços, nas duas cenas.
+
+Tempos **brutos** de Local, reunindo 48 amostras por estado:
+
+- **10k:** mediana 0,505856 → 0,505856 ms; p95 0,516045 → 0,516096 ms. Sem ganho mensurável.
+- **1M:** mediana 1,143808 → 1,088512 ms (**−0,055296 ms, −4,83%**);
+  p95 1,359923 → 1,339597 ms. OFF-A/ON-A dão 1,143808/1,098752 ms; OFF-B/ON-B,
+  1,135616/1,071104 ms. Ambas as repetições reduzem Local. O desvio de mediana entre os
+  OFFs é 0,008192 ms e entre os ONs 0,027648 ms. O ON também contém um outlier de 4,112384 ms
+  (máximo OFF 1,487872 ms); a conclusão é sobre a mediana, não ausência de stalls.
+
+**Não houve ganho global demonstrado.** Em 1M, CSM+Local tem mediana 38,341120 →
+38,797312 ms; o deslocamento de +0,456192 ms é menor que a variação entre repetições OFF
+(0,731648 ms) e ON (1,611776 ms). O Frame GPU-direct vai de 59,661824 → 59,928064 ms,
+também dentro do deslocamento entre repetições, mas o p95 observado sobe de 66,877491 para
+69,570202 ms. Esses dados não autorizam promover um ganho do frame, nem atribuir a variação
+global à cópia. Em 10k, o Frame vai de 3,040256 → 3,048448 ms, com p95 3,067750 →
+3,571098 ms: tampouco há ganho global a declarar.
+
+O custo grande desta cena permanece em outros lugares: medianas do CSM entre 36,57 e
+38,79 ms e de `BuildDrawLists` na CPU entre 155,94 e 157,52 ms nos quatro braços de 1M.
+A partilha economiza uma expansão e paga a cópia; não elimina a varredura CPU nem o trabalho
+de raster/culling do CSM. Não é uma correção de FPS para esse fixture.
+
+Pixels: 10k ficou idêntico nos quatro braços. Em 1M, OFF-A↔OFF-B tem erro médio 0,000463
+(canais 0–255), ON-A↔média OFF 0,000459 e ON-B↔média OFF 0,000518; máximos 8/6/11.
+Ambos os ONs passam no piso/tolerância adotados. As imagens ON de ambas as escalas também
+foram inspecionadas: contêm a geometria sintética e céu, sem falso-verde de viewport preto.
+Os mapas CSM/spot/cube continuam com comparação exata no teste de hardware.
+
+Seis relatórios derivados inválidos foram recusados pelo comparador: timestamp bruto
+ausente, CSM desligado numa amostra, frame GPU repetido, resolução divergente no manifesto,
+política de captura errada e deltas de fonte incoerentes. Originais e manifestos preservados.
+O helper dos negativos inicialmente esbarrou no encoding cp1252 do console; foi refeito
+com saída UTF-8 e as seis recusas foram verificadas pelo motivo específico. Não houve
+modificação de código para melhorar os números da rodada.
+
+A medição líquida desta partilha está concluída: benefício local pequeno em 1M, neutro em
+10k e **sem promoção do custo global da Fase 7**. Partilha com main view e o custo restante
+de CPU/CSM continuam pendentes. As sessões de validação foram encerradas.
