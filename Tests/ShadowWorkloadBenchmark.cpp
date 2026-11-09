@@ -20,6 +20,13 @@
 using namespace Smile;
 namespace {
     void Require(bool B, const char* M) { if (!B) throw std::runtime_error(M); }
+    struct FKeepAwake {
+        // Only this benchmark thread requests an idle-sleep exemption. No display request,
+        // global power-plan edit, or attempt to override a manual suspend.
+        EXECUTION_STATE Previous=SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED);
+        FKeepAwake() { Require(Previous!=0,"cannot prevent idle sleep during benchmark"); }
+        ~FKeepAwake() { SetThreadExecutionState(Previous|ES_CONTINUOUS); }
+    };
     struct FWindow {
         HWND Handle = CreateWindowExW(0,L"STATIC",L"Smile shadow workload",WS_OVERLAPPED,
             0,0,1300,730,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -78,6 +85,7 @@ int wmain(int Argc,wchar_t** Argv) try {
     Require(Argc==8 || (Argc==9 && std::wstring_view(Argv[8])==L"--smoke"),
         "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke]");
     const bool Smoke=Argc==9;
+    FKeepAwake Awake;
     const auto Dir=std::filesystem::absolute(Argv[2]);
     std::filesystem::create_directories(Dir);
     Require(InitializeLogger({Dir/"renderer.log",false}),"logger initialization failed");
@@ -129,6 +137,7 @@ int wmain(int Argc,wchar_t** Argv) try {
          << ",\"width\":1300,\"height\":730,\"samplesPerArm\":" << (Smoke?16:120)
          << ",\"warmupFrames\":" << (Smoke?16:64)
          << ",\"minimumWarmupSeconds\":" << (Smoke?0:2)
+         << ",\"preventIdleSleep\":true"
          << ",\"simulationHz\":60,\"dayLengthSeconds\":600,\"gpuShadowSourceSharing\":false,\"smoke\":" << (Smoke?"true":"false")
          << ",\"camera\":[" << Base.X << ',' << Base.Y << ',' << Base.Z << ',' << Pitch << ',' << Yaw
          << "],\"movers\":[";

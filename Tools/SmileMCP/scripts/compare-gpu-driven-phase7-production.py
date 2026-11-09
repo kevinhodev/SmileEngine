@@ -14,7 +14,8 @@ require=base.require
 ARMS=("off_a","on_a","off_b","on_b")
 METRICS=("sunMs","streamMs","rasterMs","frameGpuMs","wallMs","buildMs","shadowListsMs","submitMs")
 def stats(values):
-    return {"medianMs":float(np.median(values)),"p95Ms":float(np.percentile(values,95)),"samples":len(values)}
+    return {"medianMs":float(np.median(values)),"p95Ms":float(np.percentile(values,95)),
+            "minMs":float(min(values)),"maxMs":float(max(values)),"samples":len(values)}
 
 def analyze_scene(directory,expected_build=None):
     meta=json.loads((directory/"metadata.json").read_text(encoding="utf8"))
@@ -50,6 +51,10 @@ def analyze_scene(directory,expected_build=None):
             require(all(r["sunActive"]==int(on) for r in rows),"effective CSM path differs")
             require(all(r["wallMs"]>0 and r["frameGpuMs"]>0 and r["sunMs"]>=0 and
                         r["streamMs"]+r["rasterMs"]<=r["sunMs"]+0.001 for r in rows),"invalid timing sample")
+            # Never remove a resumed/suspended frame and publish a flattering median/p95.
+            # This is a steady-state benchmark after warmup, not a loading-stall audit.
+            require(all(r["wallMs"]<1000 and r["frameGpuMs"]<1000 for r in rows),
+                    "interrupted or non-steady benchmark frame >= 1000 ms; preserve raw data and rerun")
             require(all(r["lastReason"]==0 and r["gpuReason"]==0 and r["fullListBuilds"]==0 for r in rows)
                     if on else all(r["indirectCalls"]==0 and r["streamMs"]==0 for r in rows),"CSM refused or wrong submission path")
             actual=[tuple(r[k] for k in ("cameraX","cameraY","cameraZ","hours","sunX","sunY","sunZ","moverDisplacement")) for r in rows]

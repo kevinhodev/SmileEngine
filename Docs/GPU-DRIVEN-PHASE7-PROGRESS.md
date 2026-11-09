@@ -1653,3 +1653,24 @@ sem depender de inspeção da imagem. Ver também a correção no protocolo de c
 Após a correção: build completo e suíte Release **74/74**, 115,52 s; editor/benchmark Debug
 compilam e o teste do renderer passa com fixture (**2/2**, 36,26 s). O novo caso reproduziu
 primeiro o código antigo em vermelho e passou nos dois builds com os getters em graus.
+
+### Suspensão durante a coleta — 2026-11-09
+
+A repetição em `4ce4c91` corrigiu os ângulos, mas a Emerald atravessou uma suspensão:
+um frame registrou 13.818.103,19 ms de parede e 13.819.980,65 ms no timestamp GPU. Mediana
+e p95 sozinhos esconderiam esse frame numa sequência de 120. O artefato
+`phase7-production/2026-11-09T15-40-15-567Z` foi preservado com `INVALIDATED.txt`; nenhuma
+amostra foi excluída para fazer o relatório passar. A Bistro desse processo teve máximo
+de 17,0113 ms de parede, mas a rodada completa de duas cenas não é promovida por partes.
+
+O comparador agora publica também mínimo/máximo e recusa o gate inteiro se um frame de
+parede ou GPU alcançar 1.000 ms. Esse é um limite de validade do benchmark de regime
+estável depois do aquecimento, não uma maneira de esconder stalls de um jogo: a medição
+bruta continua no arquivo e exige nova rodada. O próprio artefato interrompido reproduz
+a recusa, sem precisar fabricar o caso.
+
+O executável manual pede `ES_SYSTEM_REQUIRED | ES_CONTINUOUS` apenas para sua thread e
+restaura o estado anterior ao sair, inclusive por exceção. Não altera o plano global de
+energia nem força a tela ligada. Isso evita suspensão automática por inatividade durante
+a coleta; uma suspensão solicitada pelo usuário continua sendo respeitada e invalida a
+rodada se atravessar uma amostra. A repetição final usa essa proteção temporária.
