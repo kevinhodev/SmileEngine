@@ -70,15 +70,19 @@ namespace Smile {
         CurrentScopes.clear();
         OpenStack.clear();
         NextQuery = 0;
+        DroppedScopeDepth = 0;
         // Registrado ANTES de gravar: o Resolve copia CurrentScopes para o slot, e este indice
         // e o do frame que esta comecando agora a preencher esse mesmo slot.
         PendingFrameIndex[FrameSlot_] = _SourceFrameIndex;
     }
 
     void FGpuProfiler::Begin(ID3D12GraphicsCommandList* _List, const char* _Name) {
-        if (!IsInitialized() || CurrentScopes.size() >= kMaxScopes ||
-            NextQuery + 2 > QueriesPerFrame)
+        if (!IsInitialized()) return;
+        if (DroppedScopeDepth != 0 || CurrentScopes.size() >= kMaxScopes ||
+            NextQuery + 2 > QueriesPerFrame) {
+            ++DroppedScopeDepth;
             return;
+        }
 
         FScopeRec Rec;
         Rec.Name       = _Name;
@@ -92,7 +96,12 @@ namespace Smile {
     }
 
     void FGpuProfiler::End(ID3D12GraphicsCommandList* _List) {
-        if (!IsInitialized() || OpenStack.empty()) return;
+        if (!IsInitialized()) return;
+        if (DroppedScopeDepth != 0) {
+            --DroppedScopeDepth;
+            return;
+        }
+        if (OpenStack.empty()) return;
         const FScopeRec& Rec = CurrentScopes[OpenStack.back()];
         OpenStack.pop_back();
         _List->EndQuery(QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,

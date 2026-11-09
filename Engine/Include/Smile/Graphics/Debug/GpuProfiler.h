@@ -45,6 +45,7 @@ namespace Smile {
         u64 ResultsFrameIndex() const { return LastResultsFrameIndex; }
 
     private:
+        friend struct FGpuProfilerTestAccess;
         struct FScopeRec {
             const char* Name = nullptr;
             u32 BeginQuery = 0;
@@ -61,6 +62,8 @@ namespace Smile {
         u32 QueriesPerFrame    = kMaxScopes * 2;
         u32 FrameSlot_         = 0;
         u32 NextQuery          = 0; // proxima query LOCAL do slot corrente
+        // A rejected Begin still owns an End. Keep those pairs away from recorded parents.
+        u32 DroppedScopeDepth  = 0;
 
         std::vector<FScopeRec>              CurrentScopes;
         std::vector<u32>                    OpenStack;

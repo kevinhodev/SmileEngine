@@ -486,6 +486,13 @@ set_tests_properties(Smile.TemporalTransformWarp PROPERTIES
 # Contrato do comando indireto (Fase 5). Diferente das outras sondas de ABI: esta EXECUTA um
 # ExecuteIndirect de verdade, porque o leitor do outro lado e o command processor e nao um shader --
 # reler o buffer provaria so o produtor. Precisa das duas sondas (compute produz, vertex observa).
+add_executable(SmileGpuProfilerTests GpuProfilerTests.cpp)
+target_link_libraries(SmileGpuProfilerTests PRIVATE SmileEngine)
+target_compile_features(SmileGpuProfilerTests PRIVATE cxx_std_20)
+set_target_properties(SmileGpuProfilerTests PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF FOLDER "Tests")
+add_test(NAME Smile.GpuProfiler COMMAND SmileGpuProfilerTests)
+set_tests_properties(Smile.GpuProfiler PROPERTIES LABELS "graphics;gpu-driven;telemetry;warp" TIMEOUT 60)
+
 add_executable(SmileGpuIndirectArgsWarpTests
     GpuIndirectArgsWarpTests.cpp
 )
