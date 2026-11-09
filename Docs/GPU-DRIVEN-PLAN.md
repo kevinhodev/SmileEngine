@@ -1775,6 +1775,14 @@ comportamento conservador.
 > indireto acrescenta custo em cargas pequenas e continua opt-in. Uma captura Emerald+GI
 > excedeu a tolerância visual: relatório vermelho preservado, sem promoção da Fase 7.
 > Contratos, evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
+> **Continuação de 2026-11-09:** corrigido o tempo do NRD durante capturas determinísticas
+> (1/60 s explícito nos dois denoisers; relógio automático preservado fora da sessão).
+> O novo A/B completo `8a013f8` passou nas duas cenas, sem relaxar limites. Um dos três
+> controles CPU↔CPU ainda reprovou, portanto esse verde não fecha a robustez da régua com GI
+> nem a promoção da fase. CSM CPU permanece padrão nas cargas pequenas; GPU fica opt-in.
+> A avaliação da fonte do main view identificou que seria necessário preservar a expansão
+> antes do frustum/HZB; a lista visível não serve de fonte de casters. Não há ganho medido
+> para essa arquitetura nova. Sua extração fica para avaliação do produtor da Fase 8.
 
 ### Objetivo
 

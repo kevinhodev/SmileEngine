@@ -1,6 +1,10 @@
 # Fase 7 — streams de sombras e classes restantes
 
-Estado em 2026-11-08: **em implementação; não promovível**. CSM e sombras locais suportam
+Estado em 2026-11-09: **implementada funcionalmente; não promovida por custo/robustez da régua**.
+O A/B representativo mais recente (`8a013f8`) passou inteiro, mas um dos três controles
+CPU↔CPU ainda excedeu o limite visual. O conserto do relógio NRD está testado; ele não
+explica sozinho toda a variação. Evidências e decisões atuais estão no fim deste documento.
+CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
 os opacos. O CSM já compartilha uma máscara das metades de cascata ativas por frame; as point
@@ -1801,3 +1805,70 @@ de uma matriz representativa completa Bistro/Emerald. Mesma contagem de frames, 
 limites e retenção de todos os resultados. Isso mede o efeito da correção; não autoriza
 descartar uma repetição vermelha ou subir tolerância. A origem inteira da variação com GI
 ainda não está fechada, e a Fase 7 permanece não promovida.
+
+### Resultado após controlar o relógio NRD — 2026-11-09
+
+Build limpo `8a013f8`, RTX 3060 Ti, sem editor, compilação ou testes concorrentes. Os dois
+experimentos previstos foram executados uma vez cada, sem escolher uma rodada até passar:
+
+- Controle de três blocos CPU: `phase7-production/2026-11-09T20-33-21-925Z-cpu-control/`.
+  O bloco 0 reprovou em `cpu_b` e `cpu_d`; os blocos 1 e 2 passaram. No bloco 0 os valores
+  acima de 5 foram 0,323288% e 0,817597%, contra limite de 0,312039%. O CLI saiu com 1.
+- Matriz representativa Bistro/Emerald: `phase7-production/2026-11-09T20-34-56-379Z/`.
+  **7.680 pares de frames e 34 capturas; todos os controles de runtime e de imagem passaram.**
+  `runtimePassed`, `comparisonPassed` e `passed` são verdadeiros; o CLI saiu com 0.
+
+Os caminhos são relativos a `build/bin/Release/Captures/Validation/`. Os artefatos anteriores,
+inclusive o A/B vermelho, permanecem intactos. Nenhuma tolerância foi aumentada e nenhum
+frame foi descartado. As capturas ON finais de ambas as cenas foram inspecionadas: geometria,
+folhagem, iluminação e sombras presentes, sem viewport preto.
+
+No combinado Emerald+GI, o piso OFF↔OFF teve 0,380927% dos pixels acima de 5; ON-A/ON-B
+contra a média OFF deram 0,208219%/0,242571%, abaixo do limite de 0,476159%. Erro RGB médio
+0,132437/0,149222, contra 0,180799 no OFF↔OFF. Na Bistro, os mesmos percentuais foram
+0,004636%/0,007060%, contra piso 0,007060% (prevalece o limite mínimo de 0,05%).
+
+Isso aprova **a matriz coletada**, não prova que o relógio NRD era a única causa nem torna
+o comparador imune a falso positivo. O controle CPU vermelho permanece uma limitação da
+régua para essa cauda do GI. Não é evidência de regressão específica de CSM GPU. Ainda
+não foi isolado se o restante vem das inserções concorrentes do cache, de outro estado
+temporal ou de outra fonte; o comentário existente do radiance cache documenta sensibilidade
+ao escalonamento, mas não estabelece causalidade para esta rodada.
+
+No combinado com GI, medianas CSM CPU→GPU: **1,335808→1,806336 ms** na Bistro e
+**1,303552→1,795072 ms** na Emerald. Frame GPU: 15,344128→15,318016 e
+15,425536→15,502848 ms. Os deslocamentos de −0,026112/+0,077312 ms ficam dentro da
+variação das repetições (ON Bistro 0,057856; OFF Emerald 0,317440 ms). Portanto **não há
+ganho global demonstrado**. `ShadowLists` CPU cai de 0,102000/0,106550 para 0,000100 ms;
+isso não autoriza somar economia CPU com custo GPU. CSM em repouso continua com mediana zero.
+
+Release completo **74/74**, 75,40 s. Editor Debug compila e o renderer passa com fixture
+(**2/2**, 33,24 s). Os negativos anterior ao conserto e direto com tempo zero ficaram
+vermelhos nos respectivos denoisers. Fora da captura, ambos voltam a receber zero.
+Todos os processos de benchmark foram encerrados; a requisição temporária de energia
+foi devolvida pelo encerramento normal dos executáveis.
+
+### Política para cenas pequenas e avaliação da fonte do main view
+
+**Política mantida: CSM CPU por padrão, GPU opt-in por perfil medido.** A matriz acima não
+justifica habilitar GPU automaticamente nessas duas cenas. Não entra um limiar arbitrário
+por quantidade de objetos: tamanho de casters, classes, pools, cascatas e atividade do cache
+também alteram o custo. Isso define a rota segura atual; não finge corrigir o overhead GPU
+nem promove o gate global de custo. A promoção de defaults continua sujeita à medição.
+
+A avaliação de partilha com main view não identificou justificativa para adicionar outra
+cópia agora. `IndirectMainView.Record` grava antes das sombras; seu `ExpandedSlots` é depois
+alterado pelo frustum e reutilizado no late HZB. Exportar essa lista já filtrada perderia
+casters fora da câmera. Uma fonte compartilhável teria de preservar a expansão **anterior**
+ao culling, imutável, junto dos contadores e tickets de frame/publicação/candidatos; não é
+ligar o ponteiro já usado por CSM→Local. Preservá-la custa até 4 B por candidato e cópias/
+barreiras adicionais, ou exige extrair a posse para um produtor comum.
+
+A evidência disponível não mede essa nova arquitetura: a partilha CSM→Local existente
+economizou cerca de 0,055–0,061 ms em 1M, sem ganho global demonstrado; no estresse CSM,
+96,52% do tempo estava nos draws. Logo não atribuí à partilha global uma economia medida,
+nem a implementei para tentar resolver o custo de raster. O produtor espacial da Fase 8
+é o ponto previsto para reavaliar uma fonte bruta comum, com A/B próprio antes de adotá-la.
+O main view permanece independente. A Fase 7 segue **não promovida**: há cobertura funcional
+e um A/B representativo verde, mas o custo global e a robustez visual sob GI continuam sem
+aprovação geral.
