@@ -3,6 +3,7 @@
 // active. Includes exact CSM depth parity (not final-color parity), and never edits scene assets.
 #include "Smile/Graphics/Renderer/Renderer.h"
 #include "Smile/Graphics/Renderer/RendererSceneState.h"
+#include "Smile/Graphics/Renderer/FrameContext.h"
 #include "Smile/Graphics/Renderer/RenderSettings.h"
 #include "Smile/Graphics/Backend/RenderBackend.h"
 #include "Smile/Graphics/Backend/D3D12/GpuResources.h"
@@ -19,6 +20,9 @@
 namespace Smile {
     struct FRendererIdentityTestAccess {
         static bool History(const Renderer& R) { return R.TemporalMotion.HasHistory(); }
+        static FCaptureState CaptureState(const Renderer& R) {
+            return R.CollectCaptureState(FFrameModes{}, FEffectiveIndirectPolicy{});
+        }
         static const auto& GpuScopes(const Renderer& R) { return R.Backend->DirectProfiler.Results(); }
         static Mat44 Previous(Renderer& R, FGpuSceneHandle H, const Mat44& Fallback) {
             Mat44 Current{}, Previous{};
@@ -449,6 +453,17 @@ int wmain(int Argc, wchar_t** Argv) try {
     Require(Scene.Renderables().size() >= 8, "integration needs at least eight objects");
     R.SetCameraPose({0, 30, -120}, -12, 0);
     Frames(R, 8);
+    // Exercise the production manifest collector. Camera's public contract already uses
+    // degrees; another radians-to-degrees conversion corrupts provenance without changing pixels.
+    const auto SavedPosition=R.GetCameraPos();
+    const auto SavedPitch=R.GetPitch(),SavedYaw=R.GetYaw();
+    for(const auto& Angles:std::array<std::array<float,2>,2>{{{-17.25f,541.5f},{43.75f,-721.25f}}}) {
+        R.SetCameraPose(SavedPosition,Angles[0],Angles[1],false);
+        const auto Capture=FRendererIdentityTestAccess::CaptureState(R);
+        Require(Capture.PitchDeg==Angles[0] && Capture.YawDeg==Angles[1],
+            "capture manifest converted camera degrees a second time");
+    }
+    R.SetCameraPose(SavedPosition,SavedPitch,SavedYaw,false);
     Require(FRendererIdentityTestAccess::History(R), "temporal history never became active");
     const u64 Source = Scene.IdAt(3);
     const u64 Copy = R.DuplicateRenderable(Source);

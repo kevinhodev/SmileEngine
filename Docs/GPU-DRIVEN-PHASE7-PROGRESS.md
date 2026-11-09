@@ -1632,3 +1632,24 @@ objetos ou sol congelados, cache estático acordado, caminho efetivo errado, GI 
 regime isolado e peças dinâmicas que nunca chegam a um draw. Os contadores GPU de casters
 dinâmicos são explicitamente telemetria atrasada, usados só como controle de atividade;
 não entram na associação temporal das durações. As amostras smoke não promovem desempenho.
+
+### Auditoria da pose de captura — 2026-11-09
+
+A rodada completa inicial em `da07274` terminou com 7.680 pares de frames e 34 imagens,
+mas o gate inicial só comparava igualdade dos ângulos entre braços. Ao passar a confrontar
+o manifesto com a orientação solicitada, ela foi recusada: `CollectCaptureState` convertia
+para graus uma câmera cujos getters já devolvem graus. Câmera, pixels e tempos estavam no
+ponto de vista correto; os ângulos registrados estavam multiplicados por aproximadamente
+57,3. É um defeito de proveniência anterior ao benchmark, agora reproduzido no teste do
+coletor de produção dentro de `Smile.RendererIdentity`.
+
+O produtor foi corrigido; o comparador também exige FOV e baseline efetivos e confere cada
+captura contra posição, orientação e hora finais do braço medido. A rodada inicial em
+`phase7-production/2026-11-09T01-09-49-961Z` tem um `INVALIDATED.txt`; seus arquivos brutos
+foram preservados. Ela não é o baseline final. A coleta limpa será repetida, sem corrigir
+os JSONs históricos por fora. O teste negativo original ficou vermelho pelo motivo exato,
+sem depender de inspeção da imagem. Ver também a correção no protocolo de captura.
+
+Após a correção: build completo e suíte Release **74/74**, 115,52 s; editor/benchmark Debug
+compilam e o teste do renderer passa com fixture (**2/2**, 36,26 s). O novo caso reproduziu
+primeiro o código antigo em vermelho e passou nos dois builds com os getters em graus.

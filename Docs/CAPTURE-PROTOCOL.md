@@ -524,6 +524,25 @@ não pode se passar por uma tirada do commit limpo. **Arquivo não rastreado tam
 rastreada, e marcar limpo nesse estado poria no manifesto um commit em que a imagem não se
 reproduz. O preço é um `-dirty` a mais quando há rascunho na árvore, e esse é o lado certo de errar.
 
+## Correção dos ângulos do manifesto — 2026-11-09
+
+`Camera::SetPose`, `GetPitch` e `GetYaw` usam **graus**. O coletor de captura multiplicava
+os dois getters por `ToDeg` outra vez, embora os campos já se chamassem `pitchDeg` e
+`yawDeg`. Isso corrompia a pose descrita pelo JSON sem alterar o ponto de vista renderizado.
+O defeito foi confirmado no coletor de produção: o teste com pitch −17,25 e yaw 541,5
+reprovava antes da correção. Há também um caso de yaw negativo além de uma volta.
+
+O coletor agora copia os getters em graus. O contrato dos campos não mudou, portanto não
+há mudança de schema nem protocolo MCP. O `build` diferencia os manifestos antigos; não se
+deve comparar seus ângulos absolutos diretamente com bookmarks ou com a API de câmera.
+Comparar igualdade entre braços antigos não detectava o erro, pois todos tinham a mesma
+conversão duplicada. A validação nova confere contra a pose solicitada independentemente.
+
+A primeira rodada representativa da Fase 7 (`da07274`, artefato de 08/11 à noite) foi
+preservada e marcada como predecessor não promovível para esse gate. Os arquivos de
+medição e imagem não foram reescritos para corrigir a descrição a posteriori: a rodada
+final é repetida após a correção. Esta mudança afeta somente metadados de captura.
+
 ## Futuro
 
 Captura HDR pré-tonemap, para quando as diferenças do estimador ficarem pequenas demais para

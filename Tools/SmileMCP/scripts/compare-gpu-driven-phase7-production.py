@@ -101,7 +101,7 @@ def analyze_scene(directory,expected_build=None):
         common=base.load_common()
         captures=list(csv.DictReader((directory/"captures.csv").open(encoding="utf8")))
         require(len(captures)==17,"four captures per idle/combined regime plus shadow-off control required")
-        invariants="build preset outputWidth outputHeight renderWidth renderHeight historyReset temporalSampleIndex denoiser upscaler taa shadowCascadeCache useGI restirDI cameraX cameraY cameraZ pitchDeg yawDeg timeOfDayHours".split()
+        invariants="build preset outputWidth outputHeight renderWidth renderHeight historyReset temporalSampleIndex denoiser upscaler taa shadowCascadeCache gpuShadowSourceSharing gpuIndirectMainView gpuCulling gpuIndirectLocal bindlessMaterials bindlessTransforms useGI restirDI cameraX cameraY cameraZ pitchDeg yawDeg fovYDeg timeOfDayHours".split()
         for regime,case in (("isolated","idle"),("isolated","combined"),("raster_gi","idle"),("raster_gi","combined")):
             group={c["arm"]:c for c in captures if (c["regime"],c["workload"])==(regime,case)}
             expected=set(ARMS)|({"sun_off"} if (regime,case)==("isolated","idle") else set())
@@ -112,10 +112,19 @@ def analyze_scene(directory,expected_build=None):
                     ref["temporalSampleIndex"]==128 and ref["taa"] is False,"capture changed rendering regime")
             require(ref["denoiser"]==("NRD" if regime=="raster_gi" else "None") and
                     ref["useGI"]==(regime=="raster_gi") and ref["restirDI"] is False,"capture lighting differs from measured regime")
+            require(ref["gpuShadowSourceSharing"] is False and ref["gpuIndirectMainView"] and
+                    ref["gpuCulling"] and ref["bindlessMaterials"] and ref["bindlessTransforms"] and
+                    abs(ref["fovYDeg"]-60)<1e-4,"capture baseline differs from native workload")
             for a,m in manifests.items():
                 require({k:m[k] for k in invariants}==ref,"capture invariants differ")
                 require(m["gpuIndirectSun"]==a.startswith("on") and m["useSunShadows"]==(a!="sun_off"),
                         "capture submission/CSM state differs")
+                last=groups[regime,case,"on_b" if a=="sun_off" else a][-1]
+                require(all(abs(m[k]-last[k])<1e-4 for k in ("cameraX","cameraY","cameraZ")) and
+                        abs(m["timeOfDayHours"]-last["hours"])<1e-4,"capture is not the measured final pose/time")
+                expected_yaw=meta["camera"][4]+(3*last["step"]/60 if case=="combined" else 0)
+                require(abs(m["pitchDeg"]-meta["camera"][3])<1e-4 and
+                        abs((m["yawDeg"]-expected_yaw+180)%360-180)<1e-3,"capture final orientation differs")
             rgb={a:common.load_rgb(Path(c["png"])) for a,c in group.items()}
             require(len({v.shape for v in rgb.values()})==1,"image dimensions differ")
             require(float(np.std(rgb["off_a"]))>1,"blank image reference")

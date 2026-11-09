@@ -721,8 +721,10 @@ namespace Smile {
 
         const Vec3 Pos = SceneState->Camera.GetPosition();
         S.CameraPos[0] = Pos.X; S.CameraPos[1] = Pos.Y; S.CameraPos[2] = Pos.Z;
-        S.PitchDeg = SceneState->Camera.GetPitch() * ToDeg;
-        S.YawDeg   = SceneState->Camera.GetYaw()   * ToDeg;
+        // Camera and the public pose API already use degrees. Converting again corrupts
+        // manifest provenance while leaving the rendered image unchanged.
+        S.PitchDeg = GetPitch();
+        S.YawDeg   = GetYaw();
         S.FovYDeg  = kFovYDegrees;
 
         S.SunDir[0] = SunDir.X; S.SunDir[1] = SunDir.Y; S.SunDir[2] = SunDir.Z;
