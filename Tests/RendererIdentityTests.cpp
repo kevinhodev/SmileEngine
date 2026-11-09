@@ -43,6 +43,116 @@ namespace Smile {
             if (FAILED(R.Backend->Device.Native()->GetDeviceRemovedReason()))
                 throw std::runtime_error("device removed during identity integration");
         }
+        static std::vector<u8> ReadPixels(Renderer& R, ID3D12Resource* Texture,
+            D3D12_RESOURCE_STATES State, u32 BytesPerPixel) {
+            Drain(R);
+            auto Hr=[](HRESULT H){if(FAILED(H)) throw std::runtime_error("selection pixel readback failed");};
+            const auto Desc=Texture->GetDesc();
+            if(Desc.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || Desc.DepthOrArraySize!=1)
+                throw std::runtime_error("selection fixture expects a single 2D texture");
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT Layout{}; UINT64 Row=0,Bytes=0;
+            auto* Device=R.Backend->Device.Native();
+            Device->GetCopyableFootprints(&Desc,0,1,0,&Layout,nullptr,&Row,&Bytes);
+            if(Row!=Desc.Width*BytesPerPixel) throw std::runtime_error("selection readback texel size differs");
+            auto Readback=GpuResources::CreateReadbackBuffer(Device,Bytes);
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> Allocator;
+            Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> List;
+            Hr(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&Allocator)));
+            Hr(Device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,Allocator.Get(),nullptr,IID_PPV_ARGS(&List)));
+            D3D12_RESOURCE_BARRIER B{}; B.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            B.Transition={Texture,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,State,D3D12_RESOURCE_STATE_COPY_SOURCE};
+            List->ResourceBarrier(1,&B);
+            D3D12_TEXTURE_COPY_LOCATION Dst{},Src{};
+            Dst.pResource=Readback.Get();Dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;Dst.PlacedFootprint=Layout;
+            Src.pResource=Texture;Src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            List->CopyTextureRegion(&Dst,0,0,0,&Src,nullptr);
+            std::swap(B.Transition.StateBefore,B.Transition.StateAfter);List->ResourceBarrier(1,&B);
+            Hr(List->Close());ID3D12CommandList* Lists[]{List.Get()};R.Backend->DirectQueue.ExecuteAndSync(Lists,1);
+            std::vector<u8> Out(static_cast<size_t>(Desc.Width)*Desc.Height*BytesPerPixel);
+            void* Mapped=nullptr;const D3D12_RANGE Range{0,static_cast<SIZE_T>(Bytes)};Hr(Readback->Map(0,&Range,&Mapped));
+            for(u32 Y=0;Y<Desc.Height;++Y)std::memcpy(Out.data()+static_cast<size_t>(Y)*Row,
+                static_cast<const u8*>(Mapped)+Layout.Offset+static_cast<size_t>(Y)*Layout.Footprint.RowPitch,static_cast<size_t>(Row));
+            const D3D12_RANGE Empty{};Readback->Unmap(0,&Empty);return Out;
+        }
+        static std::vector<u8> OutlineMask(Renderer& R) {
+            return ReadPixels(R,R.SelectionOutline.MaskTarget.Get(),R.SelectionOutline.MaskState,1);
+        }
+        struct FOverlayPixels { std::vector<u8> Actual, WithoutOverlay; };
+        static FOverlayPixels OverlayPixels(Renderer& R) {
+            if(R.UseTAA||R.Upscaler!=EUpscaler::None||R.FlickerMode!=0)
+                throw std::runtime_error("selection color fixture requires direct HDR tonemap without temporal resolve");
+            R.RenderFrame();CheckDevice(R);
+            FOverlayPixels Out;
+            Out.Actual=ReadPixels(R,R.Backend->SwapChain.CurrentBackBuffer(),D3D12_RESOURCE_STATE_PRESENT,4);
+            // Re-tonemap the SAME frame/HDR to a separate target, never another RenderFrame.
+            // A selected-object positive control below must differ, so copying the actual
+            // backbuffer twice cannot make the cleared-selection comparison falsely green.
+            auto* Device=R.Backend->Device.Native();
+            const u32 W=R.Backend->SwapChain.GetWidth(),H=R.Backend->SwapChain.GetHeight();
+            auto Target=GpuResources::CreateTex2D(Device,W,H,FSwapChain::kFormat,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,EVramCategory::Misc,nullptr,1,1,"Selection test tonemap reference");
+            FDescriptorHeap Rtv;Rtv.Initialize(Device,D3D12_DESCRIPTOR_HEAP_TYPE_RTV,1,false);
+            Device->CreateRenderTargetView(Target.Get(),nullptr,Rtv.CpuHandle(0));
+            auto Hr=[](HRESULT H){if(FAILED(H))throw std::runtime_error("selection tonemap reference failed");};
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> Allocator;
+            Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> List;
+            Hr(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&Allocator)));
+            Hr(Device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,Allocator.Get(),nullptr,IID_PPV_ARGS(&List)));
+            ID3D12DescriptorHeap* Heaps[]{R.Backend->SRVHeap.Native()};List->SetDescriptorHeaps(1,Heaps);
+            R.PostProcessor.Execute(List.Get(),R.Backend->SRVHeap,R.Targets.HDRColorBuffer.Get(),Rtv.CpuHandle(0),
+                R.Targets.HDRSRVSlot,R.Backend->DirectQueue.FrameIndex(),W,H);
+            Hr(List->Close());ID3D12CommandList* Lists[]{List.Get()};R.Backend->DirectQueue.ExecuteAndSync(Lists,1);
+            Out.WithoutOverlay=ReadPixels(R,Target.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,4);
+            R.PresentFrame();return Out;
+        }
+        static FObjectPicker::FPickIdentity CopiedPick(Renderer& R) {
+            Drain(R);auto& P=R.ObjectPicker;
+            if(P.State!=FObjectPicker::EState::Copied)throw std::runtime_error("selection test needs a copied, unconsumed pick");
+            u32 Raw=0;void* Data=nullptr;const D3D12_RANGE Range{0,sizeof(Raw)};
+            if(FAILED(P.Readback->Map(0,&Range,&Data)))throw std::runtime_error("pending pick map failed");
+            std::memcpy(&Raw,Data,sizeof(Raw));const D3D12_RANGE Empty{};P.Readback->Unmap(0,&Empty);
+            if(!Raw||Raw>P.PickIdentities.size())throw std::runtime_error("pending pick must contain a real nonzero hit");
+            return P.PickIdentities[Raw-1];
+        }
+        static u32 MainSlotOutcome(Renderer& R, FGpuSceneHandle Handle) {
+            Drain(R);const auto& C=R.IndirectMainView.Candidates();const auto Ids=C.InstanceIds();
+            const auto I=std::find_if(Ids.begin(),Ids.end(),[&](const auto& Id){return Id.Slot==Handle.Slot&&Id.Generation==Handle.Generation;});
+            if(I==Ids.end()||C.Ranges().size()!=1||C.Ranges()[0].FirstCandidate!=0||C.Ranges()[0].CandidateCount!=Ids.size())
+                throw std::runtime_error("selection fixture needs its handle in the single positional candidate range");
+            const u64 Offset=static_cast<u64>(I-Ids.begin())*sizeof(u32);
+            auto* Source=R.IndirectMainView.ExpandedSlots();auto* Device=R.Backend->Device.Native();
+            auto Readback=GpuResources::CreateReadbackBuffer(Device,sizeof(u32));
+            auto Hr=[](HRESULT H){if(FAILED(H))throw std::runtime_error("selection slot outcome readback failed");};
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> Allocator;
+            Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> List;
+            Hr(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&Allocator)));
+            Hr(Device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,Allocator.Get(),nullptr,IID_PPV_ARGS(&List)));
+            D3D12_RESOURCE_BARRIER B{};B.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            B.Transition={Source,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,FGpuIndirectMainView::kExpandedRestState,D3D12_RESOURCE_STATE_COPY_SOURCE};
+            List->ResourceBarrier(1,&B);List->CopyBufferRegion(Readback.Get(),0,Source,Offset,sizeof(u32));
+            std::swap(B.Transition.StateBefore,B.Transition.StateAfter);List->ResourceBarrier(1,&B);Hr(List->Close());
+            ID3D12CommandList* Lists[]{List.Get()};R.Backend->DirectQueue.ExecuteAndSync(Lists,1);
+            u32 Out=0;void* Data=nullptr;const D3D12_RANGE Range{0,sizeof(Out)};Hr(Readback->Map(0,&Range,&Data));
+            std::memcpy(&Out,Data,sizeof(Out));const D3D12_RANGE Empty{};Readback->Unmap(0,&Empty);return Out;
+        }
+        static std::array<u64,3> InstallSelectionFixture(Renderer& R) {
+            Drain(R);auto& Scene=R.SceneState->Scene;
+            for(auto& Item:Scene.Renderables())Item.Visible=false;
+            for(auto& Light:Scene.Lights())Light.Enabled=false;
+            Scene.BumpStaticCastersVersion();
+            auto* Mesh=Scene.AddMesh(R.Backend->Device.Native(),FMesh::CreateCube());
+            auto Mat=std::make_unique<FMaterial>();Mat->Constants.BaseColorFactor={0.4f,0.7f,0.2f,1};
+            Mat->Finalize(R.Backend->Device.Native(),R.Backend->SRVHeap);
+            std::array<u64,3> Ids{};
+            const Vec3 Positions[]{{0,0,30},{-2,0,0},{2,0,0}};
+            for(u32 I=0;I<3;++I){
+                FRenderable Item;Item.Name="Selection identity fixture "+std::to_string(I);
+                Item.Mesh=Mesh;Item.Material=Mat.get();Item.LocalAABBMin={-0.5f,-0.5f,-0.5f};Item.LocalAABBMax={0.5f,0.5f,0.5f};
+                Item.Transform.Position=Positions[I];Item.RefreshWorldBounds();Ids[I]=Scene.AddRenderable(Item).Id;
+            }
+            R.ImportedMaterials.push_back(std::move(Mat));R.BuildRaytracingScene();
+            R.SetupGIForScene(R.SceneState->BoundsMin,R.SceneState->BoundsMax);R.Settings().NotifySceneStructureChanged();return Ids;
+        }
         static void SunBatchCapacity(Renderer& R, bool Refuse) {
             Drain(R);
             R.IndirectSun.Setup(R.Backend->Device.Native(), R.Backend->SRVHeap,
@@ -1107,6 +1217,89 @@ int wmain(int Argc, wchar_t** Argv) try {
         Settings.SetUseTAA(TAAWas);
     }
 
+    // Independent final block: never perturb pixels/jitter assumed by earlier picking tests.
+    {
+        Settings.SetUseGI(false);Settings.SetUseReSTIRGI(false);Settings.SetUseReSTIRDI(false);
+        Settings.SetUseReflections(false);Settings.SetUseAO(false);Settings.SetUseClouds(false);
+        Settings.SetUseSunShadows(false);Settings.SetGpuIndirectSun(false);Settings.SetGpuIndirectLocal(false);
+        Settings.SetUseTAA(false);Settings.SetDenoiser(EDenoiser::None);
+        R.GetTimeOfDay().Running=false;
+        Settings.SetBindlessMaterials(true);Settings.SetBindlessTransforms(true);
+        const auto Ids=FRendererIdentityTestAccess::InstallSelectionFixture(R);
+        const u64 BeforeId=Ids[0],LeftId=Ids[1],RightId=Ids[2];
+        R.SetCameraPose({0,0,-8},0,0);Settings.SetGpuIndirectMainView(false);Settings.SetGpuCulling(false);Frames(R,4);
+        auto Select=[&](u64 Id){R.SetSelectedObject(static_cast<int>(Scene.IndexOfRenderable(Id)));Frames(R,2);};
+        auto MaskHasGeometry=[](const auto& M){return std::count(M.begin(),M.end(),255u)>100&&std::count(M.begin(),M.end(),0u)>100;};
+        Select(LeftId);const auto LeftMask=FRendererIdentityTestAccess::OutlineMask(R);
+        Select(RightId);const auto RightMask=FRendererIdentityTestAccess::OutlineMask(R);
+        Require(MaskHasGeometry(LeftMask)&&MaskHasGeometry(RightMask)&&LeftMask!=RightMask,
+            "selection reference needs two different, nonempty silhouettes with background");
+        const size_t LeftCenter=static_cast<size_t>(180*2+1)*1280+(242*2+1);
+        const size_t RightCenter=static_cast<size_t>(180*2+1)*1280+(398*2+1);
+        Require(LeftMask.size()==1280u*720u&&LeftMask[LeftCenter]==255&&LeftMask[RightCenter]==0&&
+            RightMask[RightCenter]==255&&RightMask[LeftCenter]==0,"selection references must occupy the independently predicted screen sides");
+        if(Settings.GetBindlessTransforms()){
+            Settings.SetGpuIndirectMainView(true);Settings.SetGpuCulling(true);
+            Require(Settings.GetGpuIndirectMainView()&&Settings.GetGpuCulling(),"selection integration needs the migrated main-view path");
+        } else std::cout<<"  (selection GPU visibility branch PULADO: transform bindless indisponivel)\n";
+        Select(LeftId);
+        Require(FRendererIdentityTestAccess::OutlineMask(R)==LeftMask,"indirect main-view selection changed the reference silhouette");
+        auto PickAt=[&](u32 X,u32 Y){
+            R.RequestPick(X,Y);int Index=-1;bool Arrived=false;
+            for(u32 I=0;I<16&&!Arrived;++I){Frames(R,1);Arrived=R.TryGetPickResult(Index);}
+            Require(Arrived,"selection integration pick did not arrive");return Index>=0?Scene.IdAt(static_cast<u32>(Index)):0;
+        };
+        Require(PickAt(242,180)==LeftId&&PickAt(398,180)==RightId,"selection fixture pixels must hit the two different objects");
+        const auto BeforeHandle=Scene.FindRenderable(BeforeId)->GpuHandle;
+        const auto LeftHandle=Scene.FindRenderable(LeftId)->GpuHandle;
+        const auto OldIndex=Scene.IndexOfRenderable(LeftId);
+        Require(R.RemoveRenderable(BeforeId),"selection predecessor removal failed");Frames(R,2);
+        Require(FRendererIdentityTestAccess::OutlineMask(R)==LeftMask,"removing predecessor moved outline to a neighbor");
+        Require(Scene.IndexOfRenderable(LeftId)==OldIndex-1&&R.GetSelectedObjectId()==LeftId&&
+            R.GetSelectedObject()==Scene.IndexOfRenderable(LeftId),"selection did not follow its Id after the list shifted");
+        const u64 RecycledBefore=R.DuplicateRenderable(RightId);Frames(R,2);
+        const auto OtherHandle=Scene.FindRenderable(RecycledBefore)->GpuHandle;
+        Require(OtherHandle.Slot==BeforeHandle.Slot&&OtherHandle.Generation>BeforeHandle.Generation,
+            "selection fixture did not recycle the predecessor's actual residency");
+        Require(R.GetSelectedObjectId()==LeftId&&FRendererIdentityTestAccess::OutlineMask(R)==LeftMask,
+            "recycling a neighbor residency changed the selected silhouette");
+        Select(RecycledBefore);Require(FRendererIdentityTestAccess::OutlineMask(R)==RightMask,
+            "recycled neighbor must have its own distinct right-side silhouette");Select(LeftId);
+        Require(PickAt(242,180)==LeftId,"selected object no longer has a real pick hit before erase");
+        R.RequestPick(242,180);Frames(R,1);
+        const auto Captured=FRendererIdentityTestAccess::CopiedPick(R);
+        Require(Captured.Id==LeftId&&Captured.Handle==LeftHandle,"pending GPU texel must name the actual selected object");
+        Require(R.RemoveRenderable(LeftId),"selected object removal failed");Frames(R,2);
+        const u64 NewId=R.DuplicateRenderable(RightId);
+        auto* NewObject=Scene.FindRenderable(NewId);NewObject->Transform.Position={-2,0,0};NewObject->RefreshWorldBounds();
+        Scene.BumpTransformsVersion();Scene.BumpStaticCastersVersion();Frames(R,2);
+        const auto NewSelectionHandle=Scene.FindRenderable(NewId)->GpuHandle;
+        Require(NewSelectionHandle.Slot==LeftHandle.Slot&&NewSelectionHandle.Generation>LeftHandle.Generation,
+            "selection fixture did not recycle the selected object's actual residency");
+        int SelectionPickAfterErase=123;Require(R.TryGetPickResult(SelectionPickAfterErase)&&SelectionPickAfterErase==-1,
+            "unconsumed pick of removed object resolved to the recycled occupant or was cancelled");
+        const auto ClearColor=FRendererIdentityTestAccess::OverlayPixels(R);
+        Require(ClearColor.Actual==ClearColor.WithoutOverlay,"cleared selection still composites a stale outline");
+        Require(R.GetSelectedObjectId()==0&&R.GetSelectedObject()<0,"removing selected object silently selected a recycled occupant");
+        Select(NewId);Require(FRendererIdentityTestAccess::OutlineMask(R)==LeftMask,
+            "selecting new generation did not draw its own left-side silhouette");
+        const auto SelectedColor=FRendererIdentityTestAccess::OverlayPixels(R);
+        Require(SelectedColor.Actual!=SelectedColor.WithoutOverlay,"selected-object color control did not actually composite an outline");
+        Require(PickAt(242,180)==NewId,"fresh pick at the reused residency did not resolve the new generation's Id");
+        if(Settings.GetGpuCulling()){
+            auto* Front=Scene.FindRenderable(RightId);Front->Transform.Position={-2,0,-2};Front->Transform.Scale={3,3,3};Front->RefreshWorldBounds();
+            Scene.BumpTransformsVersion();Scene.BumpStaticCastersVersion();R.SetCameraPose({-2,0,-8},0,0);
+            Settings.SetGpuCulling(false);Frames(R,4);const auto ThroughMask=FRendererIdentityTestAccess::OutlineMask(R);
+            Require(MaskHasGeometry(ThroughMask),"occluded selection reference must contain a real silhouette");
+            Require(PickAt(320,180)==RightId,"occluder must actually cover the selected object's center");
+            Settings.SetGpuCulling(true);Frames(R,4);
+            Require(FRendererIdentityTestAccess::MainSlotOutcome(R,NewSelectionHandle)==0xFFFFFFFDu,
+                "selected object must actually be rejected by current-frame GPU HZB");
+            Require(R.GetSelectedObjectId()==NewId&&FRendererIdentityTestAccess::OutlineMask(R)==ThroughMask,
+                "GPU-visible stream incorrectly removed the occluded selected silhouette");
+        }
+        R.ClearSelection();Frames(R,1);
+    }
     R.Shutdown();
     std::cout << "PASS: renderer lifecycle, pending pick, slot reuse, visibility, reload e A/B "
                  "do picking bindless\n";

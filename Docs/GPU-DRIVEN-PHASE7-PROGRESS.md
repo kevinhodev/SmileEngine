@@ -1414,3 +1414,69 @@ modificação de código para melhorar os números da rodada.
 A medição líquida desta partilha está concluída: benefício local pequeno em 1M, neutro em
 10k e **sem promoção do custo global da Fase 7**. Partilha com main view e o custo restante
 de CPU/CSM continuam pendentes. As sessões de validação foram encerradas.
+
+## Auditoria de picking e outline após reuso — 2026-11-08
+
+O picking já captura `{GpuHandle, Id}` em uma tabela própria do passe; o texel guarda seu
+índice compacto. A resolução passa por `FScene::ResolveCapturedIdentity`. A seleção guarda
+Id e reobtém o índice por `FindObject` em `OnSceneStructureChanged`. Esta fatia acrescenta
+prova no hardware, sem alterar o algoritmo de produção. As únicas mudanças nos headers dos
+passes são os friends do acesso de teste já usado pelo renderer.
+
+O bloco novo é autocontido no fim de `Smile.RendererIdentity`: esconde o fixture anterior e
+cria três cubos privados, sem salvar cena/sidecar. O cubo precedente é removido pela API do
+renderer, o selecionado muda de índice e seu vizinho recebe a residência realmente reciclada
+(slot igual, generation maior). As máscaras R8 de seleção são lidas de volta e comparadas
+byte a byte com referências de submissão CPU (transforms bindless já ativos). As duas
+referências precisam ser não vazias, conter
+fundo, diferir entre si e ocupar os lados de tela previstos independentemente da engine.
+Depois de habilitar main view/GPU culling, o objeto correto continua com a mesma máscara.
+
+Na remoção do próprio selecionado, há um clique copiado e ainda não consumido. O helper lê
+o texel GPU após a fence e exige hit não zero, linha válida da tabela, Id e handle do objeto
+que será removido. Só então ocorre remoção, coleta e duplicação pelo caminho de produção.
+O ocupante novo recebe o mesmo slot com generation maior e é colocado na mesma posição de
+tela do antigo. O clique antigo precisa chegar com índice −1, sem ser cancelado ou aceito
+como a nova identidade. Um clique novo precisa resolver o novo Id. A inspeção do texel drena
+as filas para mapear com segurança; esta prova é de resultado **não consumido** atravessando
+a mutação, não de GPU ainda em voo durante a leitura de teste.
+
+Após excluir a seleção, o backbuffer final precisa coincidir com um tonemap de referência,
+sem overlays, feito sobre o **mesmo HDR do mesmo frame**. Com seleção ativa, precisa diferir.
+O controle positivo impede um helper que compare o mesmo backbuffer duas vezes de ficar
+verde. A primeira versão comparava frames distintos (intensidade normal/zero) e falhou;
+igualar só a fase temporal não bastou. O teste final não relaxa tolerância: elimina a variação
+entre frames usando o mesmo conteúdo HDR e exige igualdade exata quando não há seleção.
+
+Há uma razão funcional para manter o caminho CPU limitado do outline: a silhueta selecionada
+é intencionalmente desenhada sem depth e deve aparecer através de um oclusor. O teste move
+um cubo maior para a frente, confirma por picking que ele cobre o centro e lê o slot exato
+do selecionado no resultado do main view GPU. Esse slot precisa conter **0xFFFFFFFD**, rejeição
+por HZB atual. Mesmo fora da lista visível GPU, sua máscara selecionada deve continuar idêntica
+à referência. Alimentar o outline pela lista pós-HZB perderia esse comportamento.
+
+O picking conserva a lista CPU frustum-cullada sob demanda; o outline recebe somente o item
+selecionado por Id, montado no laço existente, com MVP sem jitter e CB próprio. Não há nova
+varredura, formato de superfície, shader, readback em produção nem readback roteando draws.
+A migração para visible stream só cabe onde preservar esses contratos; não é justificável
+substituir indiscriminadamente esses dois consumidores pela lista pós-oclusão.
+
+Seis regressões temporárias foram detectadas pelo motivo esperado e restauradas: manter o
+índice anterior à remoção (máscara do vizinho), resolver pick só pelo slot (ocupante novo),
+usar modelo identidade para o selecionado (referências inválidas), omitir outline no caminho
+com culling GPU (máscara errada), omitir o draw fullscreen de composição e falsificar a
+referência copiando o próprio backbuffer. Os dois últimos reprovam pelo controle positivo de
+cor, mesmo com máscaras corretas. Um negativo inicial zerava apenas o alpha da borda, mas o
+shader conserva o preenchimento via FillStrength: isso não omite composição. Foi substituído
+pela omissão do draw, e as seis mutações foram refeitas contra os fontes finais.
+
+O gate de identidade de picking/outline após reuso fica coberto. Não há promoção de custo,
+migração cega para a lista visível GPU ou alteração do comportamento de seleção nesta fatia.
+
+Build completo e suíte Release **73/73**, 131,32 s. Editor Debug compila e o renderer passa
+(**2/2** com fixture), 35,24 s, sendo 34,67 s no renderer. Após restaurar as seis mutações,
+o teste alvo também passou novamente em Release. Não houve timeout ou limpeza de auxiliares.
+Esta é prova do renderer nativo em hardware, não automação dos cliques/bridge Qt. Os snapshots,
+texturas de referência e inspeções de slots existem somente no teste; a operação normal do
+editor não ganha esses readbacks. Os gates de custo e a avaliação de partilha com main view
+continuam abertos, conforme os resultados de desempenho acima.

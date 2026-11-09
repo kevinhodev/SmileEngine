@@ -56,6 +56,7 @@ namespace Smile {
                            D3D12_CPU_DESCRIPTOR_HANDLE TargetRTV, u32 Width, u32 Height, u32 FrameSlot);
 
     private:
+        friend struct FRendererIdentityTestAccess;
         void CreateTargets(ID3D12Device* Device, FTextureSRVHeap& SRVHeap, u32 Width, u32 Height);
         void BuildRootSignatures(ID3D12Device* Device);
         void BuildPSOs(ID3D12Device* Device);

@@ -1759,6 +1759,8 @@ comportamento conservador.
 > continuam pendentes.
 > O controle `gpuShadowSourceSharing` (protocolo 21) permite medir somente a partilha,
 > mantendo CSM e Local indiretos ativos no mesmo executável, com proveniência no manifesto.
+> A auditoria de picking/outline valida a identidade após remoção e reuso no hardware;
+> a seleção ocluída preserva seu caminho limitado, pois não pertence à lista pós-HZB.
 > Contratos, evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 
 ### Objetivo
@@ -1795,7 +1797,8 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
   imagem fica idêntica e só o tempo piora. É o critério de parada nº 8 da §10 na sua forma concreta
   — aumentar o critical path sem remover custo equivalente;
 - foliage/alpha test/two-sided não ganham buracos ou inversão de culling;
-- picking e outline retornam o objeto certo após reuse de slots;
+- picking e outline retornam o objeto certo após reuse de slots — prova de texel, máscara e
+  composição no hardware registrada em 2026-11-08; o outline de seleção ocluída é preservado;
 - fallback é pequeno, explícito e possui motivo;
 - CPU path permanece disponível para bisect até a promoção da fase.
 

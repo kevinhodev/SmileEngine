@@ -110,6 +110,7 @@ namespace Smile {
         }
 
     private:
+        friend struct FRendererIdentityTestAccess;
         void CreateTargets(ID3D12Device* Device, u32 Width, u32 Height);
         void BuildRootSignature(ID3D12Device* Device);
         void BuildPSO(ID3D12Device* Device);
