@@ -1764,6 +1764,10 @@ comportamento conservador.
 > O diagnóstico de custo separa agora geração de streams e raster de casters por cascata,
 > com timestamps brutos e controle de cache; corrigido também o balanceamento do profiler
 > quando excede seu orçamento de 96 escopos. Esta instrumentação não promove o gate de custo.
+> Na medição de 1M, a etapa de draws representa mediana de 96,52% do CSM (32,638 ms total;
+> geração 1,165 ms), com a cascata 2 concentrando 66,49% do pai. O próximo experimento
+> precisa reduzir trabalho de casters com rejeição conservadora de receivers e A/B;
+> otimizar só a geração de comandos não resolve esse custo. Valores e limites no progresso.
 > Contratos, evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 
 ### Objetivo

@@ -1509,3 +1509,59 @@ cada amostra estática, `rawMilliseconds` e soma dos filhos dentro do pai. A com
 publica medianas/p95 por etapa e cascata, sem interpretar EMA como amostra independente.
 O protocolo continua 21: a lista de timestamps já aceita nomes de passes variáveis.
 Esta instrumentação não muda geometria, culling, resolução de sombra ou política de cache.
+
+### Medição na RTX 3060 Ti
+
+Executável limpo **0723cdb**, protocolo 21, uma instância de editor por vez e nenhum build
+ou teste concorrente. Foram 192 amostras distintas, 96 por cena (quatro braços de 24),
+oito capturas e os mesmos controles da rodada anterior: 1300×730, bookmark 1, 16h,
+GI/DI desligadas, CSM e Local indiretos e cache de cascatas desligado. O A/B altera somente
+a partilha da expansão CSM→Local; não é um A/B de uma nova otimização de raster.
+
+Em **10k**, as medianas por braço do CSM ficaram em 0,367–0,369 ms. Agrupando as 96
+amostras, a mediana da geração é 0,0848 ms, da etapa de draws 0,2587 ms e do restante
+0,0242 ms. Raster/draws representa mediana de 70,39% do tempo pai.
+
+Em **1M**, as medianas por braço do CSM ficaram em 31,506–33,038 ms. Agrupando as 96:
+
+- CSM inteiro: mediana **32,638 ms**, p95 36,343 ms;
+- geração de comandos: mediana **1,165 ms**, p95 1,748 ms;
+- etapa de draws: mediana **31,385 ms**, p95 35,150 ms;
+- restante do pai: mediana **0,0287 ms**, p95 0,0329 ms.
+
+São medianas calculadas independentemente, não parcelas que devam somar a mediana do pai.
+A proporção calculada **por amostra** tem mediana **96,52%** na etapa de draws. Só o raster
+da cascata 2 representa **66,49%** do CSM inteiro; sua mediana por braço foi 20,923–22,351 ms,
+contra 8,830–9,254 ms da cascata 1, 0,620–0,650 ms da 0 e cerca de 0,002 ms da 3.
+Essa etapa contém processamento dos comandos, vértices e rasterização; os timestamps
+não isolam fill rate, tráfego, shader de vértice ou command processor entre si.
+
+O alcance da conclusão é concreto: reduzir apenas o custo de gerar streams tem pouco
+espaço para corrigir o CSM dessa cena. O próximo experimento de custo deve reduzir trabalho
+de casters, especialmente na cascata 2, com rejeição conservadora baseada nos receivers e
+A/B visual/de profundidade. A lista pós-HZB do main view não serve de lista de casters:
+objetos fora da câmera ainda podem projetar sombra nela. A política de pancaking e o
+cache estático continuam obrigatórios. Não alterei esses algoritmos nesta medição.
+
+A partilha Local repetiu ganho pequeno: 1,011→0,950 ms de mediana (−0,061 ms, −6,03%).
+A soma CSM+Local mudou apenas 0,027 ms, menor que o drift de repetição de 0,847/1,218 ms.
+Não há ganho global demonstrado. Os 31–33 ms desta rodada e os 36–39 ms da sessão anterior
+também não são prova de ganho: são sessões diferentes, sem um controle que isole a diferença.
+
+As capturas 10k são idênticas. Em 1M, erro RGB médio dos braços ON contra a média OFF foi
+0,000390/0,000400, abaixo do ruído OFF↔OFF de 0,000462 (canais 0–255). As capturas ON das
+duas escalas foram inspecionadas: geometria presente, sem viewport vazio. Todos os filhos
+ficaram dentro do pai. Três mutações adicionais do relatório medido foram recusadas:
+remover uma etapa, sobrepor sua duração ao pai e remover o timestamp bruto deixando a EMA.
+Um relatório antigo válido sem etapas também é recusado quando exige breakdown.
+
+Artefatos locais: `build/bin/Release/Captures/Validation/phase7-cross-owner-ab/`:
+`phase7-cross-owner-2026-11-09T00-38-19-825Z.json` e o correspondente `-compared.json`.
+A data do nome é UTC; a coleta ocorreu em 08/11 à noite em São Paulo. O comparador publica
+os agregados em `csmBreakdownPooled`, além dos resultados por braço e por cascata.
+
+Build completo e suíte Release **74/74**, 114,05 s. Editor Debug compila; renderer e
+profiler passam com o fixture (**3/3**, 33,65 s). TypeScript/check de sintaxe e diff limpos.
+O editor criado para a coleta foi fechado. A Fase 7 continua **não promovida**: diagnóstico
+e correção do profiler estão fechados; a redução de custo dos casters e a avaliação de
+partilha com main view continuam abertas.

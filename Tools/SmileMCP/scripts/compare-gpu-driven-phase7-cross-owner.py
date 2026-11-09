@@ -40,6 +40,8 @@ def analyze(path):
         expected_gpu=arms["off_a"]["gpu"]
         expected_size=None
         timings={}; images={}; per_arm={}
+        csm_pooled={k:[] for k in ("parent","stream","raster","other")}
+        raster_shares=[]; cascade2_shares=[]
         for label,p in arms.items():
             require(p["gpu"]==expected_gpu,"GPU device changed between arms")
             enabled=label in ("on","on_b")
@@ -94,6 +96,10 @@ def analyze(path):
                     require(rest>=-0.001,"disjoint CSM parts exceed parent duration")
                     for stage,v in totals.items():stages[stage].append(v)
                     stages["other"].append(max(0.0,rest))
+                    for stage,v in dict(parent=parent,other=max(0.0,rest),**totals).items():
+                        csm_pooled[stage].append(v)
+                    raster_shares.append(totals["raster"]/parent*100)
+                    cascade2_shares.append(raw(s,"CSM raster S2")/parent*100)
                 per_arm[label]["csmBreakdown"]={"totals":{k:stats(v) for k,v in stages.items()},
                     "cascades":{c:{k:stats(v) for k,v in rows.items()} for c,rows in cascades.items()}}
             m=json.loads(Path(captures[label]["manifestPath"]).read_text(encoding="utf-8"))
@@ -122,6 +128,12 @@ def analyze(path):
                 "offRepeatMedianDriftMs":abs(float(np.median(timings["off_a"][metric])-np.median(timings["off_b"][metric]))),
                 "onRepeatMedianDriftMs":abs(float(np.median(timings["on"][metric])-np.median(timings["on_b"][metric])))}
         output[scene["key"]]={"arms":per_arm,"pooled":pooled,"localContentFootprint":footprint,"imageComparison":visual}
+        if report.get("csmBreakdown"):
+            breakdown={"totals":{k:stats(v) for k,v in csm_pooled.items()},
+                "rasterSharePercent":{"median":float(np.median(raster_shares)),"p95":float(np.percentile(raster_shares,95))},
+                "cascade2RasterSharePercent":{"median":float(np.median(cascade2_shares)),"p95":float(np.percentile(cascade2_shares,95))}}
+            output[scene["key"]]["csmBreakdownPooled"]=breakdown
+            print(scene["key"],"CSM breakdown",json.dumps(breakdown))
         print(scene["key"],json.dumps({"local":pooled["local"],"shadowSum":pooled["sunPlusLocal"],"images":visual},ensure_ascii=True))
     report["comparison"]={"timingSource":"rawMilliseconds, direct queue; medians and linear-interpolated p95", "scenes":output}
     dest=path.with_name(path.stem+"-compared.json")
