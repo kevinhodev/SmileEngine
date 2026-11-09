@@ -1761,6 +1761,9 @@ comportamento conservador.
 > mantendo CSM e Local indiretos ativos no mesmo executável, com proveniência no manifesto.
 > A auditoria de picking/outline valida a identidade após remoção e reuso no hardware;
 > a seleção ocluída preserva seu caminho limitado, pois não pertence à lista pós-HZB.
+> O diagnóstico de custo separa agora geração de streams e raster de casters por cascata,
+> com timestamps brutos e controle de cache; corrigido também o balanceamento do profiler
+> quando excede seu orçamento de 96 escopos. Esta instrumentação não promove o gate de custo.
 > Contratos, evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 
 ### Objetivo

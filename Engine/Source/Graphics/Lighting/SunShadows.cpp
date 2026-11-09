@@ -16,6 +16,7 @@
 #include <cmath>
 #include <algorithm>
 #include <iterator>
+#include <optional>
 
 namespace Smile {
     void FSunShadows::Initialize(ID3D12Device* _Device, FTextureSRVHeap& _SRVHeap,
@@ -694,13 +695,29 @@ namespace Smile {
                                  bool _BindlessMaterials, bool _BindlessTransforms,
                                  FDrawSubmitStats* _Stats, bool _Dynamic,
                                  const FIndirectCasters* _Indirect, u32 _MaterialTableSrv,
-                                 u32 _TransformTableSrv) {
+                                 u32 _TransformTableSrv, FGpuProfiler* _Profiler) {
         const f32 MinExtent = MinCasterTexels * (&CPUConstants.CascadeTexelWorld.X)[_Cascade];
         bool IndirectDrawn = false;
         u32 Calls = 0;
-        if (_Indirect && _BindlessTransforms &&
-            (_Dynamic ? _Indirect->HasDynamic : _Indirect->HasStatic)) {
-            const auto* Stream = _Indirect->Build(_Cascade, _Dynamic, CurrentPassMaskPlan_);
+        // Disjoint GPU intervals: command generation versus caster submission/raster.
+        // Literals are stable because the profiler keeps their pointers through the fence.
+        static constexpr const char* StreamNames[]{"CSM stream S0", "CSM stream D0",
+            "CSM stream S1", "CSM stream D1", "CSM stream S2", "CSM stream D2", "CSM stream S3", "CSM stream D3"};
+        static constexpr const char* RasterNames[]{"CSM raster S0", "CSM raster D0",
+            "CSM raster S1", "CSM raster D1", "CSM raster S2", "CSM raster D2", "CSM raster S3", "CSM raster D3"};
+        const u32 ScopeIndex = _Cascade * 2 + (_Dynamic ? 1u : 0u);
+        const bool WantsIndirect = _Indirect && _BindlessTransforms &&
+            (_Dynamic ? _Indirect->HasDynamic : _Indirect->HasStatic);
+        const FGpuIndirectMainView* Stream = nullptr;
+        if (WantsIndirect) {
+            std::optional<FGpuScope> Scope;
+            if (_Profiler) Scope.emplace(*_Profiler, _CommandList, StreamNames[ScopeIndex]);
+            Stream = _Indirect->Build(_Cascade, _Dynamic, CurrentPassMaskPlan_);
+        }
+        std::optional<FGpuScope> RasterScope;
+        if (_Profiler && (WantsIndirect || _Begin < _End))
+            RasterScope.emplace(*_Profiler, _CommandList, RasterNames[ScopeIndex]);
+        if (WantsIndirect) {
             if (Stream) {
                 BindRoot(_CommandList, _SRVHeap, _BindlessMaterials, _MaterialTableSrv,
                          _BindlessTransforms, _TransformTableSrv);
@@ -854,11 +871,11 @@ namespace Smile {
                 St.SubmittedStatic  = DrawCasters(_CommandList, _SRVHeap, _Items,
                                                   0, FirstDynamic, c, &St,
                                                   BindlessMaterials, BindlessTransforms, _Stats,
-                                                  false, _Indirect, _MaterialTableSrv, _TransformTableSrv);
+                                                  false, _Indirect, _MaterialTableSrv, _TransformTableSrv, _Profiler);
                 St.SubmittedDynamic = DrawCasters(_CommandList, _SRVHeap, _Items,
                                                   FirstDynamic, _Count, c, nullptr,
                                                   BindlessMaterials, BindlessTransforms, _Stats,
-                                                  true, _Indirect, _MaterialTableSrv, _TransformTableSrv);
+                                                  true, _Indirect, _MaterialTableSrv, _TransformTableSrv, _Profiler);
                 St.Submitted        = St.SubmittedStatic + St.SubmittedDynamic;
                 LastDynamicCount[c] = St.SubmittedDynamic;
                 if (_ExtraDraw)
@@ -913,7 +930,7 @@ namespace Smile {
                 St.SubmittedStatic = DrawCasters(_CommandList, _SRVHeap, _Items,
                                                  0, FirstDynamic, c, &St,
                                                  BindlessMaterials, BindlessTransforms, _Stats,
-                                                 false, _Indirect, _MaterialTableSrv, _TransformTableSrv);
+                                                 false, _Indirect, _MaterialTableSrv, _TransformTableSrv, _Profiler);
                 // O terreno e caster estatico por definicao e entra AQUI, no mapa cacheado.
                 // Antes ele redesenhava em toda cascata que acordava — e nas cascatas 2 e 3 da
                 // Bistro ele e praticamente o unico conteudo do mapa.
@@ -967,7 +984,7 @@ namespace Smile {
                 St.SubmittedDynamic = DrawCasters(_CommandList, _SRVHeap, _Items,
                                                   FirstDynamic, _Count, c, nullptr,
                                                   BindlessMaterials, BindlessTransforms, _Stats,
-                                                  true, _Indirect, _MaterialTableSrv, _TransformTableSrv);
+                                                  true, _Indirect, _MaterialTableSrv, _TransformTableSrv, _Profiler);
             }
             // Recomposto do retido, nunca acumulado: SubmittedStatic so muda quando o mapa
             // estatico e refeito, e somar o dinamico nele cresceria sem limite.

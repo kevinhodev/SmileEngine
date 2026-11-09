@@ -1480,3 +1480,32 @@ Esta é prova do renderer nativo em hardware, não automação dos cliques/bridg
 texturas de referência e inspeções de slots existem somente no teste; a operação normal do
 editor não ganha esses readbacks. Os gates de custo e a avaliação de partilha com main view
 continuam abertos, conforme os resultados de desempenho acima.
+
+## Separação do custo do CSM — 2026-11-08
+
+A rodada de partilha isolada encontrou 36–39 ms no CSM da sintética de 1M, mas o tempo
+agregado não distingue geração de comandos de rasterização. `DrawCasters` agora grava
+intervalos disjuntos `CSM stream S0..S3/D0..D3` e `CSM raster S0..S3/D0..D3`. S/D indicam
+estático/dinâmico. O primeiro envolve a chamada Build do stream (incluindo a expansão/máscara
+compartilhada na primeira view); o segundo envolve ExecuteIndirect e o complemento CPU.
+Clears, cópias de cache e terreno externo a DrawCasters ficam no restante do tempo pai.
+Não se deve atribuir automaticamente esse restante a largura de banda.
+
+O diagnóstico revelou um defeito anterior no profiler: acima de 96 escopos, Begin era
+descartado sem registrar sua contrapartida. O End do filho descartado podia fechar o pai
+antes da hora. `DroppedScopeDepth` conserva esses pares sem consultas ou alocações extras.
+`Smile.GpuProfiler` reproduz o defeito em WARP com timestamps independentes ao redor de uma
+cópia de 4 MiB: o timestamp final do pai precisa vir depois dessa cópia. O código antigo
+reprova; a correção também preserva hierarquia, frame de origem e o próximo frame RAII.
+
+O teste do renderer exige marcadores nos quatro casters estáticos, diferencia o caminho
+clássico (sem geração de stream) e exige ausência dos dois grupos no cache estático em
+repouso. O negativo que omite o marcador de geração foi detectado e restaurado.
+
+`validate:gpu-driven:phase7-csm-breakdown -- --1m` reutiliza o A/B de partilha no mesmo
+executável, mantendo ambos os owners indiretos, câmera, iluminação e cache desligado.
+O relatório marca `csmBreakdown`; coleta e comparação exigem oito escopos distintos em
+cada amostra estática, `rawMilliseconds` e soma dos filhos dentro do pai. A comparação
+publica medianas/p95 por etapa e cascata, sem interpretar EMA como amostra independente.
+O protocolo continua 21: a lista de timestamps já aceita nomes de passes variáveis.
+Esta instrumentação não muda geometria, culling, resolução de sombra ou política de cache.

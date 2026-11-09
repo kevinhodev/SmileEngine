@@ -14,10 +14,12 @@
 #include <cstring>
 #include <algorithm>
 #include <array>
+#include <string_view>
 
 namespace Smile {
     struct FRendererIdentityTestAccess {
         static bool History(const Renderer& R) { return R.TemporalMotion.HasHistory(); }
+        static const auto& GpuScopes(const Renderer& R) { return R.Backend->DirectProfiler.Results(); }
         static Mat44 Previous(Renderer& R, FGpuSceneHandle H, const Mat44& Fallback) {
             Mat44 Current{}, Previous{};
             return R.InstanceTable.TransformsFor(H, Current, Previous) ? Previous : Fallback;
@@ -845,6 +847,25 @@ int wmain(int Argc, wchar_t** Argv) try {
             Settings.SetUseSunShadows(true);
             Settings.SetShadowCascadeCache(false);
             Frames(R, 4);
+            auto CheckSunScopes = [&](bool Indirect, bool Sleeping) {
+                const auto& Scopes = FRendererIdentityTestAccess::GpuScopes(R);
+                u32 Streams = 0, Rasters = 0;
+                for (const auto& Scope : Scopes) {
+                    if (std::string_view(Scope.Name).starts_with("CSM stream ")) ++Streams;
+                    if (std::string_view(Scope.Name).starts_with("CSM raster ")) ++Rasters;
+                }
+                Require(Sleeping ? Streams == 0 && Rasters == 0 :
+                    Rasters >= 4 && (Indirect ? Streams >= 4 : Streams == 0),
+                    "CSM GPU scopes do not distinguish generation, raster, and sleeping cache");
+                if (!Sleeping) {
+                    for (u32 C = 0; C < 4; ++C) {
+                        const auto Name = "CSM raster S" + std::to_string(C);
+                        Require(std::count_if(Scopes.begin(), Scopes.end(), [&](const auto& S) {
+                            return Name == S.Name; }) == 1, "missing or duplicate static cascade raster timestamp");
+                    }
+                }
+            };
+            CheckSunScopes(false, false);
             const auto ClassicSunDepth = FRendererIdentityTestAccess::SunDepth(R);
             Require(std::find(ClassicSunDepth.begin(), ClassicSunDepth.end(), 0xffffu) != ClassicSunDepth.end() &&
                 std::any_of(ClassicSunDepth.begin(), ClassicSunDepth.end(),
@@ -889,6 +910,7 @@ int wmain(int Argc, wchar_t** Argv) try {
                 "CSM classify still receives plane/mobility/size rejections");
             Require(R.CpuStats().Passes[SunPass].IndirectCalls > 0, "sun stream never reached ExecuteIndirect");
             CheckSunPartition();
+            CheckSunScopes(true, false);
             Require(FRendererIdentityTestAccess::SunDepth(R) == ClassicSunDepth,
                 "partitioned indirect CSM depth differs from classic scene");
             // CPU preflight fails in RecordView, after Prepare succeeded: all cascades must
@@ -920,6 +942,7 @@ int wmain(int Argc, wchar_t** Argv) try {
                 FRendererIdentityTestAccess::SunWork(R).SunMaskBuilds == CachedWork.SunMaskBuilds &&
                 FRendererIdentityTestAccess::SunWork(R).SunViewsCompacted == CachedWork.SunViewsCompacted,
                 "sleeping CSM cache still expands or compacts candidates");
+            CheckSunScopes(true, true);
             FRenderable* MovingCaster = nullptr;
             for (auto& Candidate : Scene.Renderables()) {
                 if (Candidate.Visible && !Candidate.RaytracingOnly && Candidate.Mesh && Candidate.Material &&

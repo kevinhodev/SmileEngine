@@ -239,7 +239,7 @@ namespace Smile {
                          // da fase estatica sumiam. Sem default, vira erro de arity.
                          bool BindlessTransforms, FDrawSubmitStats* Stats,
                          bool Dynamic, const FIndirectCasters* Indirect, u32 MaterialTableSrv,
-                         u32 TransformTableSrv);
+                         u32 TransformTableSrv, FGpuProfiler* Profiler);
         // `TransformTableSrv` e o descritor da coluna Transform da tabela canonica; kInvalidSlot
         // significa "sem tabela", e nesse caso o caminho de transform cai no classico inteiro.
         void BindRoot(ID3D12GraphicsCommandList* CommandList, FTextureSRVHeap& SRVHeap,

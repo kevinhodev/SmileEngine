@@ -78,6 +78,24 @@ def analyze(path):
             per_arm[label]={"localRawGpu":stats(local),"sunRawGpu":stats(sun),
                 "sunPlusLocalRawGpu":stats(timings[label]["sunPlusLocal"]),"frameRawGpu":stats(frame),
                 "buildDrawListsCpu":stats(build),"submitCpu":stats(submit)}
+            if report.get("csmBreakdown"):
+                stages={stage:[] for stage in ("stream","raster","other")}
+                cascades={str(c):{stage:[] for stage in ("stream","raster")} for c in range(4)}
+                for s in samples:
+                    parts=[r for r in s["direct"] if r["name"].startswith(("CSM stream ","CSM raster "))]
+                    require(len(parts)==8,"static fixture requires exactly eight CSM parts")
+                    totals={stage:0.0 for stage in ("stream","raster")}
+                    for c in range(4):
+                        for stage in totals:
+                            v=raw(s,f"CSM {stage} S{c}")
+                            totals[stage]+=v;cascades[str(c)][stage].append(v)
+                    parent=raw(s,"Sombras — sol (CSM)")
+                    rest=parent-sum(totals.values())
+                    require(rest>=-0.001,"disjoint CSM parts exceed parent duration")
+                    for stage,v in totals.items():stages[stage].append(v)
+                    stages["other"].append(max(0.0,rest))
+                per_arm[label]["csmBreakdown"]={"totals":{k:stats(v) for k,v in stages.items()},
+                    "cascades":{c:{k:stats(v) for k,v in rows.items()} for c,rows in cascades.items()}}
             m=json.loads(Path(captures[label]["manifestPath"]).read_text(encoding="utf-8"))
             require(m.get("build")==commit and m.get("gpuShadowSourceSharing") is enabled,"capture build/policy differs")
             require(all(k in m for k in keys),"capture manifest missing invariant fields")

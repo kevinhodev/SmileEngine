@@ -5,6 +5,8 @@ import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"../../..");
 const benchmark=process.argv.includes("--benchmark");
+const csmBreakdown=process.argv.includes("--csm-breakdown");
+if(csmBreakdown&&!benchmark)throw new Error("--csm-breakdown requires --benchmark");
 const out=path.join(root,`build/bin/Release/Captures/Validation/phase7-cross-owner${benchmark?"-ab":""}`);
 const client=new Client({name:"smile-phase7-cross-owner",version:"1.0.0"});
 const transport=new StdioClientTransport({command:process.execPath,args:[path.join(root,"Tools/SmileMCP/dist/index.js")],
@@ -30,7 +32,7 @@ async function fixture(key){
     {...common,name:"Shared-source point",type:"point",position:[c.posX+4,c.posY+5,c.posZ+8]}]},null,2),"utf8");
   return path.relative(root,dst+".sscene");
 }
-const report={schema:2,mode:benchmark?"same-executable-sharing-ab":"source-availability",startedAt:new Date().toISOString(),scenes:[]};
+const report={schema:2,mode:benchmark?"same-executable-sharing-ab":"source-availability",csmBreakdown,startedAt:new Date().toISOString(),scenes:[]};
 try{
   await client.connect(transport);
   check(!(await call("smile_editor_status",{timeoutSeconds:1})).connected,"An editor is already connected; keep the existing session");
@@ -67,6 +69,17 @@ try{
           for(const name of ["Frame (GPU)","Sombras — sol (CSM)","Sombras — locais"]){
             const t=s.direct.find(t=>t.name===name);
             check(t&&Number.isFinite(t.rawMilliseconds)&&t.rawMilliseconds>0,`${label}: raw GPU timing missing for ${name}`);
+          }
+          if(csmBreakdown){
+            const parts=s.direct.filter(t=>/^CSM (stream|raster) /.test(t.name));
+            check(parts.length===8,"static fixture requires four CSM stream and four raster scopes");
+            let total=0;
+            for(let c=0;c<4;c++)for(const stage of ["stream","raster"]){
+              const rows=parts.filter(t=>t.name===`CSM ${stage} S${c}`);
+              check(rows.length===1&&Number.isFinite(rows[0].rawMilliseconds)&&rows[0].rawMilliseconds>=0,"CSM part timing missing/invalid");
+              total+=rows[0].rawMilliseconds;
+            }
+            check(total<=s.direct.find(t=>t.name==="Sombras — sol (CSM)").rawMilliseconds+0.001,"disjoint CSM parts exceed their parent");
           }
         }
       }
