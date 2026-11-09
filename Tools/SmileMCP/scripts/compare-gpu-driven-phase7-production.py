@@ -104,7 +104,7 @@ def analyze_scene(directory,expected_build=None):
                 "onMinusOffMedianMs":float(np.median(on)-np.median(off)),
                 "offRepeatDriftMs":drift(("off_a","off_b")),"onRepeatDriftMs":drift(("on_a","on_b"))}
         output[f"{regime}/{case}"]=item
-    images={}
+    images={};image_failures=[]
     if not smoke:
         common=base.load_common()
         captures=list(csv.DictReader((directory/"captures.csv").open(encoding="utf8")))
@@ -140,8 +140,12 @@ def analyze_scene(directory,expected_build=None):
             result={"offRepeat":floor}
             for a in ("on_a","on_b"):
                 v=base.metrics(rgb[a],average)
-                require(v["meanAbs"]<=max(0.75,1.25*floor["meanAbs"]) and
-                        v["pixelsOver5Percent"]<=max(0.05,1.25*floor["pixelsOver5Percent"]),"image difference exceeds repeat noise")
+                limits={"meanAbs":max(0.75,1.25*floor["meanAbs"]),
+                        "pixelsOver5Percent":max(0.05,1.25*floor["pixelsOver5Percent"])}
+                for metric,limit in limits.items():
+                    if v[metric]>limit:
+                        image_failures.append({"workload":f"{regime}/{case}","arm":a,
+                            "metric":metric,"observed":v[metric],"limit":limit})
                 result[a]=v
             if "sun_off" in rgb:
                 v=base.metrics(rgb["sun_off"],average)
@@ -150,7 +154,8 @@ def analyze_scene(directory,expected_build=None):
             images[f"{regime}/{case}"]=result
     log=(directory/"renderer.log").read_text(encoding="utf8")
     require("[ERR" not in log and "DEVICE_REMOVED" not in log and "DXGI_ERROR" not in log,"renderer logged an error")
-    return {"metadata":meta,"workloads":output,"images":images}
+    return {"metadata":meta,"workloads":output,"images":images,
+            "imageGatePassed":not image_failures,"imageFailures":image_failures}
 
 def main(path):
     report=json.loads(path.read_text(encoding="utf8"))
@@ -161,8 +166,13 @@ def main(path):
         report["comparison"][s["key"]]=result
         for case,data in result["workloads"].items():
             print(s["key"],case,json.dumps({m:data["paired"][m] for m in ("sunMs","frameGpuMs","wallMs")}))
+    report["runtimePassed"]=report["passed"]
+    report["comparisonPassed"]=all(s["imageGatePassed"] for s in report["comparison"].values())
+    report["passed"]=report["comparisonPassed"]
     dest=path.with_name("compared.json");dest.write_text(json.dumps(report,indent=2),encoding="utf8");print(dest)
+    print("PASS" if report["comparisonPassed"] else "FAIL: image difference exceeds repeat noise; timings retained, gate not promoted")
+    return 0 if report["comparisonPassed"] else 1
 
 if __name__=="__main__":
     require(len(sys.argv)==2,"usage: compare-gpu-driven-phase7-production.py <run.json>")
-    main(Path(sys.argv[1]).resolve())
+    sys.exit(main(Path(sys.argv[1]).resolve()))

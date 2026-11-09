@@ -1673,7 +1673,8 @@ O executável manual pede `ES_SYSTEM_REQUIRED | ES_CONTINUOUS` apenas para sua t
 restaura o estado anterior ao sair, inclusive por exceção. Não altera o plano global de
 energia nem força a tela ligada. Isso evita suspensão automática por inatividade durante
 a coleta; uma suspensão solicitada pelo usuário continua sendo respeitada e invalida a
-rodada se atravessar uma amostra. A repetição final usa essa proteção temporária.
+rodada se atravessar uma amostra. A repetição final usa essa proteção temporária, conforme
+o [contrato de SetThreadExecutionState](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate).
 
 ### Restauração diferida da captura no aparato — 2026-11-09
 
@@ -1691,3 +1692,67 @@ restauração antes de devolver controle ao próximo braço. `warmupHours` é ob
 exigido igual a 16h e registrado em cada linha do CSV. O comparador também confere esse
 campo e respeita os marcadores `INVALIDATED.txt` dos predecessores. A rodada em
 `2026-11-09T19-44-37-868Z` foi preservada como predecessora, sem promoção.
+
+### Resultado da repetição controlada — 2026-11-09
+
+**Tempos e controles válidos; gate visual completo reprovado.** Build limpo **c7b97ff**,
+RTX 3060 Ti, duas cenas, 7.680 pares CPU/GPU e 34 PNGs. A coleta de 16:55–16:59 (São Paulo)
+terminou sem suspensão. Cada CSV registra 3.840 frames e `warmupHours = 16` em todos eles.
+O máximo de parede/GPU foi 18,056/18,073 ms na Bistro e 19,355/18,639 ms na Emerald, muito
+abaixo do limite de interrupção. Pose final, FOV, hora, caminho efetivo e execução de GI/
+reflexos foram conferidos pelo comparador. Nenhum erro foi registrado pelo renderer.
+
+A Bistro tem 1.592 renderáveis, a Emerald 2.479; portanto estas são referências de conteúdo
+real com poucos milhares de instâncias, não cobertura de todo jogo ou hardware possível.
+Medianas GPU do CSM no braço indireto:
+
+- repouso com cache: **0 ms** nas duas cenas (p95 até 0,001 ms);
+- só oito peças dinâmicas: **0,364 ms** na Bistro e **0,301 ms** na Emerald;
+- câmera + peças + sol, regime isolado: **1,473 / 1,439 ms**;
+- mesma combinação com GI/reflexos/NRD: **1,772 / 1,696 ms**, p95 **3,397 / 3,400 ms**;
+- controle sem cache: **3,472 / 2,895 ms**.
+
+O caminho indireto não ganhou universalmente. Com apenas as peças dinâmicas, o CSM clássico
+custava 0,241/0,073 ms: o indireto acrescentou 0,123/0,228 ms. No combinado com GI, o CSM
+clássico custava 1,343/1,322 ms, contra 1,772/1,696 ms do indireto. A preparação CPU das
+listas caiu de aproximadamente 0,10–0,12 ms para 0,0001 ms, mas isso não autoriza somar CPU
+e GPU nem declarar que o frame melhorou.
+
+No combinado com GI, o frame GPU inteiro foi 15,949→15,916 ms na Bistro, diferença menor
+que o drift de repetição de 0,108 ms. Na Emerald foi 16,249→16,457 ms (+0,208 ms; drift
+até 0,131 ms). RenderFrame+Present foi 15,937→15,907 e 16,264→16,420 ms, respectivamente.
+Não há ganho global demonstrado; a escala testada revela custo adicional pequeno na GPU.
+Esses números são a 1300×730, sem Qt/game loop, e não certificam 60 FPS de um jogo completo.
+
+Há uma hipótese concreta para o próximo diagnóstico de custo pequeno: além da geração de
+streams, o caminho GPU usa `HasDynamic` conservadoramente para copiar as quatro cascatas
+estáticas para runtime. O clássico usa a visibilidade CPU por cascata e pode copiar menos.
+Isso está no código de CopyMask, mas esta rodada não isola causalmente o custo dessas cópias.
+Não se deve atribuir toda a diferença a dispatch, fill rate ou quantidade de triângulos.
+
+**Resultado visual, sem relaxar tolerâncias:** todas as capturas da Bistro passaram. Na
+Emerald, o regime isolado passou (repouso idêntico; combinado com erro RGB médio máximo
+0,001686, em canais 0–255). O controle CSM desligado alterou fortemente ambas as imagens,
+confirmando consumo real das sombras. As capturas com GI passaram exceto **Emerald /
+raster_gi / combined / on_b**: 0,526870% dos pixels tiveram erro máximo de canal acima de 5,
+contra limite de 0,519362%, calculado sobre o OFF↔OFF de 0,415490% com fator 1,25.
+O erro RGB médio foi 0,187335, frente a 0,187988 no OFF↔OFF. As imagens foram inspecionadas:
+há geometria e sombras, sem viewport preto. A origem dessa cauda ainda não foi determinada;
+variação do indireto e interação com a troca do caminho continuam hipóteses, não diagnósticos.
+
+O comparador agora preserva os tempos num relatório explicitamente vermelho:
+`runtimePassed: true`, `comparisonPassed: false`, `passed: false`, com `imageFailures`
+nomeando caso, braço, métrica e limite. O CLI continua saindo com código 1. O positivo
+Bistro, analisado separadamente como teste do status, sai com código 0; isso não substitui
+o resultado da matriz completa. Não houve aumento de tolerância, descarte de amostra ou
+nova rodada escolhida até ficar verde.
+
+Artefato final: `build/bin/Release/Captures/Validation/phase7-production/2026-11-09T19-55-19-135Z/`
+(`run.json`, `compared.json`, CSVs, manifestos e PNGs por cena). O executável de benchmark
+encerrou e devolveu a requisição temporária de energia ao estado anterior.
+
+**Decisão de escopo:** os 32 ms da sintética 1M sem cache ficam como estresse de escala,
+sem impor por si uma grande reformulação de culling. A medição de uso representativo está
+registrada com o custo adicional observado e a falha visual aberta. GPU CSM continua opt-in;
+o padrão CPU não mudou. A Fase 7 permanece não promovida: faltam resolver o gate visual
+com GI, a política/custo das cargas pequenas e a avaliação de partilha com main view.

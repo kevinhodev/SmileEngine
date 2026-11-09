@@ -1769,6 +1769,11 @@ comportamento conservador.
 > reais com cache ativo, movimento e mudança de sol antes de priorizar nova rejeição de
 > casters. A sintética permanece teste de escala; sozinha não define o orçamento de produção.
 > Otimizar só a geração de comandos não resolve aquele estresse. Valores e limites no progresso.
+> **2026-11-09 — gate representativo executado:** Bistro/Emerald, cache ativo, câmera/props/sol
+> em movimento e contexto com GI/NRD; 7.680 pares de frames e 34 capturas, build `c7b97ff`.
+> CSM em repouso reutiliza o mapa; combinado com GI custa 1,772/1,696 ms de mediana. O caminho
+> indireto acrescenta custo em cargas pequenas e continua opt-in. Uma captura Emerald+GI
+> excedeu a tolerância visual: relatório vermelho preservado, sem promoção da Fase 7.
 > Contratos, evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 
 ### Objetivo
