@@ -18,6 +18,8 @@ def stats(values):
             "minMs":float(min(values)),"maxMs":float(max(values)),"samples":len(values)}
 
 def analyze_scene(directory,expected_build=None):
+    require(not (directory/"INVALIDATED.txt").exists() and not (directory.parent/"INVALIDATED.txt").exists(),
+            "run explicitly invalidated; use a fresh cohort")
     meta=json.loads((directory/"metadata.json").read_text(encoding="utf8"))
     smoke=meta["smoke"]
     require((directory/"complete.txt").read_text().strip()==meta["build"],"benchmark did not complete")
@@ -46,6 +48,7 @@ def analyze_scene(directory,expected_build=None):
             require(len(rows)==meta["samplesPerArm"],"sample count mismatch")
             require([r["step"] for r in rows]==list(range(len(rows))),"repeated/missing trajectory step")
             require(all(r["cpuFrame"]==r["gpuFrame"] for r in rows),"CPU/GPU frame mismatch")
+            require(all(r["warmupHours"]==16 for r in rows),"warmup time differs from declared baseline")
             require(all(b["cpuFrame"]==a["cpuFrame"]+1 for a,b in zip(rows,rows[1:])),"repeated/missing source frame")
             on=arm.startswith("on")
             require(all(r["sunActive"]==int(on) for r in rows),"effective CSM path differs")

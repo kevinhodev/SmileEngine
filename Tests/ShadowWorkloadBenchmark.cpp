@@ -76,7 +76,13 @@ namespace {
         FFrameCapture::FResult Out;
         for(u32 I=0;I<160;++I) {
             Frame(R);
-            if(R.ConsumeCaptureResult(Out)) { Require(Out.Success,"benchmark capture failed"); return Out; }
+            if(R.ConsumeCaptureResult(Out)) {
+                Require(Out.Success,"benchmark capture failed");
+                // Result delivery precedes the renderer's deferred settings/clock restore.
+                // Consume that frame BEFORE the next arm sets its warmup conditions.
+                Frame(R);
+                return Out;
+            }
         }
         throw std::runtime_error("benchmark capture did not finish");
     }
@@ -151,7 +157,7 @@ int wmain(int Argc,wchar_t** Argv) try {
     std::ofstream Csv(Dir/"samples.csv");
     Csv << "regime,workload,arm,step,cpuFrame,gpuFrame,wallMs,buildMs,cullMs,batchMs,shadowListsMs,submitMs,"
            "refreshMask,sunActive,lastReason,gpuReason,validViews,indirectCalls,directDraws,staticCandidates,"
-           "dynamicCandidates,fullListBuilds,sunMs,streamMs,rasterMs,frameGpuMs,cameraX,cameraY,cameraZ,hours,sunX,sunY,sunZ,moverDisplacement,giMs,reflectionsMs,cpuDynamicDraws,gpuDynamicLast\n";
+           "dynamicCandidates,fullListBuilds,sunMs,streamMs,rasterMs,frameGpuMs,cameraX,cameraY,cameraZ,hours,sunX,sunY,sunZ,moverDisplacement,giMs,reflectionsMs,cpuDynamicDraws,gpuDynamicLast,warmupHours\n";
     Csv << std::setprecision(10);
     std::ofstream Captures(Dir/"captures.csv"); Captures << "regime,workload,arm,png,manifest\n";
     const FWorkload Cases[]{
@@ -186,6 +192,8 @@ int wmain(int Argc,wchar_t** Argv) try {
                 const auto WarmStart=std::chrono::steady_clock::now();
                 for(u32 I=0; I<(Smoke?16u:64u) || (!Smoke &&
                     std::chrono::steady_clock::now()-WarmStart<std::chrono::seconds(2)); ++I) Frame(R);
+                const float WarmupHours=Tod.TimeHours;
+                Require(WarmupHours==16.0f,"capture restore changed benchmark warmup time");
                 const u32 N=Smoke?16:120;
                 std::vector<FRow> Rows; Rows.reserve(N);
                 for(u32 Step=0;Step<N;++Step) {
@@ -244,7 +252,7 @@ int wmain(int Argc,wchar_t** Argv) try {
                         << C.GpuSunFullListBuilds << ',' << X.Csm << ',' << X.Stream << ',' << X.Raster << ','
                         << X.GpuFrame << ',' << X.Camera.X << ',' << X.Camera.Y << ',' << X.Camera.Z << ','
                         << X.Hours << ',' << X.Sun.X << ',' << X.Sun.Y << ',' << X.Sun.Z << ',' << X.Motion << ','
-                        << X.Gi << ',' << X.Reflections << ',' << X.CpuDynamicDraws << ',' << X.GpuDynamicLast << '\n';
+                        << X.Gi << ',' << X.Reflections << ',' << X.CpuDynamicDraws << ',' << X.GpuDynamicLast << ',' << WarmupHours << '\n';
                 }
                 Csv.flush();
                 if(!Smoke && (std::string_view(Case.Name)=="idle" || std::string_view(Case.Name)=="combined")) {

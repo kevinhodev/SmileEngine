@@ -1674,3 +1674,20 @@ restaura o estado anterior ao sair, inclusive por exceção. Não altera o plano
 energia nem força a tela ligada. Isso evita suspensão automática por inatividade durante
 a coleta; uma suspensão solicitada pelo usuário continua sendo respeitada e invalida a
 rodada se atravessar uma amostra. A repetição final usa essa proteção temporária.
+
+### Restauração diferida da captura no aparato — 2026-11-09
+
+A entrega do PNG não é uma barreira de restauração dos settings: o renderer devolve
+relógio/settings no próximo `UpdateFrameCapture`, antes de gravar o frame. Meu helper
+retornava assim que recebia o resultado. No próximo braço, ele configurava 16h e o
+primeiro frame do aquecimento podia restaurar a hora final do braço anterior (16,0793h).
+O percurso medido ainda aplicava os inputs corretos, mas o estado de aquecimento não
+era o mesmo. O gate anterior não conferia essa pré-condição.
+
+Uma asserção após o aquecimento reproduziu o defeito no caminho real da Bistro: o
+primeiro braço combinado terminava; o seguinte falhava com
+`capture restore changed benchmark warmup time`. O helper agora executa o frame de
+restauração antes de devolver controle ao próximo braço. `warmupHours` é observado,
+exigido igual a 16h e registrado em cada linha do CSV. O comparador também confere esse
+campo e respeita os marcadores `INVALIDATED.txt` dos predecessores. A rodada em
+`2026-11-09T19-44-37-868Z` foi preservada como predecessora, sem promoção.
