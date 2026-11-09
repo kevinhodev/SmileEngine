@@ -1756,3 +1756,23 @@ sem impor por si uma grande reformulação de culling. A medição de uso repres
 registrada com o custo adicional observado e a falha visual aberta. GPU CSM continua opt-in;
 o padrão CPU não mudou. A Fase 7 permanece não promovida: faltam resolver o gate visual
 com GI, a política/custo das cargas pequenas e a avaliação de partilha com main view.
+
+## Controle da diferença com GI — 2026-11-09
+
+Antes de atribuir a cauda da Emerald a uma regressão de CSM, o diagnóstico acrescenta um
+controle **CPU↔CPU**, com o mesmo percurso combinado e GI/reflexos/NRD do experimento original.
+O roteiro e os limites de imagem permanecem iguais. Cada bloco tem quatro braços
+`cpu_a/cpu_b/cpu_c/cpu_d`: todos mantêm CSM clássico, com estado efetivo conferido em cada
+frame e manifesto. O piso vem de `a↔c`, e `b/d` são comparados à média de `a/c`, exatamente
+nas mesmas posições usadas antes para os dois braços indiretos.
+
+O número foi fixado antes da coleta: **três blocos independentes**, cada um abrindo a Emerald,
+com quatro capturas de 128 frames e os mesmos 120 passos medidos. Todas as saídas, verdes
+ou vermelhas, são preservadas. O modo é declarado em metadata/run e os nomes dos braços
+não fingem que houve uma troca GPU. Os tempos do controle são agrupados por posição de
+referência/repetição, sem rotulá-los como ganho de submissão.
+
+Comando: `npm run validate:gpu-driven:phase7-visual-control`. O controle não altera o renderer,
+não promove a rodada original e não aumenta tolerâncias. A fonte também foi conferida:
+GI, reflexos e NRD recebem `TemporalSampleIndex`, e o setter CSM não reinicia outros
+históricos a cada troca; não há evidência, até aqui, para culpar um contador absoluto no NRD.

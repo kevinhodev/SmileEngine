@@ -88,9 +88,11 @@ namespace {
     }
 }
 int wmain(int Argc,wchar_t** Argv) try {
-    Require(Argc==8 || (Argc==9 && std::wstring_view(Argv[8])==L"--smoke"),
-        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke]");
-    const bool Smoke=Argc==9;
+    Require(Argc==8 || (Argc==9 && (std::wstring_view(Argv[8])==L"--smoke" ||
+        std::wstring_view(Argv[8])==L"--cpu-control")),
+        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control]");
+    const bool Smoke=Argc==9 && std::wstring_view(Argv[8])==L"--smoke";
+    const bool CpuControl=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control";
     FKeepAwake Awake;
     const auto Dir=std::filesystem::absolute(Argv[2]);
     std::filesystem::create_directories(Dir);
@@ -144,6 +146,7 @@ int wmain(int Argc,wchar_t** Argv) try {
          << ",\"warmupFrames\":" << (Smoke?16:64)
          << ",\"minimumWarmupSeconds\":" << (Smoke?0:2)
          << ",\"preventIdleSleep\":true"
+         << ",\"cpuControl\":" << (CpuControl?"true":"false")
          << ",\"simulationHz\":60,\"dayLengthSeconds\":600,\"gpuShadowSourceSharing\":false,\"smoke\":" << (Smoke?"true":"false")
          << ",\"camera\":[" << Base.X << ',' << Base.Y << ',' << Base.Z << ',' << Pitch << ',' << Yaw
          << "],\"movers\":[";
@@ -166,17 +169,21 @@ int wmain(int Argc,wchar_t** Argv) try {
         {"combined",true,true,true,true}, {"uncached",false,false,false,false}};
     for(bool Lighting : {false,true}) {
         if(Smoke && Lighting) break;
+        if(CpuControl && !Lighting) continue;
         const char* Regime=Lighting?"raster_gi":"isolated";
         S.SetUseGI(Lighting); S.SetUseReSTIRGI(Lighting); S.SetUseReflections(Lighting);
         S.SetUseAO(Lighting); S.SetRadianceCacheEnabled(Lighting); S.SetRadianceCacheQuery(Lighting);
         S.SetIndirectPrimary(Lighting?EIndirectPrimary::ReSTIR_SHaRC:EIndirectPrimary::Off);
         S.SetDenoiser(Lighting?EDenoiser::NRD:EDenoiser::None);
         for(const auto& Case:Cases) {
+            if(CpuControl && std::string_view(Case.Name)!="combined") continue;
             if((Lighting || Smoke) && std::string_view(Case.Name)!="idle" &&
                std::string_view(Case.Name)!="combined") continue;
             for(u32 Arm=0;Arm<4;++Arm) {
-                const bool Indirect=Arm==1 || Arm==3;
-                const char* ArmName=Indirect?(Arm==1?"on_a":"on_b"):(Arm==0?"off_a":"off_b");
+                const bool Indirect=!CpuControl && (Arm==1 || Arm==3);
+                static constexpr const char* StandardNames[]{"off_a","on_a","off_b","on_b"};
+                static constexpr const char* ControlNames[]{"cpu_a","cpu_b","cpu_c","cpu_d"};
+                const char* ArmName=CpuControl?ControlNames[Arm]:StandardNames[Arm];
                 S.SetGpuIndirectSun(Indirect);
                 Require(S.GetGpuIndirectSun()==Indirect,"CSM submission toggle refused");
                 auto& Tod=R.GetTimeOfDay(); Tod.Enabled=true; Tod.Running=false; Tod.TimeHours=16;

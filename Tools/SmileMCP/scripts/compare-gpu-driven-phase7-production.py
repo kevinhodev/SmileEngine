@@ -22,6 +22,10 @@ def analyze_scene(directory,expected_build=None):
             "run explicitly invalidated; use a fresh cohort")
     meta=json.loads((directory/"metadata.json").read_text(encoding="utf8"))
     smoke=meta["smoke"]
+    control=meta.get("cpuControl",False)
+    require(isinstance(control,bool) and not (control and smoke),"invalid experiment mode")
+    arm_names=("cpu_a","cpu_b","cpu_c","cpu_d") if control else ARMS
+    ref_a,test_a,ref_b,test_b=arm_names
     require((directory/"complete.txt").read_text().strip()==meta["build"],"benchmark did not complete")
     require(smoke or ("dirty" not in meta["build"] and meta["build"]==expected_build),"clean matching executable required")
     require((meta["width"],meta["height"],meta["simulationHz"],meta["dayLengthSeconds"])==(1300,730,60,600),"benchmark regime changed")
@@ -34,15 +38,15 @@ def analyze_scene(directory,expected_build=None):
             values={k:float(v) for k,v in row.items()}
             require(all(np.isfinite(v) for v in values.values()),"non-finite sample")
             groups[key].append(values)
-    cases=[("isolated",c) for c in ("idle","combined")] if smoke else (
+    cases=[("raster_gi","combined")] if control else [("isolated",c) for c in ("idle","combined")] if smoke else (
         [("isolated",c) for c in ("idle","camera","dynamic","sun","combined","uncached")]+
         [("raster_gi",c) for c in ("idle","combined")])
-    require(set(groups)=={(r,c,a) for r,c in cases for a in ARMS},"missing/extra measurement arm")
+    require(set(groups)=={(r,c,a) for r,c in cases for a in arm_names},"missing/extra measurement arm")
     require(meta["samplesPerArm"]==(16 if smoke else 120),"unexpected sample count")
     require(meta["minimumWarmupSeconds"]==(0 if smoke else 2),"warmup regime changed")
     output={}
     for regime,case in cases:
-        arms={a:groups[regime,case,a] for a in ARMS}
+        arms={a:groups[regime,case,a] for a in arm_names}
         poses=None
         for arm,rows in arms.items():
             require(len(rows)==meta["samplesPerArm"],"sample count mismatch")
@@ -50,7 +54,7 @@ def analyze_scene(directory,expected_build=None):
             require(all(r["cpuFrame"]==r["gpuFrame"] for r in rows),"CPU/GPU frame mismatch")
             require(all(r["warmupHours"]==16 for r in rows),"warmup time differs from declared baseline")
             require(all(b["cpuFrame"]==a["cpuFrame"]+1 for a,b in zip(rows,rows[1:])),"repeated/missing source frame")
-            on=arm.startswith("on")
+            on=not control and arm.startswith("on")
             require(all(r["sunActive"]==int(on) for r in rows),"effective CSM path differs")
             require(all(r["wallMs"]>0 and r["frameGpuMs"]>0 and r["sunMs"]>=0 and
                         r["streamMs"]+r["rasterMs"]<=r["sunMs"]+0.001 for r in rows),"invalid timing sample")
@@ -96,26 +100,32 @@ def analyze_scene(directory,expected_build=None):
             item["arms"][arm]={k:stats([r[k] for r in rows]) for k in METRICS}
             item["arms"][arm]["refreshFraction"]=sum(r["refreshMask"]!=0 for r in rows)/len(rows)
         for metric in METRICS:
-            off=[r[metric] for a in ("off_a","off_b") for r in arms[a]]
-            on=[r[metric] for a in ("on_a","on_b") for r in arms[a]]
+            off=[r[metric] for a in (ref_a,ref_b) for r in arms[a]]
+            on=[r[metric] for a in (test_a,test_b) for r in arms[a]]
             drift=lambda names:abs(float(np.median([r[metric] for r in arms[names[0]]]))-
                                    float(np.median([r[metric] for r in arms[names[1]]])))
             item["paired"][metric]={"off":stats(off),"on":stats(on),
                 "onMinusOffMedianMs":float(np.median(on)-np.median(off)),
-                "offRepeatDriftMs":drift(("off_a","off_b")),"onRepeatDriftMs":drift(("on_a","on_b"))}
+                "offRepeatDriftMs":drift((ref_a,ref_b)),"onRepeatDriftMs":drift((test_a,test_b))}
+            if control:
+                pair=item["paired"][metric]
+                item["paired"][metric]={"referencePositions":pair["off"],"repeatPositions":pair["on"],
+                    "repeatMinusReferenceMedianMs":pair["onMinusOffMedianMs"],
+                    "referenceRepeatDriftMs":pair["offRepeatDriftMs"],"testRepeatDriftMs":pair["onRepeatDriftMs"]}
         output[f"{regime}/{case}"]=item
     images={};image_failures=[]
     if not smoke:
         common=base.load_common()
         captures=list(csv.DictReader((directory/"captures.csv").open(encoding="utf8")))
-        require(len(captures)==17,"four captures per idle/combined regime plus shadow-off control required")
+        require(len(captures)==(4 if control else 17),"capture count differs from declared experiment")
         invariants="build preset outputWidth outputHeight renderWidth renderHeight historyReset temporalSampleIndex denoiser upscaler taa shadowCascadeCache gpuShadowSourceSharing gpuIndirectMainView gpuCulling gpuIndirectLocal bindlessMaterials bindlessTransforms useGI restirDI cameraX cameraY cameraZ pitchDeg yawDeg fovYDeg timeOfDayHours".split()
-        for regime,case in (("isolated","idle"),("isolated","combined"),("raster_gi","idle"),("raster_gi","combined")):
+        image_cases=(("raster_gi","combined"),) if control else (("isolated","idle"),("isolated","combined"),("raster_gi","idle"),("raster_gi","combined"))
+        for regime,case in image_cases:
             group={c["arm"]:c for c in captures if (c["regime"],c["workload"])==(regime,case)}
-            expected=set(ARMS)|({"sun_off"} if (regime,case)==("isolated","idle") else set())
+            expected=set(arm_names)|({"sun_off"} if (regime,case)==("isolated","idle") else set())
             require(set(group)==expected,"missing/duplicate image arm")
             manifests={a:json.loads(Path(c["manifest"]).read_text(encoding="utf8")) for a,c in group.items()}
-            ref={k:manifests["off_a"][k] for k in invariants}
+            ref={k:manifests[ref_a][k] for k in invariants}
             require(ref["build"]==meta["build"] and ref["preset"]=="gameplay" and ref["historyReset"] and
                     ref["temporalSampleIndex"]==128 and ref["taa"] is False,"capture changed rendering regime")
             require(ref["denoiser"]==("NRD" if regime=="raster_gi" else "None") and
@@ -125,9 +135,9 @@ def analyze_scene(directory,expected_build=None):
                     abs(ref["fovYDeg"]-60)<1e-4,"capture baseline differs from native workload")
             for a,m in manifests.items():
                 require({k:m[k] for k in invariants}==ref,"capture invariants differ")
-                require(m["gpuIndirectSun"]==a.startswith("on") and m["useSunShadows"]==(a!="sun_off"),
+                require(m["gpuIndirectSun"]==(not control and a.startswith("on")) and m["useSunShadows"]==(a!="sun_off"),
                         "capture submission/CSM state differs")
-                last=groups[regime,case,"on_b" if a=="sun_off" else a][-1]
+                last=groups[regime,case,test_b if a=="sun_off" else a][-1]
                 require(all(abs(m[k]-last[k])<1e-4 for k in ("cameraX","cameraY","cameraZ")) and
                         abs(m["timeOfDayHours"]-last["hours"])<1e-4,"capture is not the measured final pose/time")
                 expected_yaw=meta["camera"][4]+(3*last["step"]/60 if case=="combined" else 0)
@@ -135,10 +145,10 @@ def analyze_scene(directory,expected_build=None):
                         abs((m["yawDeg"]-expected_yaw+180)%360-180)<1e-3,"capture final orientation differs")
             rgb={a:common.load_rgb(Path(c["png"])) for a,c in group.items()}
             require(len({v.shape for v in rgb.values()})==1,"image dimensions differ")
-            require(float(np.std(rgb["off_a"]))>1,"blank image reference")
-            floor=base.metrics(rgb["off_a"],rgb["off_b"]);average=(rgb["off_a"].astype(np.float32)+rgb["off_b"].astype(np.float32))*0.5
-            result={"offRepeat":floor}
-            for a in ("on_a","on_b"):
+            require(float(np.std(rgb[ref_a]))>1,"blank image reference")
+            floor=base.metrics(rgb[ref_a],rgb[ref_b]);average=(rgb[ref_a].astype(np.float32)+rgb[ref_b].astype(np.float32))*0.5
+            result={"samePathRepeat" if control else "offRepeat":floor}
+            for a in (test_a,test_b):
                 v=base.metrics(rgb[a],average)
                 limits={"meanAbs":max(0.75,1.25*floor["meanAbs"]),
                         "pixelsOver5Percent":max(0.05,1.25*floor["pixelsOver5Percent"])}

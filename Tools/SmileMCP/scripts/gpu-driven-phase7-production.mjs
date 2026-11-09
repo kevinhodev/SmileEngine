@@ -7,21 +7,26 @@ import {fileURLToPath} from "node:url";
 const read=promisify(readFile),make=promisify(mkdir),write=promisify(writeFile);
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"../../..");
 const smoke=process.argv.includes("--smoke");
+const cpuControl=process.argv.includes("--cpu-control");
+if(smoke&&cpuControl)throw new Error("--smoke and --cpu-control are mutually exclusive");
 const option=process.argv.indexOf("--scene"),selection=option<0?null:process.argv[option+1];
-const scenes=[
+const selectedScenes=[
   {key:"bistro",path:"Assets/Scenes/Bistro/BistroExterior.sscene"},
   {key:"emerald",path:"Assets/Scenes/EmeraldSquare_v4_1/EmeraldSquare_Day.sscene"},
 ].filter(s=>!selection||s.key===selection);
-if(!scenes.length)throw new Error("--scene must be bistro or emerald");
+if(!selectedScenes.length)throw new Error("--scene must be bistro or emerald");
+// Predeclared three independent four-capture blocks. Keep every outcome, including failures.
+const scenes=cpuControl?selectedScenes.flatMap(s=>[0,1,2].map(repeat=>({...s,key:s.key+"_cpu_control_"+repeat,repeat}))):selectedScenes;
 const active=execFileSync("powershell.exe",["-NoProfile","-Command",
   "@(Get-Process SmileEditor,SmileShadowWorkloadBenchmark -ErrorAction SilentlyContinue).Count"],{encoding:"utf8"}).trim();
 if(active!=="0")throw new Error("An editor or shadow workload benchmark is running; preserve the user's session");
 const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
 if(!smoke&&git("status","--porcelain"))throw new Error("Clean tree required; --smoke is development-only");
 const out=path.join(root,"build/bin/Release/Captures/Validation/phase7-production",
-  new Date().toISOString().replaceAll(":","-").replaceAll(".","-")+(smoke?"-smoke":""));
+  new Date().toISOString().replaceAll(":","-").replaceAll(".","-")+(smoke?"-smoke":cpuControl?"-cpu-control":""));
 await make(out,{recursive:true});
-const report={schema:1,build:git("rev-parse","--short","HEAD"),startedAt:new Date().toISOString(),smoke,scenes:[]};
+const report={schema:1,build:git("rev-parse","--short","HEAD"),startedAt:new Date().toISOString(),
+  experiment:cpuControl?"same-path-cpu-control":"representative-ab",controlRepeats:cpuControl?3:0,smoke,scenes:[]};
 try{
   for(const scene of scenes){
     const dir=path.join(out,scene.key);await make(dir,{recursive:true});
@@ -29,7 +34,8 @@ try{
     const camera=bookmarks.slots.find(s=>s.index===1);
     if(!camera)throw new Error("authored bookmark 1 missing");
     const entry={...scene,dir,camera};report.scenes.push(entry);
-    const args=[path.join(root,scene.path),dir,...["posX","posY","posZ","pitch","yaw"].map(k=>String(camera[k])),...(smoke?["--smoke"]:[])];
+    const args=[path.join(root,scene.path),dir,...["posX","posY","posZ","pitch","yaw"].map(k=>String(camera[k])),
+      ...(smoke?["--smoke"]:cpuControl?["--cpu-control"]:[])];
     const log=createWriteStream(path.join(dir,"process.log"));
     await new Promise((resolve,reject)=>{
       const proc=spawn(path.join(root,"build/bin/Release/SmileShadowWorkloadBenchmark.exe"),args,
