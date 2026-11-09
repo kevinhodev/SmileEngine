@@ -1537,9 +1537,11 @@ Essa etapa contém processamento dos comandos, vértices e rasterização; os ti
 não isolam fill rate, tráfego, shader de vértice ou command processor entre si.
 
 O alcance da conclusão é concreto: reduzir apenas o custo de gerar streams tem pouco
-espaço para corrigir o CSM dessa cena. O próximo experimento de custo deve reduzir trabalho
-de casters, especialmente na cascata 2, com rejeição conservadora baseada nos receivers e
-A/B visual/de profundidade. A lista pós-HZB do main view não serve de lista de casters:
+espaço para corrigir o CSM dessa cena. Isso orienta onde otimizar **se o orçamento de cenas
+representativas exigir**: casters, especialmente na cascata 2, com rejeição conservadora de
+receivers e A/B visual/de profundidade. Primeiro é preciso medir cache ativo e movimento em
+cenas reais. O estresse 1M sem cache, isoladamente, não decide essa prioridade.
+A lista pós-HZB do main view não serve de lista de casters:
 objetos fora da câmera ainda podem projetar sombra nela. A política de pancaking e o
 cache estático continuam obrigatórios. Não alterei esses algoritmos nesta medição.
 
@@ -1565,3 +1567,68 @@ profiler passam com o fixture (**3/3**, 33,65 s). TypeScript/check de sintaxe e 
 O editor criado para a coleta foi fechado. A Fase 7 continua **não promovida**: diagnóstico
 e correção do profiler estão fechados; a redução de custo dos casters e a avaliação de
 partilha com main view continuam abertas.
+
+## Gate de uso representativo — 2026-11-08
+
+O estresse de 1M com cache desligado não define sozinho o orçamento de um jogo. Antes de
+alterar o algoritmo de culling, o benchmark manual `SmileShadowWorkloadBenchmark` mede as
+cenas autoradas Bistro exterior e Emerald, no bookmark 1 de cada uma, sem salvar alterações.
+Usa somente APIs públicas do renderer e roda em janela nativa oculta, sem Qt nem simulação
+de gameplay. Não cria novos readbacks que decidam draws nem altera código de produção.
+
+Cada comparação é OFF/ON/OFF/ON da submissão CSM, mantendo main view/culling e sombras locais
+indiretos. A partilha de fonte CSM→Local fica desligada nos quatro braços para não confundir
+troca de submissão com disponibilidade da fonte. Cada braço aquece pelo menos 64 frames
+e dois segundos de parede, depois mede 120 frames consecutivos. Isso evita uma janela de
+aquecimento de só poucos milissegundos quando o renderer isolado está muito rápido.
+Os inputs avançam num percurso virtual de 60 Hz, independentemente do throughput medido:
+câmera a 1,5 m/s com rotação de 3°/s, até oito renderáveis próximos não emissivos oscilando
+0,5 m, e sol avançando à taxa de um dia de 600 segundos. O relógio de parede continua livre;
+o benchmark não limita FPS nem pressupõe que a engine sustente 60 Hz.
+
+As peças dinâmicas são escolhidas por distância e tamanho no conteúdo existente. Sua
+mobilidade muda uma vez por braço; os ticks atualizam transform/bounds e notificam as regiões
+GI, sem invalidar indevidamente o cache estático. Os nomes e identidades ficam no relatório.
+Isso representa props rígidos animados, não personagens com skinning ou vegetação com wind.
+
+O regime isolado cobre repouso, câmera, peças dinâmicas, sol e os três juntos, com cache
+ligado. Há um controle estático sem cache. O regime `raster_gi` repete repouso e combinado
+com GI ReSTIR/SHaRC, reflexos, AO e NRD; DI continua raster para consumir os mapas de sombra.
+Ambos usam 1300×730 nativo, sem TAA/upscaling, chuva, água, nuvens ou fog volumétrico.
+Esses controles tornam a comparação reproduzível, mas não representam todas as features
+ou todos os jogos possíveis em produção.
+
+CPU e timestamps GPU são associados pelo frame global de origem, depois da latência do
+profiler, sem parear F com F−2. O CSV conserva a identidade efetiva das duas fontes, inputs
+observados, refresh mask, draws/chamadas, canários, tempos de preparação CPU, fila direta GPU
+e duração de RenderFrame+Present incluindo esperas. Esse último número não inclui Qt,
+animação do benchmark fora do renderer, física, scripts ou o resto de um game loop.
+Não se deve somar CPU e GPU como se fossem etapas necessariamente seriais.
+
+Repouso exige cache sem redraw. Movimento exige atualização real de sombra, e o regime GI
+exige scopes efetivos de GI e reflexos. Os braços recebem a mesma trajetória observada.
+O contador periódico interno do cache não é reiniciado artificialmente: a repetição OFF/ON
+permite observar sua variação. P95 descreve os frames do percurso; não é um intervalo de
+confiança que trate frames consecutivos como observações independentes.
+
+Capturas dos estados finais de repouso/combinado usam o preset Gameplay (não altera NRD),
+reset determinístico e 128 frames fixos de aquecimento. São provas do estado final assentado,
+separadas da medição em movimento; não provam paridade visual de cada frame do percurso.
+Um controle com CSM desligado tem de mudar a imagem. A comparação verifica proveniência,
+ruído de repetição OFF↔OFF e os dados brutos antes de publicar medianas/p95.
+
+Comandos: compilar `SmileShadowWorkloadBenchmark` em Release e executar
+`npm run validate:gpu-driven:phase7-production` em `Tools/SmileMCP`; o comparador é
+`compare-gpu-driven-phase7-production.py <run.json>`. `--smoke` é apenas desenvolvimento:
+dois percursos curtos, aceita build dirty e não produz evidência visual promovível.
+O runner recusa uma sessão de editor/benchmark já aberta e exige árvore/build limpos na
+medição completa. O benchmark não entra no ctest normal, pois é uma coleta longa no hardware.
+
+Na validação do aparato, Bistro e Emerald passaram os dois percursos curtos em Release;
+Bistro também passou em Debug, sem erros registrados. Os testes existentes de renderer e
+profiler passaram novamente (3/3 com fixture). Nove mutações isoladas dos dados de coleta
+foram recusadas pelo motivo esperado: associação CPU/GPU incorreta, passo duplicado, câmera,
+objetos ou sol congelados, cache estático acordado, caminho efetivo errado, GI vazando no
+regime isolado e peças dinâmicas que nunca chegam a um draw. Os contadores GPU de casters
+dinâmicos são explicitamente telemetria atrasada, usados só como controle de atividade;
+não entram na associação temporal das durações. As amostras smoke não promovem desempenho.

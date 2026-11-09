@@ -1,0 +1,55 @@
+// Sequential real-renderer workloads. Never edits scene files or editor sidecars.
+import {spawn,execFileSync} from "node:child_process";
+import {mkdir,readFile,writeFile,createWriteStream} from "node:fs";
+import {promisify} from "node:util";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+const read=promisify(readFile),make=promisify(mkdir),write=promisify(writeFile);
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"../../..");
+const smoke=process.argv.includes("--smoke");
+const option=process.argv.indexOf("--scene"),selection=option<0?null:process.argv[option+1];
+const scenes=[
+  {key:"bistro",path:"Assets/Scenes/Bistro/BistroExterior.sscene"},
+  {key:"emerald",path:"Assets/Scenes/EmeraldSquare_v4_1/EmeraldSquare_Day.sscene"},
+].filter(s=>!selection||s.key===selection);
+if(!scenes.length)throw new Error("--scene must be bistro or emerald");
+const active=execFileSync("powershell.exe",["-NoProfile","-Command",
+  "@(Get-Process SmileEditor,SmileShadowWorkloadBenchmark -ErrorAction SilentlyContinue).Count"],{encoding:"utf8"}).trim();
+if(active!=="0")throw new Error("An editor or shadow workload benchmark is running; preserve the user's session");
+const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
+if(!smoke&&git("status","--porcelain"))throw new Error("Clean tree required; --smoke is development-only");
+const out=path.join(root,"build/bin/Release/Captures/Validation/phase7-production",
+  new Date().toISOString().replaceAll(":","-").replaceAll(".","-")+(smoke?"-smoke":""));
+await make(out,{recursive:true});
+const report={schema:1,build:git("rev-parse","--short","HEAD"),startedAt:new Date().toISOString(),smoke,scenes:[]};
+try{
+  for(const scene of scenes){
+    const dir=path.join(out,scene.key);await make(dir,{recursive:true});
+    const bookmarks=JSON.parse(await read(path.join(root,scene.path.replace(".sscene",".cameras.json")),"utf8"));
+    const camera=bookmarks.slots.find(s=>s.index===1);
+    if(!camera)throw new Error("authored bookmark 1 missing");
+    const entry={...scene,dir,camera};report.scenes.push(entry);
+    const args=[path.join(root,scene.path),dir,...["posX","posY","posZ","pitch","yaw"].map(k=>String(camera[k])),...(smoke?["--smoke"]:[])];
+    const log=createWriteStream(path.join(dir,"process.log"));
+    await new Promise((resolve,reject)=>{
+      const proc=spawn(path.join(root,"build/bin/Release/SmileShadowWorkloadBenchmark.exe"),args,
+        {cwd:path.join(root,"build/bin/Release"),windowsHide:true});
+      let pending="";
+      proc.stdout.on("data",b=>{
+        log.write(b);pending+=b.toString("utf8");const lines=pending.split(/\r?\n/);pending=lines.pop();
+        for(const line of lines)if(/matched CPU\/GPU frames/.test(line))console.log("["+scene.key+"] "+line);
+      });
+      proc.stderr.on("data",b=>{log.write(b);process.stderr.write(b);});
+      proc.on("error",reject);
+      proc.on("close",code=>{log.end();code===0?resolve():reject(new Error(scene.key+": benchmark exited "+code+"; inspect "+dir));});
+    });
+    const meta=JSON.parse(await read(path.join(dir,"metadata.json"),"utf8"));
+    if(!smoke&&meta.build!==report.build)throw new Error("stale/dirty executable: "+meta.build+" versus "+report.build);
+    entry.passed=true;
+  }
+  report.passed=true;
+}catch(e){report.passed=false;report.error=e.stack??String(e);process.exitCode=1;console.error(report.error);
+}finally{
+  report.finishedAt=new Date().toISOString();
+  const dest=path.join(out,"run.json");await write(dest,JSON.stringify(report,null,2),"utf8");console.log(dest);
+}

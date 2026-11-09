@@ -1765,9 +1765,10 @@ comportamento conservador.
 > com timestamps brutos e controle de cache; corrigido também o balanceamento do profiler
 > quando excede seu orçamento de 96 escopos. Esta instrumentação não promove o gate de custo.
 > Na medição de 1M, a etapa de draws representa mediana de 96,52% do CSM (32,638 ms total;
-> geração 1,165 ms), com a cascata 2 concentrando 66,49% do pai. O próximo experimento
-> precisa reduzir trabalho de casters com rejeição conservadora de receivers e A/B;
-> otimizar só a geração de comandos não resolve esse custo. Valores e limites no progresso.
+> geração 1,165 ms), com a cascata 2 concentrando 66,49% do pai. O próximo gate mede cenas
+> reais com cache ativo, movimento e mudança de sol antes de priorizar nova rejeição de
+> casters. A sintética permanece teste de escala; sozinha não define o orçamento de produção.
+> Otimizar só a geração de comandos não resolve aquele estresse. Valores e limites no progresso.
 > Contratos, evidências e limites em [GPU-DRIVEN-PHASE7-PROGRESS.md](GPU-DRIVEN-PHASE7-PROGRESS.md).
 
 ### Objetivo

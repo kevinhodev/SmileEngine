@@ -53,6 +53,7 @@
     "validate:gpu-driven:phase7-cross-owner": "npm run build && node scripts/gpu-driven-phase7-cross-owner-validation.mjs",
     "validate:gpu-driven:phase7-cross-owner-ab": "npm run build && node scripts/gpu-driven-phase7-cross-owner-validation.mjs --benchmark",
     "validate:gpu-driven:phase7-csm-breakdown": "npm run build && node scripts/gpu-driven-phase7-cross-owner-validation.mjs --benchmark --csm-breakdown",
+    "validate:gpu-driven:phase7-production": "node scripts/gpu-driven-phase7-production.mjs",
     "baseline:promote": "node scripts/promote-baseline.mjs"
   },
   "engines": {
