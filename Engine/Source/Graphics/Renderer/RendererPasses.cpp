@@ -679,6 +679,10 @@ namespace Smile {
     // o denoiser dedicado da direta, e o deferred lighting fullscreen que soma tudo sobre o
     // emissivo que o G-buffer ja deixou no HDR.
     void Renderer::RecordSceneLighting(FPassContext& _Ctx) {
+        // NRD treats zero as "measure wall-clock time internally". That would make
+        // capture history depend on throughput despite a fixed sample index and clock.
+        const f32 NrdTimeDeltaMs = CaptureState->Session.SessionActive()
+            ? FRendererCaptureState::kDeltaSeconds * 1000.0f : 0.0f;
         auto* CommandList              = _Ctx.Cmd;
         const FFrameModes& Modes       = *_Ctx.Modes;
         const FEffectiveIndirectPolicy& Policy = *_Ctx.Policy;
@@ -722,7 +726,8 @@ namespace Smile {
                     FGpuScope Scope(Backend->DirectProfiler, CommandList, "RELAX indireto");
                     Nrd.SetFrame(Vw.ProjUnjittered, FrameState->NrdPrevProj, Vw.View,
                                  FrameState->NrdPrevView, Vw.JitterPx,
-                                 FrameState->PrevJitterPx, FrameState->TemporalSampleIndex);
+                                 FrameState->PrevJitterPx, FrameState->TemporalSampleIndex,
+                                 NrdTimeDeltaMs);
                     Nrd.Denoise(CommandList);
                 }
                 {
@@ -795,7 +800,7 @@ namespace Smile {
                         NrdDirect.SetFrame(Vw.ProjUnjittered, FrameState->NrdPrevProj, Vw.View,
                                            FrameState->NrdPrevView, Vw.JitterPx,
                                            FrameState->PrevJitterPx,
-                                           FrameState->TemporalSampleIndex);
+                                           FrameState->TemporalSampleIndex, NrdTimeDeltaMs);
                         NrdDirect.Denoise(CommandList);
                     }
                     {

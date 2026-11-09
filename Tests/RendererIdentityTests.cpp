@@ -19,6 +19,14 @@
 
 namespace Smile {
     struct FRendererIdentityTestAccess {
+        struct FNrdTiming { f32 DeltaMs; u64 Version; };
+        static std::array<FNrdTiming,2> NrdTiming(const Renderer& R) {
+            return {{{R.Nrd.LastCommonTimeDeltaMs,R.Nrd.CommonSettingsVersion},
+                     {R.NrdDirect.LastCommonTimeDeltaMs,R.NrdDirect.CommonSettingsVersion}}};
+        }
+        static bool NrdAvailable(const Renderer& R) {
+            return R.Nrd.IsAvailable() && R.NrdDirect.IsAvailable();
+        }
         static bool History(const Renderer& R) { return R.TemporalMotion.HasHistory(); }
         static FCaptureState CaptureState(const Renderer& R) {
             return R.CollectCaptureState(FFrameModes{}, FEffectiveIndirectPolicy{});
@@ -1338,6 +1346,34 @@ int wmain(int Argc, wchar_t** Argv) try {
         }
         R.ClearSelection();Frames(R,1);
     }
+    // Autonomous final block: extra capture frames must not perturb earlier picking tests.
+    if(FRendererIdentityTestAccess::NrdAvailable(R)) {
+        Settings.SetDenoiser(EDenoiser::NRD);
+        Settings.SetUseGI(true);Settings.SetUseReSTIRGI(true);Settings.SetUseReSTIRDI(true);
+        Settings.SetUseReflections(true);Frames(R,4);
+        auto Previous=FRendererIdentityTestAccess::NrdTiming(R);
+        for(const auto& T:Previous) Require(T.Version>0 && T.DeltaMs==0.0f,
+            "ordinary NRD frames must retain SDK automatic timing");
+        FCaptureRequest Q;Q.OutputDir=L"Captures/Validation/nrd-timing";
+        Q.Label="identity_nrd_timing";Q.WarmupFrames=8;Q.Preset=ECapturePreset::Gameplay;
+        Q.ResetHistory=true;Q.PinTimeOfDayHours=16.0f;
+        Require(R.RequestCapture(Q),"NRD timing capture refused");
+        for(u32 I=0;I<4;++I) {
+            Frames(R,1);const auto Now=FRendererIdentityTestAccess::NrdTiming(R);
+            for(size_t J=0;J<Now.size();++J) {
+                Require(Now[J].Version>Previous[J].Version,"NRD timing check did not execute denoising");
+                Require(std::abs(Now[J].DeltaMs-1000.0f/60.0f)<0.00001f,
+                    J==0?"indirect NRD capture uses wall-clock timing":"direct NRD capture uses wall-clock timing");
+            }
+            Previous=Now;
+        }
+        FFrameCapture::FResult Result;bool Finished=false;
+        for(u32 I=0;I<32 && !Finished;++I) {Frames(R,1);Finished=R.ConsumeCaptureResult(Result);}
+        Require(Finished && Result.Success,"NRD timing capture did not complete");
+        Frames(R,3);const auto Restored=FRendererIdentityTestAccess::NrdTiming(R);
+        for(size_t J=0;J<Restored.size();++J) Require(Restored[J].Version>Previous[J].Version &&
+            Restored[J].DeltaMs==0.0f,"NRD automatic timing was not restored after capture");
+    } else std::cout << "SKIP: NRD capture timing requires both NRD instances\n";
     R.Shutdown();
     std::cout << "PASS: renderer lifecycle, pending pick, slot reuse, visibility, reload e A/B "
                  "do picking bindless\n";

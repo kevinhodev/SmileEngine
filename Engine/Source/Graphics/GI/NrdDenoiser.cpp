@@ -355,7 +355,8 @@ namespace Smile {
 
     void FNrdDenoiser::SetFrame(const Mat44& _ViewToClip, const Mat44& _ViewToClipPrev,
                                 const Mat44& _WorldToView, const Mat44& _WorldToViewPrev,
-                                const Vec2& _Jitter, const Vec2& _JitterPrev, u32 _FrameIndex) {
+                                const Vec2& _Jitter, const Vec2& _JitterPrev, u32 _FrameIndex,
+                                f32 _TimeDeltaMs) {
 #if SMILE_NRD_ENABLED
         if (!Ready) return;
         nrd::CommonSettings cs{};
@@ -370,13 +371,16 @@ namespace Smile {
         cs.resourceSize[1] = cs.rectSize[1] = cs.resourceSizePrev[1] = cs.rectSizePrev[1] = (uint16_t)RtHeight;
         cs.denoisingRange = 1.0e7f;
         cs.frameIndex = _FrameIndex;
+        cs.timeDeltaBetweenFrames = _TimeDeltaMs;
         cs.accumulationMode = NeedsClear ? nrd::AccumulationMode::CLEAR_AND_RESTART
                                          : nrd::AccumulationMode::CONTINUE;
         cs.isMotionVectorInWorldSpace = false;
         nrd::SetCommonSettings(*Instance, cs);
+        LastCommonTimeDeltaMs = cs.timeDeltaBetweenFrames;
+        ++CommonSettingsVersion;
 #else
         (void)_ViewToClip; (void)_ViewToClipPrev; (void)_WorldToView; (void)_WorldToViewPrev;
-        (void)_Jitter; (void)_JitterPrev; (void)_FrameIndex;
+        (void)_Jitter; (void)_JitterPrev; (void)_FrameIndex; (void)_TimeDeltaMs;
 #endif
     }
 

@@ -543,6 +543,24 @@ preservada e marcada como predecessor não promovível para esse gate. Os arquiv
 medição e imagem não foram reescritos para corrigir a descrição a posteriori: a rodada
 final é repetida após a correção. Esta mudança afeta somente metadados de captura.
 
+## Intervalo de tempo do NRD — 2026-11-09
+
+A captura usa passo virtual de 1/60 s também em `nrd::CommonSettings::timeDeltaBetweenFrames`
+(milissegundos), nos denoisers direto e indireto, desde o primeiro frame de aquecimento até
+o fim da sessão. Zero tem outro significado no SDK NRD usado pela engine: medir o tempo
+real internamente. Deixar o campo em zero fazia os parâmetros temporais dependerem do custo
+do braço A/B, mesmo com `TemporalSampleIndex`, câmera e hora do dia fixos.
+
+Frames fora da sessão continuam passando zero, preservando o relógio automático do SDK.
+O teste de hardware observa o campo efetivamente passado a `SetCommonSettings` nos dois
+denoisers, exige execução nova a cada frame observado e confere a restauração após o PNG.
+O negativo anterior ao conserto reprova no indireto; devolver zero só ao denoiser direto
+também precisa reprovar. Não é promessa de imagens bit a bit idênticas: outras fontes de
+variação GPU continuam possíveis e a comparação visual segue obrigatória.
+
+Os manifestos anteriores mantêm seu build e não são reescritos. Esta é uma correção da
+execução da captura, sem mudança de schema nem do contrato de unidades do manifesto.
+
 ## Futuro
 
 Captura HDR pré-tonemap, para quando as diferenças do estimador ficarem pequenas demais para

@@ -1776,3 +1776,28 @@ Comando: `npm run validate:gpu-driven:phase7-visual-control`. O controle não al
 não promove a rodada original e não aumenta tolerâncias. A fonte também foi conferida:
 GI, reflexos e NRD recebem `TemporalSampleIndex`, e o setter CSM não reinicia outros
 históricos a cada troca; não há evidência, até aqui, para culpar um contador absoluto no NRD.
+
+### Controle CPU e entrada temporal do NRD — 2026-11-09
+
+Os três blocos predefinidos terminaram no build limpo `c0eb4a9`, sem editor concorrente.
+Artefato: `build/bin/Release/Captures/Validation/phase7-production/2026-11-09T20-23-17-080Z-cpu-control/`.
+O primeiro e o terceiro passaram; o segundo reprovou no limite visual (0,386723% acima
+de 5, limite 0,359852%). Todos os braços usaram CSM CPU. Logo uma falha do comparador
+também ocorre sem trocar o caminho de sombras; isso não absolve a implementação GPU nem
+promove a matriz original.
+
+Uma entrada não controlada foi confirmada na versão local do SDK (`NRDSettings.h` e
+`InstanceImpl.cpp`): `timeDeltaBetweenFrames == 0` seleciona o relógio interno suavizado.
+`FNrdDenoiser::SetFrame` deixava o valor em zero. O SDK usa esse intervalo para a escala de
+framerate e acumulação; semente determinística, sozinha, não controla esses parâmetros.
+
+A sessão de captura agora passa o mesmo 1/60 s do protocolo (em ms) aos dois NRDs.
+Fora da sessão, zero preserva o comportamento existente. O teste observa os valores
+efetivamente enviados ao SDK e versões de aplicação, incluindo retorno ao modo automático.
+Antes da correção, ficou vermelho em `indirect NRD capture uses wall-clock timing`.
+
+Próxima coleta predefinida após a correção: novamente três blocos CPU de controle, seguidos
+de uma matriz representativa completa Bistro/Emerald. Mesma contagem de frames, mesmos
+limites e retenção de todos os resultados. Isso mede o efeito da correção; não autoriza
+descartar uma repetição vermelha ou subir tolerância. A origem inteira da variação com GI
+ainda não está fechada, e a Fase 7 permanece não promovida.

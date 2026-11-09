@@ -34,9 +34,11 @@ namespace Smile {
 
         // Per frame: matrizes NAO jitteradas (column-major p/ o NRD = memcpy direto da row-major da
         // engine, lida transposta) + jitter + frameIndex -> nrd::SetCommonSettings.
+        // TimeDeltaMs: >0 is explicit virtual time; 0 retains NRD's automatic wall clock.
+        // Captures must supply their fixed timestep, including during warmup.
         void SetFrame(const Mat44& ViewToClip, const Mat44& ViewToClipPrev,
                       const Mat44& WorldToView, const Mat44& WorldToViewPrev,
-                      const Vec2& Jitter, const Vec2& JitterPrev, u32 FrameIndex);
+                      const Vec2& Jitter, const Vec2& JitterPrev, u32 FrameIndex, f32 TimeDeltaMs);
 
         void Denoise(ID3D12GraphicsCommandList* CommandList);
 
@@ -51,6 +53,10 @@ namespace Smile {
         u32 Height() const { return RtHeight; }
 
     private:
+        friend struct FRendererIdentityTestAccess;
+        // Observes the settings actually submitted to NRD, not a separate timing policy.
+        f32 LastCommonTimeDeltaMs = 0.0f;
+        u64 CommonSettingsVersion = 0;
         struct FNRDTexture {
             Microsoft::WRL::ComPtr<ID3D12Resource> Res;
             D3D12_RESOURCE_STATES State = D3D12_RESOURCE_STATE_COMMON;
