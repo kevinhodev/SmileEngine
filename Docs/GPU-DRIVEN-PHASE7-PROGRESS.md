@@ -1872,3 +1872,57 @@ nem a implementei para tentar resolver o custo de raster. O produtor espacial da
 O main view permanece independente. A Fase 7 segue **não promovida**: há cobertura funcional
 e um A/B representativo verde, mas o custo global e a robustez visual sob GI continuam sem
 aprovação geral.
+
+## Continuação: reset DDGI da captura — 2026-11-10
+
+A inspeção dos manifestos do controle CPU anterior encontrou uma entrada ainda diferente:
+no bloco `2026-11-09T20-33-21-925Z-cpu-control/emerald_cpu_control_0`, as janelas DDGI finais
+começavam em **16576, 16896, 15168 e 13440**, apesar da mesma pose e semente. Isso era possível
+porque o reset de histórico só armava histerese zero, preservando o agendador e os dados de
+relocação/classificação. É defeito de controle de captura confirmado, não atribuição da
+causa inteira da cauda visual.
+
+`5fdc4ab` separa o reset forte da captura da invalidação normal. O teste de hardware foi
+escrito primeiro e ficou vermelho em `DDGI deterministic reset preserved previous scheduler
+phase`. Depois da correção, lê os atlas e os dois buffers de sondas após semear conteúdo
+não zero, exige os valores iniciais e executa duas capturas após quantidades diferentes de
+frames anteriores. Os quatro primeiros agendamentos reais e o início do serial devem ser
+iguais; a gravação pendente precisa ser consumida pelo renderer.
+
+`0917b63` acrescenta `captureResetContract: 2` ao benchmark. O comparador exige que os
+agendamentos e as configurações DDGI concordem. Um controle antigo verde continua verde
+sob contrato 1; declarar contrato 2 sobre ele é recusado por agendamentos diferentes.
+`true` não é aceito como número de versão. Os artefatos originais não foram alterados.
+
+Há alterações paralelas em ReSTIR DI no checkout principal. Foram preservadas, sem staging,
+rollback ou inclusão nestes commits. A compilação e as medições desta rodada usam o commit
+limpo `0917b63` em `build/phase7-capture-isolated`, com os assets originais disponíveis para
+leitura e outputs próprios. Isso impede que shaders em edição entrem no A/B por acidente.
+
+Coleta fixada antes de medir: três blocos CPU de quatro capturas na Emerald e uma matriz
+completa Bistro/Emerald, com os mesmos 120 passos e 128 frames de captura dos experimentos
+anteriores. Todas as saídas serão preservadas; nenhum limite visual foi alterado.
+
+### Validação concluída; coleta impedida por concorrência
+
+Release isolado completo: **74/74**, 70,57 s. Debug: build do editor/renderer/cooker e
+**2/2** com fixture, 70,87 s. Esses tempos são duração dos checks, não evidência de ganho
+de renderização. A duração maior em Debug não é usada como benchmark.
+
+Seis regressões injetadas e restauradas foram detectadas: cursor global preservado, limpeza
+do volume omitida, payload de limpeza não zero, chamada do renderer removida, limpeza dos
+dados de relocação/classificação omitida e contagens adaptativas reiniciadas em zero em vez
+de 64. As três últimas comprovam, respectivamente, a ligação no caminho real e a leitura
+independente dos dois buffers. A árvore isolada voltou ao commit limpo `0917b63`.
+
+O proprietário informou que Fable está testando DI. A checagem de concorrência, após os
+checks e **antes de iniciar o benchmark**, detectou `SmileEditor` (PID 27348 naquela sessão)
+e recusou a coleta com `Concurrent work blocks performance collection`. Nenhum bloco CPU
+nem A/B novo foi iniciado; não há resultado visual ou de custo novo a publicar. A sessão
+de Fable foi preservada. O trabalho de DI e esta correção não foram misturados no build.
+
+**Retomada:** com o editor/testes DI encerrados e sem compilação concorrente, executar os
+três controles CPU e o A/B completo na cópia isolada, usando seus próprios executável,
+shaders e comparador. Conferir o stamp `0917b63`, contrato de reset 2 e agendamento igual
+entre braços. Registrar todos os resultados. A Fase 7 permanece não promovida: o defeito
+de reset foi reproduzido/corrigido/testado, mas seu efeito visual ainda não foi medido.

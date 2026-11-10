@@ -561,6 +561,32 @@ variação GPU continuam possíveis e a comparação visual segue obrigatória.
 Os manifestos anteriores mantêm seu build e não são reescritos. Esta é uma correção da
 execução da captura, sem mudança de schema nem do contrato de unidades do manifesto.
 
+## Reinício do volume DDGI — 2026-11-10
+
+O reset determinístico é mais forte que a invalidação normal do atlas. Antes desta correção,
+`ResetHistoryOnce` baixava a histerese por um update, mas preservava cursores da janela e das
+cotas por cascata, fase de wake periódico, offsets de relocação, classificação e contagens
+adaptativas. Com pose, hora e semente iguais, o volume podia atualizar sondas diferentes.
+
+`NotifyDeterministicCapture` agora pede um reinício específico ao DDGI: cursores/idades e
+serial de updates voltam ao início, invalidações regionais anteriores são descartadas e a
+classificação/relocação volta ao ciclo inicial. No próximo update do volume, a fila direta
+limpa atlas de irradiância/distância, offsets/classificação, contagens adaptativas e contador
+da seleção antes de liberar o update assíncrono. A limpeza reaproveita os recursos existentes;
+não faz alocação, readback ou dreno. O posicionamento das cascatas já é o da pose da captura;
+seus deltas anteriores são descartados porque todos os slots acabaram de ser limpos.
+
+A invalidação comum continua usando `ResetHistoryOnce`; não reinicia o mundo a cada corte
+de câmera ou edição. Se o volume estiver desligado, a limpeza fica pendente até sua próxima
+atualização. Capturas sem reset preservam o histórico como antes.
+
+O benchmark de sombras registra `captureResetContract: 2` e o comparador exige igualdade do
+agendamento DDGI entre braços, além das configurações que o determinam. O contrato 1 dos
+artefatos anteriores permanece analisável; não é reescrito como se tivesse esse reset.
+Contagens ativas escolhidas na GPU e ocupação do cache não são usadas como prova de igualdade
+dos inputs nem como decisão de draw. Mesmo com o estado inicial controlado, a repetibilidade
+da imagem ainda precisa ser medida.
+
 ## Futuro
 
 Captura HDR pré-tonemap, para quando as diferenças do estimador ficarem pequenas demais para
