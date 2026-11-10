@@ -147,6 +147,7 @@ int wmain(int Argc,wchar_t** Argv) try {
          << ",\"minimumWarmupSeconds\":" << (Smoke?0:2)
          << ",\"preventIdleSleep\":true"
          << ",\"cpuControl\":" << (CpuControl?"true":"false")
+         << ",\"captureResetContract\":2"
          << ",\"simulationHz\":60,\"dayLengthSeconds\":600,\"gpuShadowSourceSharing\":false,\"smoke\":" << (Smoke?"true":"false")
          << ",\"camera\":[" << Base.X << ',' << Base.Y << ',' << Base.Z << ',' << Pitch << ',' << Yaw
          << "],\"movers\":[";

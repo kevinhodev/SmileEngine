@@ -23,6 +23,8 @@ def analyze_scene(directory,expected_build=None):
     meta=json.loads((directory/"metadata.json").read_text(encoding="utf8"))
     smoke=meta["smoke"]
     control=meta.get("cpuControl",False)
+    reset_contract=meta.get("captureResetContract",1)
+    require(type(reset_contract) is int and reset_contract in (1,2),"unknown capture reset contract")
     require(isinstance(control,bool) and not (control and smoke),"invalid experiment mode")
     arm_names=("cpu_a","cpu_b","cpu_c","cpu_d") if control else ARMS
     ref_a,test_a,ref_b,test_b=arm_names
@@ -119,6 +121,10 @@ def analyze_scene(directory,expected_build=None):
         captures=list(csv.DictReader((directory/"captures.csv").open(encoding="utf8")))
         require(len(captures)==(4 if control else 17),"capture count differs from declared experiment")
         invariants="build preset outputWidth outputHeight renderWidth renderHeight historyReset temporalSampleIndex denoiser upscaler taa shadowCascadeCache gpuShadowSourceSharing gpuIndirectMainView gpuCulling gpuIndirectLocal bindlessMaterials bindlessTransforms useGI restirDI cameraX cameraY cameraZ pitchDeg yawDeg fovYDeg timeOfDayHours".split()
+        if reset_contract==2:
+            # CPU schedule is deterministic; selected active probes/cache insertions may still
+            # depend on GPU execution. Do not confuse those counters with scheduling inputs.
+            invariants += "ddgiScheduledProbeStart ddgiScheduledProbeCount ddgiEffectiveProbeBudget ddgiLastUpdatedCascadeCount ddgiUpdateRayBudget ddgiAdaptiveRays ddgiProbeCompaction ddgiInterleavedUpdates ddgiProbeWakeInterval".split()
         image_cases=(("raster_gi","combined"),) if control else (("isolated","idle"),("isolated","combined"),("raster_gi","idle"),("raster_gi","combined"))
         for regime,case in image_cases:
             group={c["arm"]:c for c in captures if (c["regime"],c["workload"])==(regime,case)}
