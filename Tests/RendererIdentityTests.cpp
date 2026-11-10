@@ -19,6 +19,23 @@
 
 namespace Smile {
     struct FRendererIdentityTestAccess {
+        static void CheckDdgiCaptureSchedulerReset(Renderer& R) {
+            auto& D=R.DDGI;
+            if(!D.IsReady()) throw std::runtime_error("DDGI capture reset needs a live volume");
+            // Distinct prior phases, not just the default freshly-created volume.
+            D.ProbeWorkCursor_=731u;D.UpdateSerial_=1234u;D.LastProbeWakeSerial_=1200u;
+            D.LastForcedUpdateSerial_=1178u;D.CoarseDue_=false;
+            for(u32 C=0;C<D.kMaxCascades;++C) {
+                D.CascadeWorkCursor_[C]=31u+C;D.CascadeUpdateAge_[C]=7u+C;
+            }
+            R.Settings().NotifyDeterministicCapture();
+            if(D.ProbeWorkCursor_!=0 || D.UpdateSerial_!=0 || D.LastProbeWakeSerial_!=0 ||
+               D.LastForcedUpdateSerial_!=0 || !D.CoarseDue_)
+                throw std::runtime_error("DDGI deterministic reset preserved previous scheduler phase");
+            for(u32 C=0;C<D.kMaxCascades;++C)
+                if(D.CascadeWorkCursor_[C]!=0 || D.CascadeUpdateAge_[C]!=0)
+                    throw std::runtime_error("DDGI deterministic reset preserved a cascade cursor/age");
+        }
         struct FNrdTiming { f32 DeltaMs; u64 Version; };
         static std::array<FNrdTiming,2> NrdTiming(const Renderer& R) {
             return {{{R.Nrd.LastCommonTimeDeltaMs,R.Nrd.CommonSettingsVersion},
@@ -28,6 +45,72 @@ namespace Smile {
             return R.Nrd.IsAvailable() && R.NrdDirect.IsAvailable();
         }
         static bool History(const Renderer& R) { return R.TemporalMotion.HasHistory(); }
+        static std::array<u64,4> DdgiCaptureSchedule(const Renderer& R) {
+            const auto& D=R.DDGI;
+            if(D.CaptureResetPending_)throw std::runtime_error("renderer did not record the pending DDGI capture reset");
+            return {D.UpdateSerial_,D.ScheduledProbeStart_,D.ScheduledProbeCount_,D.LastForcedUpdateSerial_};
+        }
+        static std::vector<u32> ReadBufferWords(Renderer& R, ID3D12Resource* Resource,
+                                               D3D12_RESOURCE_STATES State) {
+            Drain(R);const auto Bytes=Resource->GetDesc().Width;
+            auto Hr=[](HRESULT H){if(FAILED(H))throw std::runtime_error("DDGI reset readback failed");};
+            auto Readback=GpuResources::CreateReadbackBuffer(R.Backend->Device.Native(),Bytes);
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> A;
+            Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> L;
+            Hr(R.Backend->Device.Native()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&A)));
+            Hr(R.Backend->Device.Native()->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,A.Get(),nullptr,IID_PPV_ARGS(&L)));
+            D3D12_RESOURCE_BARRIER B{};B.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            B.Transition={Resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,State,D3D12_RESOURCE_STATE_COPY_SOURCE};
+            L->ResourceBarrier(1,&B);L->CopyBufferRegion(Readback.Get(),0,Resource,0,Bytes);
+            std::swap(B.Transition.StateBefore,B.Transition.StateAfter);L->ResourceBarrier(1,&B);
+            Hr(L->Close());ID3D12CommandList* Lists[]{L.Get()};R.Backend->DirectQueue.ExecuteAndSync(Lists,1);
+            const D3D12_RANGE Range{0,static_cast<SIZE_T>(Bytes)};void* P=nullptr;Hr(Readback->Map(0,&Range,&P));
+            std::vector<u32> Result(static_cast<size_t>(Bytes)/sizeof(u32));std::memcpy(Result.data(),P,static_cast<size_t>(Bytes));
+            const D3D12_RANGE Empty{};Readback->Unmap(0,&Empty);return Result;
+        }
+        static void CheckDdgiGpuReset(Renderer& R) {
+            auto& D=R.DDGI;Drain(R);
+            auto Record=[&](auto Body){
+                auto Hr=[](HRESULT H){if(FAILED(H))throw std::runtime_error("DDGI reset recording failed");};
+                Microsoft::WRL::ComPtr<ID3D12CommandAllocator> A;
+                Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> L;
+                Hr(R.Backend->Device.Native()->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&A)));
+                Hr(R.Backend->Device.Native()->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,A.Get(),nullptr,IID_PPV_ARGS(&L)));
+                ID3D12DescriptorHeap* Heaps[]{R.Backend->SRVHeap.Native()};L->SetDescriptorHeaps(1,Heaps);
+                Body(L.Get());Hr(L->Close());ID3D12CommandList* Lists[]{L.Get()};R.Backend->DirectQueue.ExecuteAndSync(Lists,1);
+            };
+            // Poison every history independently: a zero-created resource is not a positive
+            // control for a missing clear. No trace runs between reset and these readbacks.
+            Record([&](ID3D12GraphicsCommandList* L){
+                const float Ones[]{1,1,1,1};const UINT Sixteen[]{16,16,16,16};
+                auto SeedFloat=[&](ID3D12Resource* P,D3D12_RESOURCE_STATES& S,u32 Slot){
+                    D.Transition(L,P,S,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    L->ClearUnorderedAccessViewFloat(R.Backend->SRVHeap.GpuHandle(Slot),
+                        R.Backend->SRVHeap.CpuHandleStaging(Slot),P,Ones,0,nullptr);
+                    D.Transition(L,P,S,D.kAtlasRead);
+                };
+                SeedFloat(D.IrradAtlas.Get(),D.AtlasState,D.AtlasUAVSlot);
+                SeedFloat(D.DistAtlas.Get(),D.DistState,D.DistUAVSlot);
+                SeedFloat(D.ProbeDataBuf.Get(),D.ProbeDataState,D.ProbeDataUAVSlot);
+                D.Transition(L,D.ProbeRayCountBuf.Get(),D.ProbeRayCountState,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                L->ClearUnorderedAccessViewUint(R.Backend->SRVHeap.GpuHandle(D.ProbeRayCountUAVSlot),
+                    R.Backend->SRVHeap.CpuHandleStaging(D.ProbeRayCountUAVSlot),D.ProbeRayCountBuf.Get(),Sixteen,0,nullptr);
+                D.Transition(L,D.ProbeRayCountBuf.Get(),D.ProbeRayCountState,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            });
+            const auto SeedRays=ReadBufferWords(R,D.ProbeRayCountBuf.Get(),D.ProbeRayCountState);
+            if(SeedRays.empty()||!std::all_of(SeedRays.begin(),SeedRays.end(),[](u32 V){return V==16;}))
+                throw std::runtime_error("DDGI poison fixture did not initialize ray counts");
+            CheckDdgiCaptureSchedulerReset(R);
+            Record([&](ID3D12GraphicsCommandList* L){D.RecordCaptureReset(L,R.Backend->SRVHeap);});
+            auto AllZero=[](const auto& V){return !V.empty()&&std::all_of(V.begin(),V.end(),[](auto X){return X==0;});};
+            if(!AllZero(ReadPixels(R,D.IrradAtlas.Get(),D.AtlasState,8)))throw std::runtime_error("DDGI capture retained irradiance atlas");
+            if(!AllZero(ReadPixels(R,D.DistAtlas.Get(),D.DistState,4)))throw std::runtime_error("DDGI capture retained distance atlas");
+            if(!AllZero(ReadBufferWords(R,D.ProbeDataBuf.Get(),D.ProbeDataState)))throw std::runtime_error("DDGI capture retained relocation/classification");
+            const auto Rays=ReadBufferWords(R,D.ProbeRayCountBuf.Get(),D.ProbeRayCountState);
+            if(Rays.empty()||!std::all_of(Rays.begin(),Rays.end(),[](u32 V){return V==64;}))
+                throw std::runtime_error("DDGI capture retained adaptive ray counts");
+            if(D.CaptureResetPending_)throw std::runtime_error("DDGI GPU reset was not consumed");
+        }
         static FCaptureState CaptureState(const Renderer& R) {
             return R.CollectCaptureState(FFrameModes{}, FEffectiveIndirectPolicy{});
         }
@@ -1374,6 +1457,29 @@ int wmain(int Argc, wchar_t** Argv) try {
         for(size_t J=0;J<Restored.size();++J) Require(Restored[J].Version>Previous[J].Version &&
             Restored[J].DeltaMs==0.0f,"NRD automatic timing was not restored after capture");
     } else std::cout << "SKIP: NRD capture timing requires both NRD instances\n";
+    FRendererIdentityTestAccess::CheckDdgiCaptureSchedulerReset(R);
+    FRendererIdentityTestAccess::CheckDdgiGpuReset(R);
+    {
+        // Same capture after different amounts of prior gameplay: verify the actual scheduled
+        // updates, not merely that two CPU shadows agree with each other.
+        std::array<std::array<u64,4>,4> Reference{};
+        for(u32 Run=0;Run<2;++Run) {
+            Frames(R,Run?7:3);
+            FCaptureRequest Q;Q.OutputDir=L"Captures/Validation/ddgi-reset";
+            Q.Label=Run?"scheduler_b":"scheduler_a";Q.WarmupFrames=8;
+            Q.Preset=ECapturePreset::Gameplay;Q.ResetHistory=true;Q.PinTimeOfDayHours=16;
+            Require(R.RequestCapture(Q),"DDGI scheduler capture refused");
+            for(u32 I=0;I<4;++I) {
+                Frames(R,1);const auto Schedule=FRendererIdentityTestAccess::DdgiCaptureSchedule(R);
+                Require(Schedule[0]==I+1 && Schedule[3]==1,"DDGI capture update timeline did not restart");
+                if(!Run) Reference[I]=Schedule;
+                else Require(Schedule==Reference[I],"DDGI capture schedule depends on prior gameplay");
+            }
+            FFrameCapture::FResult Out;bool Finished=false;
+            for(u32 I=0;I<32&&!Finished;++I){Frames(R,1);Finished=R.ConsumeCaptureResult(Out);}
+            Require(Finished&&Out.Success,"DDGI scheduler capture failed");Frames(R,1);
+        }
+    }
     R.Shutdown();
     std::cout << "PASS: renderer lifecycle, pending pick, slot reuse, visibility, reload e A/B "
                  "do picking bindless\n";

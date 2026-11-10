@@ -251,6 +251,8 @@ namespace Smile {
 
         GIComputeFence = 0;
         if (Policy.VolumeLive) {
+            // Clear on the direct queue before its fence releases the async DDGI update.
+            DDGI.RecordCaptureReset(CommandList, Backend->SRVHeap);
             DDGI.SetPunctualLightsSRV(Backend->Device.Native(), Backend->SRVHeap, GILightSRVSlot[FrameSlot], FrameSlot);
             DDGI.UpdatePerFrame(FrameSlot, Lt.KeyDir, Lt.KeyInt, Lt.KeyColor,
                                 FrameState->TemporalSampleIndex, GILightCount);

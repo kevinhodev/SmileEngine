@@ -1405,6 +1405,7 @@ namespace Smile {
     // cancelaria a sessao no ato de comeca-la.
     void FRenderSettings::NotifyDeterministicCapture() {
         Invalidate(Dom::DeterministicCapture);
+        R.DDGI.ResetForDeterministicCapture();
         R.FrameState->TemporalSampleIndex = 0;
     }
 

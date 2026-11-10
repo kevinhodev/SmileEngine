@@ -124,6 +124,7 @@ namespace Smile {
         ActiveProbeCountState   = D3D12_RESOURCE_STATE_COMMON;
         ActiveProbeDispatchArgsState = D3D12_RESOURCE_STATE_COMMON;
         LastUpdateUsedProbeCompaction_ = false;
+        CaptureResetPending_ = false;
         LastActiveProbeCount_ = 0;
         LastSelectedRayCount_ = 0;
         LastNewProbeCount_ = 0;
@@ -430,40 +431,7 @@ namespace Smile {
         ID3D12DescriptorHeap* Heaps[] = { _SRVHeap.Native() };
         CL->SetDescriptorHeaps(1, Heaps);
 
-        Transition(CL, IrradAtlas.Get(), AtlasState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        Transition(CL, DistAtlas.Get(),  DistState,  D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        const float Zero[4] = { 0, 0, 0, 0 };
-        CL->ClearUnorderedAccessViewFloat(_SRVHeap.GpuHandle(AtlasUAVSlot),
-                                          _SRVHeap.CpuHandleStaging(AtlasUAVSlot),
-                                          IrradAtlas.Get(), Zero, 0, nullptr);
-        CL->ClearUnorderedAccessViewFloat(_SRVHeap.GpuHandle(DistUAVSlot),
-                                          _SRVHeap.CpuHandleStaging(DistUAVSlot),
-                                          DistAtlas.Get(), Zero, 0, nullptr);
-
-        Transition(CL, ProbeDataBuf.Get(), ProbeDataState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        CL->ClearUnorderedAccessViewFloat(_SRVHeap.GpuHandle(ProbeDataUAVSlot),
-                                          _SRVHeap.CpuHandleStaging(ProbeDataUAVSlot),
-                                          ProbeDataBuf.Get(), Zero, 0, nullptr);
-
-        Transition(CL, ProbeRayCountBuf.Get(), ProbeRayCountState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        const UINT RayCountInit[4] = { 64, 64, 64, 64 };
-        CL->ClearUnorderedAccessViewUint(_SRVHeap.GpuHandle(ProbeRayCountUAVSlot),
-                                         _SRVHeap.CpuHandleStaging(ProbeRayCountUAVSlot),
-                                         ProbeRayCountBuf.Get(), RayCountInit, 0, nullptr);
-        Transition(CL, ActiveProbeIndicesBuf.Get(), ActiveProbeIndicesState,
-                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        Transition(CL, ActiveProbeCountBuf.Get(), ActiveProbeCountState,
-                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        const UINT CountZero[4] = { 0, 0, 0, 0 };
-        CL->ClearUnorderedAccessViewUint(_SRVHeap.GpuHandle(ActiveProbeCountUAVSlot),
-                                         _SRVHeap.CpuHandleStaging(ActiveProbeCountUAVSlot),
-                                         ActiveProbeCountBuf.Get(), CountZero, 0, nullptr);
-        Transition(CL, ActiveProbeCountBuf.Get(), ActiveProbeCountState,
-                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        Transition(CL, IrradAtlas.Get(),   AtlasState,     kAtlasRead);
-        Transition(CL, DistAtlas.Get(),    DistState,      kAtlasRead);
-        Transition(CL, ProbeDataBuf.Get(), ProbeDataState, kAtlasRead); 
-        Transition(CL, ProbeRayCountBuf.Get(), ProbeRayCountState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        RecordVolumeClear(CL, _SRVHeap);
         SMILE_HR(CL->Close());
         ID3D12CommandList* Lists[] = { CL };
         _Queue.ExecuteAndSync(Lists, 1);
@@ -559,6 +527,77 @@ namespace Smile {
                                     static_cast<f32>(Cells[1]) * Spacing,
                                     static_cast<f32>(Cells[2]) * Spacing };
         }
+    }
+
+    void FDDGI::RecordVolumeClear(ID3D12GraphicsCommandList* CL, FTextureSRVHeap& _SRVHeap) {
+        Transition(CL, IrradAtlas.Get(), AtlasState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(CL, DistAtlas.Get(),  DistState,  D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const float Zero[4] = { 0, 0, 0, 0 };
+        CL->ClearUnorderedAccessViewFloat(_SRVHeap.GpuHandle(AtlasUAVSlot),
+                                          _SRVHeap.CpuHandleStaging(AtlasUAVSlot),
+                                          IrradAtlas.Get(), Zero, 0, nullptr);
+        CL->ClearUnorderedAccessViewFloat(_SRVHeap.GpuHandle(DistUAVSlot),
+                                          _SRVHeap.CpuHandleStaging(DistUAVSlot),
+                                          DistAtlas.Get(), Zero, 0, nullptr);
+
+        Transition(CL, ProbeDataBuf.Get(), ProbeDataState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        CL->ClearUnorderedAccessViewFloat(_SRVHeap.GpuHandle(ProbeDataUAVSlot),
+                                          _SRVHeap.CpuHandleStaging(ProbeDataUAVSlot),
+                                          ProbeDataBuf.Get(), Zero, 0, nullptr);
+
+        Transition(CL, ProbeRayCountBuf.Get(), ProbeRayCountState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const UINT RayCountInit[4] = { 64, 64, 64, 64 };
+        CL->ClearUnorderedAccessViewUint(_SRVHeap.GpuHandle(ProbeRayCountUAVSlot),
+                                         _SRVHeap.CpuHandleStaging(ProbeRayCountUAVSlot),
+                                         ProbeRayCountBuf.Get(), RayCountInit, 0, nullptr);
+        Transition(CL, ActiveProbeIndicesBuf.Get(), ActiveProbeIndicesState,
+                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        Transition(CL, ActiveProbeCountBuf.Get(), ActiveProbeCountState,
+                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const UINT CountZero[4] = { 0, 0, 0, 0 };
+        CL->ClearUnorderedAccessViewUint(_SRVHeap.GpuHandle(ActiveProbeCountUAVSlot),
+                                         _SRVHeap.CpuHandleStaging(ActiveProbeCountUAVSlot),
+                                         ActiveProbeCountBuf.Get(), CountZero, 0, nullptr);
+        Transition(CL, ActiveProbeCountBuf.Get(), ActiveProbeCountState,
+                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        Transition(CL, IrradAtlas.Get(),   AtlasState,     kAtlasRead);
+        Transition(CL, DistAtlas.Get(),    DistState,      kAtlasRead);
+        Transition(CL, ProbeDataBuf.Get(), ProbeDataState, kAtlasRead);
+        Transition(CL, ProbeRayCountBuf.Get(), ProbeRayCountState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+
+    void FDDGI::ResetForDeterministicCapture() {
+        if (!Ready) return;
+        HysteresisResetPending = true;
+        CaptureResetPending_ = true;
+        ProbeWorkCursor_ = 0;
+        UpdateSerial_ = LastForcedUpdateSerial_ = LastProbeWakeSerial_ = 0;
+        CoarseDue_ = true;
+        for (u32 C = 0; C < kMaxCascades; ++C) {
+            CascadeWorkCursor_[C] = 0;
+            CascadeUpdateAge_[C] = 0;
+        }
+        RelocateFramesLeft = Relocation ? kRelocateConvergeFrames
+                                       : (AdaptiveRays ? kReclassifyFrames : 0);
+        InvalidateMin_ = InvalidateMax_ = {};
+        InvalidateFramesLeft_ = InvalidateDistFramesLeft_ = 0;
+        ReclassifyPending_ = ScrollFollowUpPending = false;
+        // Old readbacks describe the discarded volume; never publish them as new diagnostics.
+        for (u32 I = 0; I < kTraceTables; ++I) {
+            CompactionReadbackIssued_[I] = false;
+            CompactionReadbackCapacity_[I] = 0;
+        }
+    }
+
+    void FDDGI::RecordCaptureReset(ID3D12GraphicsCommandList* CL, FTextureSRVHeap& SRVHeap) {
+        if (!Ready || !CaptureResetPending_) return;
+        RecordVolumeClear(CL, SRVHeap);
+        // Placement has already been resolved for this capture's pose. All slots were cleared,
+        // so previous-world scroll/new-slice state must not survive into the first update.
+        for (u32 C = 0; C < kMaxCascades; ++C)
+            for (int A = 0; A < 3; ++A)
+                Cascades[C].PrevOriginCells[A] = Cascades[C].OriginCells[A];
+        CaptureResetPending_ = false;
     }
 
     void FDDGI::ScheduleUpdate() {

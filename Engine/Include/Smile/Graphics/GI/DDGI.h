@@ -314,6 +314,11 @@ namespace Smile {
 
         // Consumido somente quando RecordUpdate realmente executa.
         void ResetHistoryOnce()   { HysteresisResetPending = true; }
+        // Stronger than ordinary invalidation: start a capture from a canonical volume,
+        // including scheduling, relocation/classification and GPU history. No drain/allocation.
+        void ResetForDeterministicCapture();
+        // Direct queue, before UpdatePerFrame and before dispatching DDGI on either queue.
+        void RecordCaptureReset(ID3D12GraphicsCommandList* CommandList, FTextureSRVHeap& SRVHeap);
 
         // Une as caixas e reduz temporariamente a histerese apenas nas sondas proximas.
         void InvalidateRegion(const Vec3& Min, const Vec3& Max, EGIRegionChange Change);
@@ -368,6 +373,7 @@ namespace Smile {
         u32  GetDesiredCascades() const { return DesiredCascades; }
 
     private:
+        friend struct FRendererIdentityTestAccess;
         void CreatePipelines(ID3D12Device* Device); // Initialize e OnRecreatePipelines
         void CreateConstantBuffer(ID3D12Device* Device);
         void ReleaseSceneResources(FTextureSRVHeap& SRVHeap);
@@ -391,6 +397,7 @@ namespace Smile {
             if (RelocateFramesLeft < Frames) RelocateFramesLeft = Frames;
         }
         void ScheduleUpdate();
+        void RecordVolumeClear(ID3D12GraphicsCommandList* CommandList, FTextureSRVHeap& SRVHeap);
         void Transition(ID3D12GraphicsCommandList* CL, ID3D12Resource* Res,
                         D3D12_RESOURCE_STATES& State, D3D12_RESOURCE_STATES After);
 
@@ -534,6 +541,7 @@ namespace Smile {
         f32  Hysteresis   = kHysteresisMax;
         bool AdaptiveHysteresis = false;
         bool HysteresisResetPending = false;
+        bool CaptureResetPending_ = false;
         // Momentos de distancia exigem reconstrucao temporal mais longa que a irradiancia.
         static constexpr f32 kDistHysteresis = 0.99f;
 
