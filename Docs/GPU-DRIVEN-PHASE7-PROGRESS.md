@@ -1,9 +1,11 @@
 # Fase 7 — streams de sombras e classes restantes
 
-Estado em 2026-11-09: **implementada funcionalmente; não promovida por custo/robustez da régua**.
-O A/B representativo mais recente (`8a013f8`) passou inteiro, mas um dos três controles
-CPU↔CPU ainda excedeu o limite visual. O conserto do relógio NRD está testado; ele não
-explica sozinho toda a variação. Evidências e decisões atuais estão no fim deste documento.
+Estado em 2026-11-10: **implementada funcionalmente; não promovida por custo/robustez da régua**.
+O A/B mais recente (`ae49c03`) reprovou duas capturas Bistro+GI; Emerald passou. O controle
+CPU também reprovou. O reset do DDGI agora iguala o agendamento entre braços, mas não eliminou
+a variação. Isolar cache e resposta DDGI não bastou; sem NRD, os três blocos passaram,
+com imagem mais ruidosa e alteração também do clamp do produtor. Isso não prova defeito
+no SDK. Evidências e próximo teste estão no fim deste documento.
 CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
@@ -1926,3 +1928,92 @@ três controles CPU e o A/B completo na cópia isolada, usando seus próprios ex
 shaders e comparador. Conferir o stamp `0917b63`, contrato de reset 2 e agendamento igual
 entre braços. Registrar todos os resultados. A Fase 7 permanece não promovida: o defeito
 de reset foi reproduzido/corrigido/testado, mas seu efeito visual ainda não foi medido.
+
+### Retomada medida e isolamentos — 2026-11-10
+
+Com os testes DI encerrados e nenhum editor/processo de teste concorrente, a coleta foi
+retomada na cópia isolada. O primeiro braço não conseguiu gravar o PNG: o caminho aninhado
+chegava a 259 caracteres **antes** do `.tmp`, ultrapassando o limite do stream WIC.
+Não houve captura completa nem resultado visual nesse conjunto, preservado em
+`build/phase7-capture-isolated/build/bin/Release/Captures/Validation/phase7-production/2026-11-11T00-03-03-200Z-cpu-control/`
+com `INVALIDATED.txt`. `ae49c03` permite `--out-root`, sem mudar o renderer ou o formato
+da imagem, e as saídas seguintes usam `build/p7-ddgi/`.
+
+Os nomes abaixo usam UTC; a coleta ocorreu em **10/11, 21:05–21:24, São Paulo**. Houve
+pausas de compilação entre experimentos, nunca durante suas amostras. Todos usam a 3060 Ti,
+contrato de reset 2, 120 passos por braço e 128 frames por captura. Todas as rodadas foram
+preservadas. Somam **13.440 pares de frames e 82 capturas**; nenhuma amostra foi removida
+ou tolerância alterada. O maior tempo de parede observado foi 25,2392 ms, sem suspensão.
+
+- **Controle CPU normal**, build `ae49c03`, `2026-11-11T00-05-26-931Z-cpu-control/`:
+  três blocos, 1.440 pares/12 PNGs. Os blocos 0 e 2 passaram; o 1 reprovou em B/D
+  (0,793678%/0,331928% acima de 5, limite 0,265938%). A janela DDGI final agora é **12992**,
+  contagem **2048**, igualmente em A/B/C/D. A entrada corrigida realmente ficou igual;
+  a cauda visual continuou variando.
+- **A/B representativo**, mesmo build, `2026-11-11T00-07-04-322Z/`:
+  7.680 pares/34 PNGs. Emerald passou inteiro. Bistro reprovou em GI/repouso/ON-A
+  (0,052055%) e GI/combinado/ON-B (0,056270%), ambos contra mínimo 0,05%.
+  Todos os casos isolados de sombras passaram. `runtimePassed` é verdadeiro,
+  `comparisonPassed`/`passed` falsos; CLI 1. Não substitui nem apaga o verde de `8a013f8`.
+- **Cache desligado**, build `77911bc`, `2026-11-11T00-11-59-972Z-cpu-no-cache/`:
+  três blocos CPU; NRD/GI/reflexos ativos e cache update/query efetivamente desligados.
+  Blocos 0/2 passaram; bloco 1/B reprovou: 0,610221%, limite 0,572576%. Logo desligar
+  apenas o cache não elimina o problema.
+- **Cache desligado e DDGI sem responder aos hits**, build `0137b2c`,
+  `2026-11-11T00-16-35-144Z-cpu-no-ddgi/`: usa o controle existente
+  `SetGIMeasureTerminatorOff`, sem desligar o volume inteiro nem trocar o primário/fallback.
+  NRD/GI/reflexos continuam ativos. Blocos 0/D e 1/B reprovaram (0,480295% contra 0,454821%;
+  0,443098% contra 0,380005%); bloco 2 passou. A resposta do DDGI aos hits também não basta
+  para explicar a variação. Isso não exclui cada consumidor possível do volume: por exemplo,
+  o forward translúcido pode lê-lo diretamente.
+- **Sem cache, sem terminador DDGI e sem NRD**, build `dd3e9e3`,
+  `2026-11-11T00-22-45-710Z-cpu-no-nrd/`: os três blocos passaram. ReSTIR GI e reflexos
+  executaram, com `denoiser: None`; o caminho local segue disponível. Os pares de teste
+  tiveram 0,190095–0,416860% acima de 5; os pisos entre referências, 0,341728–0,445943%.
+  Não ficou bit a bit repetível. A imagem foi inspecionada e tem ruído forte, com geometria,
+  sombra e céu presentes: **esse verde não é solução de qualidade nem motivo para remover NRD**.
+
+Os últimos três experimentos foram propostos antes de executar seus respectivos três
+blocos. São controles de diagnóstico, não reexecuções escolhidas até o gate normal passar.
+O comparador confere política declarada contra settings/manifesto efetivos. Seis negativos
+derivados foram recusados: declarar cache/terminador/NRD diferentes do capturado, e mudar
+um agendamento em cada um desses três regimes. Os modos válidos foram aceitos antes da
+mutação. Dados originais não foram modificados.
+
+No combinado com GI, CPU→GPU CSM: **1,378304→1,786368 ms** Bistro e
+**1,323520→1,777152 ms** Emerald. A mediana do frame GPU caiu 0,617984/0,267776 ms,
+mas o drift OFF da Bistro foi 1,585664 ms e os drifts Emerald 0,534528/0,550400 ms:
+**nenhum ganho global demonstrado**. ShadowLists CPU cai de 0,1272/0,1050 para 0,0001 ms.
+Não somar essas economias CPU a durações GPU. CSM CPU permanece padrão.
+
+### Interpretação e próximo teste
+
+O NRD local foi conferido no fonte: rotadores derivam de `CommonSettings.frameIndex` e
+o passo de tempo já é explícito na captura. Não foi encontrado um novo RNG absoluto
+indevido. Tampouco surgiram duas famílias de pixels idênticos por paridade: as 12 imagens
+de cada regime tinham hashes de pixels distintos. Uma análise por paridade não demonstrou
+que ela explique a cauda. Não se deve atribuir a falha a esse mecanismo sem outra prova.
+
+O controle sem NRD muda **mais do que um filtro**. `SetDenoiser(None)` altera também o
+clamp de firefly que entra no reservoir de ReSTIR GI (`UseNrd ? FireflyMax : FireflyMaxRaw`),
+e os reflexos passam pelo caminho local. A coluna `reflectionsMs` desse controle mede o
+escopo trace+composite local, enquanto com NRD mede o trace separado; esses tempos não
+são uma comparação isolada de custo do NRD. Três verdes nesse regime são uma pista de
+interação com o caminho externo, não prova de defeito no denoiser nem de culpa exclusiva.
+
+**Próxima fronteira:** comparar inputs empacotados e outputs do NRD no mesmo frame de
+amostra, com cópias feitas no ponto exato da captura. Primeiro determinar se a entrada já
+difere antes de culpar a saída; manter os limites atuais e o controle CPU. Não capturar
+esses recursos depois da restauração/frames extras, pois já seriam outra amostra. Isso
+requer instrumentação específica; não foi implementado nesta rodada. A Fase 7 continua
+não promovida. Todos os processos de benchmark terminaram, e os arquivos DI paralelos
+permaneceram intocados. Os checks de engine continuam os 74/74 Release e 2/2 Debug do
+reset; depois disso só o executável manual e os scripts de diagnóstico mudaram.
+
+Comandos dos controles (na fonte isolada, binário do mesmo commit):
+`node Tools/SmileMCP/scripts/gpu-driven-phase7-production.mjs --cpu-control --scene emerald --out-root D:/Engines/SmileEngine/build/p7-ddgi`;
+acrescentar `--cache-off`, depois `--ddgi-terminator-off`, depois `--nrd-off` para os
+respectivos isolamentos cumulativos. Cada chamada executa seus três blocos. O comparador é
+`py -X utf8 Tools/SmileMCP/scripts/compare-gpu-driven-phase7-production.py <run.json>`.
+As combinações inválidas são recusadas; os manifestos confirmam os flags efetivos, e não
+apenas o nome do experimento. O CLI dos controles vermelhos continua retornando 1.

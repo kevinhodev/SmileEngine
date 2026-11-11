@@ -1783,6 +1783,13 @@ comportamento conservador.
 > A avaliação da fonte do main view identificou que seria necessário preservar a expansão
 > antes do frustum/HZB; a lista visível não serve de fonte de casters. Não há ganho medido
 > para essa arquitetura nova. Sua extração fica para avaliação do produtor da Fase 8.
+> **2026-11-10 — reset DDGI e diagnóstico:** corrigidos agendamento e dados de sondas na
+> captura; as janelas agora concordam. A nova matriz `ae49c03` ficou vermelha em dois casos
+> Bistro+GI, enquanto Emerald passou. Controles CPU também reprovam, mesmo sem cache e sem
+> terminador DDGI. Três blocos sem NRD passaram, mas com ruído forte e clamp do produtor
+> diferente; não é aprovação de qualidade nem diagnóstico isolado do SDK. Próximo passo:
+> observar os inputs/outputs NRD no mesmo frame da captura. Custo global e promoção seguem
+> abertos; todos os experimentos, inclusive vermelhos, estão preservados no progresso.
 
 ### Objetivo
 
