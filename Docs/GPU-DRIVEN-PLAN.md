@@ -1792,7 +1792,10 @@ comportamento conservador.
 > nos 18 pares CPU Emerald, movimento/normal/profundidade e parâmetros registrados concordam,
 > mas diffuse/specular já variam antes do denoise. O verde PNG dessa coleta instrumentada não
 > substitui os vermelhos normais: neutralidade das cópias não demonstrada. Próxima fronteira:
-> produtor dos sinais indiretos, sem atribuir causa ao SDK. Custo global e promoção seguem
+> produtor dos sinais indiretos, sem atribuir causa ao SDK. `6a83bc8` observou esses produtores:
+> raios/hit distance dos reflexos concordam na precisão armazenada, mas a radiância já muda
+> no trace e os reservoirs GI também mudam. O pack preservou os valores nos 12 braços.
+> Próxima fronteira: termos de iluminação do mesmo hit. Custo global e promoção seguem
 > abertos; todos os experimentos, inclusive vermelhos, estão preservados no progresso.
 
 ### Objetivo

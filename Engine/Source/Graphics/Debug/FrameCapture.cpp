@@ -25,7 +25,8 @@ namespace fs = std::filesystem;
 namespace Smile {
     namespace {
         constexpr std::array<const char*, FFrameCapture::kNrdSignalCount> kNrdSignalNames{
-            "mv", "normal_roughness", "viewz", "diffuse_in", "specular_in", "diffuse_out", "specular_out"};
+            "mv", "normal_roughness", "viewz", "diffuse_in", "specular_in", "diffuse_out", "specular_out",
+            "gi_reservoir0", "gi_reservoir1", "gi_raw", "reflection_trace", "reflection_raydata", "reflection_raw"};
 
         // Diretorio do executavel. A alternativa seria o cwd, que num app Qt depende de como o
         // processo foi lancado — e uma captura que aparece em lugar diferente conforme se abriu
@@ -409,7 +410,8 @@ namespace Smile {
                 if (Desc.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || Desc.DepthOrArraySize!=1 ||
                     Desc.MipLevels!=1 || Desc.SampleDesc.Count!=1 || !Desc.Width || !Desc.Height) return false;
                 const bool Supported=Desc.Format==DXGI_FORMAT_R16G16_FLOAT || Desc.Format==DXGI_FORMAT_R32_FLOAT ||
-                    Desc.Format==DXGI_FORMAT_R10G10B10A2_UNORM || Desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT;
+                    Desc.Format==DXGI_FORMAT_R10G10B10A2_UNORM || Desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT ||
+                    Desc.Format==DXGI_FORMAT_R32G32B32A32_FLOAT || Desc.Format==DXGI_FORMAT_R32G32B32A32_UINT;
                 if (!Supported) return false;
                 auto& S=Prepared[I]; S.Source=Sources[I];
                 Device->GetCopyableFootprints(&Desc,0,1,0,&S.Layout,&S.Rows,&S.RowBytes,&S.Bytes);
@@ -610,7 +612,7 @@ namespace Smile {
                      << "\",\n";
                 if(ActiveRequest.NrdIndirectDiagnostics) {
                     const auto Precision=File.precision(9);
-                    File << "  \"nrdIndirectSignals\": {\"schema\":1,\"endianness\":\"little\",\"sourceFrame\":" << NrdSourceFrame
+                    File << "  \"nrdIndirectSignals\": {\"schema\":2,\"endianness\":\"little\",\"sourceFrame\":" << NrdSourceFrame
                          << ",\"temporalSample\":" << NrdTemporalSample << ",\"profile\":\"indirect\",\"common\":{\"frameIndex\":"
                          << NrdCommon.FrameIndex << ",\"width\":" << NrdCommon.Width << ",\"height\":" << NrdCommon.Height
                          << ",\"accumulationMode\":" << NrdCommon.AccumulationMode << ",\"worldSpaceMotion\":"

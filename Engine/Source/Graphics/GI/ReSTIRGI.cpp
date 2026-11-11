@@ -366,6 +366,13 @@ namespace Smile {
                static_cast<UINT64>(FrameSlot) * sizeof(ReSTIRGIConstants);
     }
 
+    std::array<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>,3>
+    FReSTIRGI::CaptureSources(bool NextTrace) const {
+        const u32 P = NextTrace ? FrameParity : 1u - FrameParity;
+        return {{{Res0[P].Get(),Res0State[P]}, {Res1[P].Get(),Res1State[P]},
+                 {GITexture.Get(),GITextureState}}};
+    }
+
     void FReSTIRGI::RecordTrace(ID3D12GraphicsCommandList* _CL, FTextureSRVHeap& _SRVHeap,
                                  FGpuProfiler* _Profiler) {
         if (!Ready) return;

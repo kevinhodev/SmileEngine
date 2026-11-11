@@ -17,14 +17,17 @@ FORMATS = {"mv": (34, "<f2", 2), "normal_roughness": (24, "<u4", 1),
            "viewz": (41, "<f4", 1), "diffuse_in": (10, "<f2", 4), "specular_in": (10, "<f2", 4),
            "diffuse_out": (10, "<f2", 4), "specular_out": (10, "<f2", 4)}
 INPUTS = tuple(FORMATS)[:5]
-OUTPUTS = tuple(FORMATS)[5:]
+OUTPUTS = tuple(FORMATS)[5:7]
+PRODUCERS = {"gi_reservoir0": (2, "<f4", 4), "gi_reservoir1": (3, "<u4", 4),
+             "gi_raw": (10, "<f2", 4), "reflection_trace": (10, "<f2", 4),
+             "reflection_raydata": (10, "<f2", 4), "reflection_raw": (10, "<f2", 4)}
 
 
 def load_signals(manifest_path, expected_build):
     m = json.loads(manifest_path.read_text(encoding="utf8"))
     require(m["build"] == expected_build and m["indirectDenoiserEffective"] == "NRD", "wrong NRD capture build/backend")
     p = m["nrdIndirectSignals"]
-    require(p["schema"] == 1 and p["profile"] == "indirect" and p["endianness"] == "little", "unknown NRD signal schema/profile")
+    require(p["schema"] in (1, 2) and p["profile"] == "indirect" and p["endianness"] == "little", "unknown NRD signal schema/profile")
     require(p["sourceFrame"] == m["frameIndex"] and p["temporalSample"] == m["temporalSampleIndex"],
             "NRD IO and PNG do not identify the same frame")
     c = p["common"]
@@ -32,13 +35,18 @@ def load_signals(manifest_path, expected_build):
             "NRD common settings identify another sample or resolution")
     require(len(c["values"]) == 72 and np.isfinite(c["values"]).all() and abs(c["values"][71] - 1000 / 60) < 0.0001,
             "NRD common settings have invalid layout or capture timestep")
-    require(len(p["signals"]) == len(FORMATS) and {s["name"] for s in p["signals"]} == set(FORMATS),
+    formats = FORMATS | PRODUCERS if p["schema"] == 2 else FORMATS
+    require(len(p["signals"]) == len(formats) and {s["name"] for s in p["signals"]} == set(formats),
             "missing/duplicate NRD signal")
     signals = {}
     for s in p["signals"]:
-        fmt, dtype, channels = FORMATS[s["name"]]
+        name = s["name"]
+        fmt, dtype, channels = formats[name]
         w, h = s["width"], s["height"]
-        require((w, h) == (c["width"], c["height"]) and s["format"] == fmt, "wrong NRD signal format or extent")
+        half = name in ("reflection_trace", "reflection_raydata") or (
+            name in ("gi_reservoir0", "gi_reservoir1") and m["restirGIHalfResEffective"])
+        expected_extent = ((c["width"] + 1) // 2, (c["height"] + 1) // 2) if half else (c["width"], c["height"])
+        require((w, h) == expected_extent and s["format"] == fmt, "wrong NRD signal format or extent")
         row_bytes = w * np.dtype(dtype).itemsize * channels
         require(s["rowBytes"] == row_bytes and s["bytes"] == row_bytes * h, "NRD signal is not tightly packed")
         require(Path(s["file"]).name == s["file"], "NRD sidecar name must be local to its manifest")
@@ -67,7 +75,9 @@ def difference(a, b):
             "p99AbsFinite": float(np.percentile(delta, 99)) if delta.size else None,
             "maxAbsFinite": float(delta.max()) if delta.size else None,
             "nonFiniteValuesA": int((~np.isfinite(values_a)).sum()),
-            "nonFiniteValuesB": int((~np.isfinite(values_b)).sum())}
+            "nonFiniteValuesB": int((~np.isfinite(values_b)).sum()),
+            "numericComponentChangedPixelsPercent": [float(np.mean(values_a[..., i] != values_b[..., i]) * 100)
+                                                     for i in range(values_a.shape[-1])]}
     if raw_a.shape[-1] == 8 and values_a.shape[-1] == 4:
         rgb_finite = finite[..., :3]
         rgb_delta = np.abs(values_a[..., :3][rgb_finite] - values_b[..., :3][rgb_finite])
@@ -95,7 +105,8 @@ def main(path):
         for a, b in itertools.combinations(sorted(data), 2):
             ma, pa, sa = data[a]
             mb, pb, sb = data[b]
-            metrics = {name: difference(sa[name], sb[name]) for name in FORMATS}
+            require(sa.keys() == sb.keys(), "probe schema differs between arms")
+            metrics = {name: difference(sa[name], sb[name]) for name in sa}
             common_equal = pa["common"] == pb["common"]
             inputs_equal = all(metrics[n]["bitIdentical"] for n in INPUTS)
             outputs_equal = all(metrics[n]["bitIdentical"] for n in OUTPUTS)
@@ -104,8 +115,23 @@ def main(path):
                 "inputDifferenceAlreadyPresent": not inputs_equal,
                 "identicalInputsDifferentOutputs": inputs_equal and not outputs_equal,
                 "signals": metrics}
+            if pa["schema"] == 2:
+                comparisons[a + "/" + b]["producerDifferenceAlreadyPresent"] = any(
+                    not metrics[name]["bitIdentical"] for name in PRODUCERS)
             print(s["key"], a, b, "common", common_equal, "inputs", inputs_equal, "outputs", outputs_equal)
-        result["scenes"][s["key"]] = {"imageGatePassed": baseline["imageGatePassed"], "pairs": comparisons}
+        packing = {}
+        for arm, (_, probe, textures) in data.items():
+            if probe["schema"] != 2:
+                continue
+            packing[arm] = {}
+            for raw, packed in (("gi_raw", "diffuse_in"), ("reflection_raw", "specular_in")):
+                # Observe equality; do not transcribe the SDK sanitizer or declare equivalence
+                # where it clips/sanitizes. Numeric comparison treats +/- zero alike.
+                a, b = textures[raw][1], textures[packed][1]
+                packing[arm][raw] = {"rgbNumericallyEqualToPacked": bool(np.array_equal(a[..., :3], b[..., :3])),
+                    "alphaNumericallyEqualToPacked": bool(np.array_equal(a[..., 3], b[..., 3]))}
+        result["scenes"][s["key"]] = {"imageGatePassed": baseline["imageGatePassed"], "pairs": comparisons,
+                                     "rawVersusPacked": packing}
     destination = path.with_name("nrd-signals-compared.json")
     destination.write_text(json.dumps(result, indent=2), encoding="utf8")
     print(destination)

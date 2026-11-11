@@ -15,6 +15,8 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <cstddef>
+#include <array>
+#include <utility>
 
 namespace Smile {
     class FGpuProfiler;
@@ -142,6 +144,11 @@ namespace Smile {
         void RecordTrace(ID3D12GraphicsCommandList* CL, FTextureSRVHeap& SRVHeap,
                          FGpuProfiler* Profiler = nullptr);
 
+        // Diagnostic snapshots only. NextTrace selects the upcoming GI reservoir parity;
+        // false returns this frame's completed outputs. The pass owns the resources.
+        std::array<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>,3>
+            CaptureSources(bool NextTrace = false) const;
+
         // Segundo passe, executado DEPOIS que a agua escreveu depth/G-buffer/velocity. Traca apenas
         // pixels SMILE_SHADINGMODEL_WATER e acumula em historico proprio, sem sobrescrever o sinal
         // especular dos opacos usado pelo NRD/RR.
@@ -253,6 +260,7 @@ namespace Smile {
         }
 
     private:
+        friend struct FRendererIdentityTestAccess;
         void ReleaseResize(FTextureSRVHeap& SRVHeap);
         void ReleaseLocalDenoiserResources(FTextureSRVHeap& SRVHeap);
         void CreateConstantBuffer(ID3D12Device* Device);

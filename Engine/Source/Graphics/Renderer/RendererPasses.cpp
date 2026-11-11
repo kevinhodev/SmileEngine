@@ -709,12 +709,24 @@ namespace Smile {
             {
                 FGpuScope Scope(Backend->DirectProfiler, CommandList, "ReSTIR GI");
                 ReSTIRGI.RecordTrace(CommandList, Backend->SRVHeap, &Backend->DirectProfiler);
+                if (CaptureState->Session.WantsNrdDiagnostics()) {
+                    const auto Sources = ReSTIRGI.CaptureSources();
+                    for (u32 I=0;I<Sources.size();++I)
+                        CaptureState->Session.RecordNrdSignal(CommandList,7+I,Sources[I].first,Sources[I].second,
+                            FrameState->FrameIndex,FrameState->TemporalSampleIndex);
+                }
             }
 
             if (Modes.NrdIndirectMode) {
                 if (Modes.ReflectionsActive) {
                     FGpuScope Scope(Backend->DirectProfiler, CommandList, "Reflexos (trace)");
                     Reflections.RecordTrace(CommandList, Backend->SRVHeap, &Backend->DirectProfiler);
+                    if (CaptureState->Session.WantsNrdDiagnostics()) {
+                        const auto Sources = Reflections.CaptureSources();
+                        for (u32 I=0;I<Sources.size();++I)
+                            CaptureState->Session.RecordNrdSignal(CommandList,10+I,Sources[I].first,Sources[I].second,
+                                FrameState->FrameIndex,FrameState->TemporalSampleIndex);
+                    }
                 }
                 Backend->DirectProfiler.Begin(CommandList, "NRD denoise");
                 {

@@ -630,3 +630,34 @@ em medição de custo: as cópias observam o frame e podem alterar o escalonamen
 O relatório `nrd-signals-compared.json` é diagnóstico, mantém a conclusão independente
 do gate PNG e registra SHA256 do analisador. Diferença de bits HDR não é o limiar visual
 `pixelsAbove5Percent` do comparador PNG.
+
+
+### Schema 2: observar os produtores, além do pack
+
+A mesma opção passa a emitir schema 2, mantendo os sete sinais de IO do schema 1 e
+acrescentando seis texturas. O leitor continua aceitando os artefatos históricos schema 1.
+Os novos papéis são:
+
+- `gi_reservoir0`: R32G32B32A32_FLOAT (2), 16 B/pixel, posição secundária e peso W.
+- `gi_reservoir1`: R32G32B32A32_UINT (3), 16 B/pixel, estado empacotado do reservoir.
+- `gi_raw`: R16G16B16A16_FLOAT (10), saída full-res do ReSTIR GI antes do pack.
+- `reflection_trace`, `reflection_raydata`: R16G16B16A16_FLOAT (10), saída half-res
+  do trace de reflexos, antes do resolve/mirror e sem denoise temporal local.
+- `reflection_raw`: R16G16B16A16_FLOAT (10), saída full-res após resolve/mirror,
+  antes do pack. São 8 B/pixel nesses quatro papéis float16.
+
+Os reservoirs são copiados após `RecordTrace` do GI; o spatial os lê sem sobrescrever.
+Suas dimensões seguem `restirGIHalfResEffective`; se half-res, são ceil(W/2) × ceil(H/2).
+Os dois traces de reflexão usam sempre esse tamanho reduzido, inclusive em dimensões
+ímpares. As demais imagens são full-res. `reflection_raydata` não é radiância: a diferença
+RGB/alpha genérica do analisador deve ser interpretada segundo o papel do recurso.
+
+A preparação foi movida para antes do BeginFrame do próprio Shoot: o reservoir alterna
+durante o warmup, então guardar seu ponteiro no início da sessão prenderia a paridade
+errada. A cópia confere identidade da fonte, frame, amostra e conjunto completo como antes.
+A sonda agora requer GI/ReSTIRGI/reflexos ativos e NRD pronto; não inventa um buffer vazio
+para um produtor que não rodou. Nenhuma shader ou preferência de qualidade foi alterada.
+
+`rawVersusPacked` observa igualdade numérica RGB/alpha dentro de cada braço, sem reproduzir
+o sanitize do SDK nem assumir equivalência onde houve clamp. Não é gate de qualidade.
+Os testes CPU do leitor são `py -B Tests/NrdSignalValidationTests.py` (numpy instalado).

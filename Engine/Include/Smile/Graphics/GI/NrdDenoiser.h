@@ -5,6 +5,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <vector>
+#include <array>
 
 namespace nrd { struct Instance; }
 
@@ -42,7 +43,8 @@ namespace Smile {
                       const Vec2& Jitter, const Vec2& JitterPrev, u32 FrameIndex, f32 TimeDeltaMs,
                       FFrameCapture* Capture);
 
-        bool PrepareCaptureDiagnostics(FFrameCapture& Capture);
+        bool PrepareCaptureDiagnostics(FFrameCapture& Capture,
+            const std::array<ID3D12Resource*,6>& ProducerSources);
         void RecordCaptureDiagnostics(FFrameCapture& Capture, ID3D12GraphicsCommandList* CommandList,
                                       bool Outputs, u32 SourceFrame, u32 TemporalSample);
 

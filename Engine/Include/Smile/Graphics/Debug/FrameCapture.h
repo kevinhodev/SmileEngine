@@ -461,7 +461,7 @@ namespace Smile {
             std::wstring ManifestPath;
             std::string  Error;
             u32          WarmupFrames = 0;
-            std::array<std::wstring,7> NrdSignalPaths{};
+            std::array<std::wstring,13> NrdSignalPaths{};
             u32 NrdSourceFrame = 0, NrdTemporalSample = 0;
         };
 
@@ -506,7 +506,8 @@ namespace Smile {
         void RecordCopy(ID3D12Device* Device, ID3D12GraphicsCommandList* CL,
                         ID3D12Resource* BackBuffer, u32 Width, u32 Height);
 
-        static constexpr u32 kNrdSignalCount = 7;
+        static constexpr u32 kNrdIoSignalCount = 7;
+        static constexpr u32 kNrdSignalCount = 13; // IO plus six producer textures, schema 2
         struct FNrdCommonSettings {
             // Four matrices, current/previous jitter, motion-vector scale, timestep in ms.
             std::array<f32, 72> Values{};

@@ -451,7 +451,18 @@ namespace Smile {
         if (CaptureState->Session.HasPendingRestore())
             RestoreCaptureState(CaptureState->Session.ConsumeRestore());
 
-        if (!CaptureState->Session.HasPendingRequest()) return;
+        // Reservoirs ping-pong during warmup. Allocate before BeginFrame on the actual
+        // Shoot frame, selecting the parity that the upcoming trace will write.
+        auto PrepareProbe = [&] {
+            if (!CaptureState->Session.WantsNrdDiagnostics()) return;
+            const auto GI = ReSTIRGI.CaptureSources(true);
+            const auto Spec = Reflections.CaptureSources();
+            std::array<ID3D12Resource*,6> Sources{};
+            for (u32 I=0;I<3;++I) { Sources[I]=GI[I].first; Sources[3+I]=Spec[I].first; }
+            if (!Nrd.PrepareCaptureDiagnostics(CaptureState->Session,Sources))
+                CaptureState->Session.Cancel("diagnostico dos produtores indiretos indisponivel");
+        };
+        if (!CaptureState->Session.HasPendingRequest()) { PrepareProbe(); return; }
 
         // O estado a devolver e guardado SEMPRE, nos dois presets: mesmo o gameplay, que nao toca
         // em knob nenhum, muda o relogio.
@@ -507,12 +518,15 @@ namespace Smile {
         // Resete depois do preset, que pode realocar alvos e invalidar historicos.
         CaptureState->Session.BeginSession();
         if (CaptureState->Session.Active().NrdIndirectDiagnostics &&
-            (Denoiser != EDenoiser::NRD || !Nrd.PrepareCaptureDiagnostics(CaptureState->Session))) {
+            (Denoiser != EDenoiser::NRD || !UseGI || !UseReSTIRGI || !UseReflections ||
+             !Nrd.IsReady() || !ReSTIRGI.IsReady() || !Reflections.IsReady())) {
             CaptureState->Session.Cancel("diagnostico NRD indireto indisponivel");
             return;
         }
         if (CaptureState->Session.Active().ResetHistory)
             Settings().NotifyDeterministicCapture();
+        PrepareProbe();
+        if (!CaptureState->Session.SessionActive()) return;
         LogInfo("Captura: aquecendo " +
                 std::to_string(CaptureState->Session.Active().WarmupFrames) +
                 " frames renderizados");

@@ -21,9 +21,16 @@
 namespace Smile {
     struct FRendererIdentityTestAccess {
         static void CheckNrdCapturePayloads(Renderer& R,const FFrameCapture::FResult& Result) {
-            const u32 BytesPerPixel[]{4,4,4,8,8,8,8};
-            const char* Names[]{"mv","normal_roughness","viewz","diffuse_in","specular_in","diffuse_out","specular_out"};
-            for(u32 I=0;I<FNrdDenoiser::IO_COUNT;++I) {
+            const u32 BytesPerPixel[]{4,4,4,8,8,8,8,16,16,8,8,8,8};
+            const char* Names[]{"mv","normal_roughness","viewz","diffuse_in","specular_in","diffuse_out","specular_out",
+                "gi_reservoir0","gi_reservoir1","gi_raw","reflection_trace","reflection_raydata","reflection_raw"};
+            const auto& GI=R.ReSTIRGI;const auto& Spec=R.Reflections;
+            const u32 Parity=1u-GI.FrameParity;
+            ID3D12Resource* Producers[]{GI.Res0[Parity].Get(),GI.Res1[Parity].Get(),GI.GITexture.Get(),
+                Spec.Radiance.Get(),Spec.RayData.Get(),Spec.Resolved.Get()};
+            const D3D12_RESOURCE_STATES States[]{GI.Res0State[Parity],GI.Res1State[Parity],GI.GITextureState,
+                Spec.RadianceState,Spec.RayDataState,Spec.ResolvedState};
+            for(u32 I=0;I<FFrameCapture::kNrdSignalCount;++I) {
                 const auto& P=Result.NrdSignalPaths[I];
                 if(P.empty() || std::filesystem::path(P).filename().wstring().find(
                     std::filesystem::path(std::string("_nrd_")+Names[I]+".bin").wstring())==std::wstring::npos)
@@ -33,8 +40,9 @@ namespace Smile {
                 const auto Bytes=File.tellg();File.seekg(0);
                 std::vector<u8> Payload(static_cast<size_t>(Bytes));
                 File.read(reinterpret_cast<char*>(Payload.data()),static_cast<std::streamsize>(Payload.size()));
-                const auto& IO=R.Nrd.Io[I];
-                const auto Actual=ReadPixels(R,IO.Res.Get(),IO.State,BytesPerPixel[I]);
+                auto* Resource=I<7?R.Nrd.Io[I].Res.Get():Producers[I-7];
+                const auto State=I<7?R.Nrd.Io[I].State:States[I-7];
+                const auto Actual=ReadPixels(R,Resource,State,BytesPerPixel[I]);
                 if(!File || Payload!=Actual)throw std::runtime_error(std::string("NRD payload differs from exact capture frame: ")+Names[I]);
             }
         }
@@ -1481,6 +1489,22 @@ int wmain(int Argc, wchar_t** Argv) try {
         Frames(R,3);const auto Restored=FRendererIdentityTestAccess::NrdTiming(R);
         for(size_t J=0;J<Restored.size();++J) Require(Restored[J].Version>Previous[J].Version &&
             Restored[J].DeltaMs==0.0f,"NRD automatic timing was not restored after capture");
+        // Cover no warmup and odd warmup after a resize of the GI producer itself.
+        // Preparing at BeginSession would bind the wrong reservoir on an odd warmup.
+        const bool HalfWas=Settings.GetGIHalfRes();
+        for (u32 Warmup : {0u,9u}) {
+            Settings.SetGIHalfRes(Warmup==9);
+            Q.Label=Warmup?"producer_half_odd":"producer_full_zero";Q.WarmupFrames=Warmup;
+            Require(R.RequestCapture(Q),"producer capture refused");
+            FFrameCapture::FResult Probe;bool Done=false;
+            for(u32 I=0;I<32&&!Done;++I){Frames(R,1);Done=R.ConsumeCaptureResult(Probe);}
+            Require(Done&&Probe.Success,Probe.Error.empty()?"producer capture did not finish":Probe.Error.c_str());
+            Require(Probe.NrdSourceFrame+1==R.GetFrameIndex()&&Probe.NrdTemporalSample==Warmup,
+                "producer capture identifies the wrong PNG frame");
+            FRendererIdentityTestAccess::CheckNrdCapturePayloads(R,Probe);
+            Frames(R,1);
+        }
+        Settings.SetGIHalfRes(HalfWas);
         Settings.SetDenoiser(EDenoiser::None);
         Q.Label="reject_probe_without_nrd";Q.WarmupFrames=0;
         Require(R.RequestCapture(Q),"unsupported probe request was not queued for validation");

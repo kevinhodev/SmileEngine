@@ -757,6 +757,13 @@ namespace Smile {
                static_cast<UINT64>(FrameSlot) * sizeof(ReflectionConstants);
     }
 
+    std::array<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>,3>
+    FReflections::CaptureSources(bool NextTrace) const {
+        (void)NextTrace;
+        return {{{Radiance.Get(),RadianceState}, {RayData.Get(),RayDataState},
+                 {Resolved.Get(),ResolvedState}}};
+    }
+
     void FReflections::RecordTrace(ID3D12GraphicsCommandList* _CL, FTextureSRVHeap& _SRVHeap,
                                     FGpuProfiler* _Profiler) {
         if (!Ready) return;

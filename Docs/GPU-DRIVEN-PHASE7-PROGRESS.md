@@ -6,8 +6,11 @@ CPU também reprovou. O reset do DDGI agora iguala o agendamento entre braços, 
 a variação. Isolar cache e resposta DDGI não bastou; sem NRD, os três blocos passaram,
 com imagem mais ruidosa e alteração também do clamp do produtor. Isso não prova defeito
 no SDK. A sonda do mesmo frame (`1a5d5ee`) já encontrou variação nos sinais de entrada
-do NRD, com movimento/normal/profundidade idênticos. A próxima fronteira é o produtor
-desses sinais. Evidências e limites estão no fim deste documento.
+do NRD, com os guides empacotados de movimento/normal/profundidade idênticos. A sonda dos
+produtores (`6a83bc8`) estreitou a fronteira: direção/PDF e hit distance dos reflexos
+concordam na precisão armazenada, mas a radiância já varia no trace; os reservoirs GI
+também variam antes do pack. A próxima fronteira é a iluminação dos hits. Evidências e
+limites estão no fim deste documento.
 CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
@@ -2078,3 +2081,62 @@ Comandos na fonte isolada, usando executável/shaders do mesmo build:
 `py -X utf8 Tools/SmileMCP/scripts/compare-gpu-driven-phase7-nrd-signals.py <run.json>`.
 A sonda recusa combinação com cache-off, terminator-off ou nrd-off. O diagnóstico não
 altera bake OMM, arquivos de cena ou as alterações DI paralelas de Fable.
+
+
+### Fronteira dos produtores — 2026-11-10
+
+`6a83bc8` amplia a sonda para schema 2: reservoirs 0/1 e saída crua do ReSTIR GI;
+radiância e direção/PDF half-res dos reflexos; saída full-res após resolve/mirror.
+Nenhuma shader, qualidade ou algoritmo de iluminação mudou. A preparação agora ocorre
+antes do BeginFrame do Shoot, selecionando a paridade que o trace vai escrever. Guardar
+a fonte no início do warmup copiaria o reservoir errado em aquecimentos ímpares.
+As cópias voltam aos estados rastreados e seguem opt-in apenas na captura offline.
+
+**Validação:** build Release completo e **74/74**, build do teste de integração Debug e
+**2/2** (fixture + renderer). A leitura de volta compara os 13 arquivos com as fontes GPU
+conferidas por acesso independente dos helpers de captura. Cobre aquecimentos 8, 0 e 9,
+641×361 e GI full/half-res, incluindo padding e ceil das dimensões ímpares. Três regressões
+injetadas e restauradas reprovaram: paridade anterior, papéis dos reservoirs invertidos,
+e ausência dos produtores. A implementação restaurada passou. Os testes CPU do leitor
+cobrem schema 1/2 válidos, full/half-res, sete entradas inválidas e componentes do reservoir
+separados (3 testes, com subcasos); um artefato real schema 1 histórico também foi aceito.
+
+**Coleta predeclarada única**, build limpo `6a83bc8`, sem build/teste/editor concorrente:
+`build/p7-upstream/2026-11-11T01-48-00-779Z-cpu-nrd-probe/`. O nome é UTC; a sessão ocorreu
+em 10/11, 22:48–22:49, São Paulo. Foram três blocos CPU Emerald, 1.440 pares de frames,
+12 PNGs e **156 binários / 1.093.248.000 bytes**. Todos os settings normais de GI/cache/
+reflexos/NRD ficaram ativos, CSM CPU em todos os braços, warmup 128 e 120 amostras por braço.
+O PNG passou nos três blocos; isso não substitui os controles normais vermelhos anteriores
+nem demonstra neutralidade da instrumentação. Não usar esta rodada para promover custo.
+
+Nos 18 pares, os parâmetros registrados do NRD e seus guides de movimento,
+normal/roughness e viewZ concordam. Isso não prova igualdade de cada entrada geométrica
+não observada: normal empacotada e direção float16 têm precisão limitada.
+
+- `reflection_raydata` (direção/PDF) é bit a bit idêntico em todos os pares. O hit distance
+  em alpha de `reflection_trace` e `reflection_raw` também é idêntico. Porém RGB já muda
+  no trace half-res: 13,3155–13,6190% dos pixels têm algum bit diferente. O erro absoluto
+  médio RGB é 0,0001149–0,0001782. A diferença antecede resolve/mirror e denoiser.
+- `gi_reservoir0` já difere em 25,5475–27,1669% dos pixels. A maior parte é o peso W;
+  cada componente da posição secundária muda em cerca de 0,0855–0,1292%.
+  Em `gi_reservoir1`, a radiância empacotada muda em 15,1231–15,9242%, M/idade em
+  0,1009–0,1629%, e a normal primária empacotada permanece igual. Esses reservoirs
+  foram escritos no trace/temporal e são somente lidos pelo spatial.
+- `gi_raw` já difere em 26,5669–28,3191%; `reflection_raw`, 14,7757–15,1977%.
+  **Em cada uma das 12 capturas**, RGB e alpha dessas duas saídas são numericamente
+  iguais aos seus inputs empacotados NRD. O relatório observa essa igualdade sem
+  transcrever o sanitize/clamp do SDK. Não apareceu diferença nova no pack desta coleta.
+- Não houve valores não finitos. Percentual de bits HDR alterados não é percentual de
+  erro visível no PNG; não comparar esses números ao limiar `pixelsAbove5Percent`.
+
+A análise por componente está versionada em `cbd56e5`; o JSON registra o SHA256 do script.
+A hipótese ficou mais específica: **radiância atribuída aos hits e reuso do GI**, e não
+uma direção/PDF diferente no buffer de reflexos nem o pack introduzindo a variação.
+Ainda não identifica qual termo de iluminação a produz, não exclui diferenças abaixo da
+precisão observada e não inocenta amplificação temporal. Próximo teste: separar direta,
+cache e fallback na iluminação do mesmo hit antes de alterar qualquer algoritmo.
+
+O comando continua `--cpu-control --nrd-probe --scene emerald`, agora com
+`--out-root D:/Engines/SmileEngine/build/p7-upstream`, seguido dos comparadores de cor e
+de sinais. A Fase 7 segue não promovida e CSM CPU continua padrão. Alterações DI paralelas
+permanecem fora do build e do commit; nenhum processo de benchmark ficou aberto.

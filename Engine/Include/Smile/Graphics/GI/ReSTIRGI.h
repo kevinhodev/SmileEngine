@@ -13,6 +13,8 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <cstddef>
+#include <array>
+#include <utility>
 
 namespace Smile {
     class FGpuProfiler;
@@ -128,6 +130,11 @@ namespace Smile {
         void RecordTrace(ID3D12GraphicsCommandList* CL, FTextureSRVHeap& SRVHeap,
                          FGpuProfiler* Profiler = nullptr);
 
+        // Diagnostic snapshots only. NextTrace selects the upcoming GI reservoir parity;
+        // false returns this frame's completed outputs. The pass owns the resources.
+        std::array<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>,3>
+            CaptureSources(bool NextTrace = false) const;
+
         // kInvalidSlot seleciona a PSO normal, sem instrumentação.
         void SetTimerSlot(u32 Slot) { TimerSlot = Slot; }
         void SetDebugExecutionEnabled(bool V) { DebugExecutionEnabled = V; }
@@ -213,6 +220,7 @@ namespace Smile {
         bool GetJacobianKillBackface() const { return JacobianKillBackface; }
 
     private:
+        friend struct FRendererIdentityTestAccess;
         void CreatePipelines(ID3D12Device* Device); // Initialize e OnRecreatePipelines
         void ReleaseResize(FTextureSRVHeap& SRVHeap);
         void CreateConstantBuffer(ID3D12Device* Device);
