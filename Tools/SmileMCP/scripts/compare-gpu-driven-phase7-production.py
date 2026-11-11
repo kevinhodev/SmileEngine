@@ -29,6 +29,8 @@ def analyze_scene(directory,expected_build=None):
     require(type(cache_allowed) is bool and (cache_allowed or control),"invalid radiance cache isolation")
     ddgi_off=meta.get("ddgiTerminatorOff",False)
     require(type(ddgi_off) is bool and (not ddgi_off or (control and not cache_allowed)),"invalid DDGI terminator isolation")
+    nrd_allowed=meta.get("nrdAllowed",True)
+    require(type(nrd_allowed) is bool and (nrd_allowed or ddgi_off),"invalid NRD isolation")
     require(isinstance(control,bool) and not (control and smoke),"invalid experiment mode")
     arm_names=("cpu_a","cpu_b","cpu_c","cpu_d") if control else ARMS
     ref_a,test_a,ref_b,test_b=arm_names
@@ -139,7 +141,7 @@ def analyze_scene(directory,expected_build=None):
             ref={k:manifests[ref_a][k] for k in invariants}
             require(ref["build"]==meta["build"] and ref["preset"]=="gameplay" and ref["historyReset"] and
                     ref["temporalSampleIndex"]==128 and ref["taa"] is False,"capture changed rendering regime")
-            require(ref["denoiser"]==("NRD" if regime=="raster_gi" else "None") and
+            require(ref["denoiser"]==("NRD" if regime=="raster_gi" and nrd_allowed else "None") and
                     ref["useGI"]==(regime=="raster_gi") and ref["restirDI"] is False,"capture lighting differs from measured regime")
             require(ref["cacheUpdate"]==(regime=="raster_gi" and cache_allowed) and
                     ref["cacheQuery"]==(regime=="raster_gi" and cache_allowed),

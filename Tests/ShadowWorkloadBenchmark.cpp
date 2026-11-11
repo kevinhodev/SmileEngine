@@ -46,7 +46,7 @@ namespace {
         u32 CpuDynamicDraws=0, GpuDynamicLast=0;
         bool Matched=false; double GpuFrame=0, Csm=0, Stream=0, Raster=0, Gi=0, Reflections=0;
     };
-    void CollectGpu(Renderer& R, std::vector<FRow>& Rows) {
+    void CollectGpu(Renderer& R, std::vector<FRow>& Rows, bool Nrd) {
         const auto& P=R.GetGpuProfiler();
         const auto It=std::find_if(Rows.begin(),Rows.end(),[&](const auto& Row) {
             return Row.Cpu.SourceFrameIndex==P.ResultsFrameIndex(); });
@@ -59,7 +59,7 @@ namespace {
             if(Name.starts_with("CSM stream ")) It->Stream+=S.RawMilliseconds;
             if(Name.starts_with("CSM raster ")) It->Raster+=S.RawMilliseconds;
             if(Name=="ReSTIR GI") It->Gi+=S.RawMilliseconds;
-            if(Name=="Reflexos (trace)") It->Reflections+=S.RawMilliseconds;
+            if(Name==(Nrd?"Reflexos (trace)":"Reflexos (composite)")) It->Reflections+=S.RawMilliseconds;
         }
         Require(Parents==1 && Frames==1,"GPU parent scopes missing or duplicated");
         Require(It->GpuFrame>0 && It->Csm>=0 && It->Stream+It->Raster<=It->Csm+0.001,
@@ -90,10 +90,11 @@ namespace {
 int wmain(int Argc,wchar_t** Argv) try {
     Require(Argc==8 || (Argc==9 && (std::wstring_view(Argv[8])==L"--smoke" ||
         std::wstring_view(Argv[8])==L"--cpu-control" || std::wstring_view(Argv[8])==L"--cpu-control-no-cache" ||
-        std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi")),
-        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi]");
+        std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi" || std::wstring_view(Argv[8])==L"--cpu-control-no-nrd")),
+        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd]");
     const bool Smoke=Argc==9 && std::wstring_view(Argv[8])==L"--smoke";
-    const bool NoDdgi=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi";
+    const bool NoNrd=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-nrd";
+    const bool NoDdgi=NoNrd || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi");
     const bool NoCache=NoDdgi || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-cache");
     const bool CpuControl=NoCache || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control");
     FKeepAwake Awake;
@@ -153,6 +154,7 @@ int wmain(int Argc,wchar_t** Argv) try {
          << ",\"captureResetContract\":2"
          << ",\"radianceCacheAllowed\":" << (NoCache?"false":"true")
          << ",\"ddgiTerminatorOff\":" << (NoDdgi?"true":"false")
+         << ",\"nrdAllowed\":" << (NoNrd?"false":"true")
          << ",\"simulationHz\":60,\"dayLengthSeconds\":600,\"gpuShadowSourceSharing\":false,\"smoke\":" << (Smoke?"true":"false")
          << ",\"camera\":[" << Base.X << ',' << Base.Y << ',' << Base.Z << ',' << Pitch << ',' << Yaw
          << "],\"movers\":[";
@@ -180,7 +182,7 @@ int wmain(int Argc,wchar_t** Argv) try {
         S.SetUseGI(Lighting); S.SetUseReSTIRGI(Lighting); S.SetUseReflections(Lighting);
         S.SetUseAO(Lighting); S.SetRadianceCacheEnabled(Lighting&&!NoCache); S.SetRadianceCacheQuery(Lighting&&!NoCache);
         S.SetIndirectPrimary(Lighting?EIndirectPrimary::ReSTIR_SHaRC:EIndirectPrimary::Off);
-        S.SetDenoiser(Lighting?EDenoiser::NRD:EDenoiser::None);
+        S.SetDenoiser(Lighting&&!NoNrd?EDenoiser::NRD:EDenoiser::None);
         S.SetGIMeasureTerminatorOff(NoDdgi);
         for(const auto& Case:Cases) {
             if(CpuControl && std::string_view(Case.Name)!="combined") continue;
@@ -240,7 +242,7 @@ int wmain(int Argc,wchar_t** Argv) try {
                     Require(Row.Cpu.GpuIndirectMainViewActive && Row.Cpu.GpuIndirectStatus==1 &&
                         Row.Cpu.GpuIndirectGpuReason==0,"main-view baseline changed during measurement");
                     Require(S.GetUseGI()==Lighting && S.GetUseReflections()==Lighting &&
-                        S.GetDenoiser()==(Lighting?EDenoiser::NRD:EDenoiser::None),
+                        S.GetDenoiser()==(Lighting&&!NoNrd?EDenoiser::NRD:EDenoiser::None),
                         "lighting regime changed during measurement");
                     Require(S.GetRadianceCacheEnabled()==(Lighting&&!NoCache) &&
                         S.GetRadianceCacheQuery()==(Lighting&&!NoCache),"radiance cache isolation changed during measurement");
@@ -250,11 +252,11 @@ int wmain(int Argc,wchar_t** Argv) try {
                         "native resolution or jitter regime changed during measurement");
                     if(Indirect) Require(Row.Cpu.GpuSunLastReason==0 && Row.Cpu.GpuSunReason==0 &&
                         Row.Cpu.GpuSunFullListBuilds==0,"indirect CSM rejected a representative frame");
-                    Rows.push_back(Row); CollectGpu(R,Rows);
+                    Rows.push_back(Row); CollectGpu(R,Rows,Lighting&&!NoNrd);
                 }
                 // Drain profiler latency with the final pose; never join CPU frame F to GPU F-2.
                 for(u32 I=0;I<8 && !std::all_of(Rows.begin(),Rows.end(),[](const auto& X){return X.Matched;});++I) {
-                    Frame(R); CollectGpu(R,Rows);
+                    Frame(R); CollectGpu(R,Rows,Lighting&&!NoNrd);
                 }
                 for(const auto& X:Rows) {
                     Require(X.Matched,"GPU timestamp frame was lost");

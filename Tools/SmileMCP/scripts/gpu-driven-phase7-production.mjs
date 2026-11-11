@@ -10,9 +10,11 @@ const smoke=process.argv.includes("--smoke");
 const cpuControl=process.argv.includes("--cpu-control");
 const cacheOff=process.argv.includes("--cache-off");
 const ddgiOff=process.argv.includes("--ddgi-terminator-off");
+const nrdOff=process.argv.includes("--nrd-off");
 if(smoke&&cpuControl)throw new Error("--smoke and --cpu-control are mutually exclusive");
 if(cacheOff&&!cpuControl)throw new Error("--cache-off requires --cpu-control");
 if(ddgiOff&&(!cpuControl||!cacheOff))throw new Error("--ddgi-terminator-off requires --cpu-control --cache-off");
+if(nrdOff&&!ddgiOff)throw new Error("--nrd-off requires --ddgi-terminator-off");
 const option=process.argv.indexOf("--scene"),selection=option<0?null:process.argv[option+1];
 const selectedScenes=[
   {key:"bistro",path:"Assets/Scenes/Bistro/BistroExterior.sscene"},
@@ -20,7 +22,7 @@ const selectedScenes=[
 ].filter(s=>!selection||s.key===selection);
 if(!selectedScenes.length)throw new Error("--scene must be bistro or emerald");
 // Predeclared three independent four-capture blocks. Keep every outcome, including failures.
-const scenes=cpuControl?selectedScenes.flatMap(s=>[0,1,2].map(repeat=>({...s,key:s.key+(ddgiOff?"_cpu_no_ddgi_":cacheOff?"_cpu_no_cache_":"_cpu_control_")+repeat,repeat}))):selectedScenes;
+const scenes=cpuControl?selectedScenes.flatMap(s=>[0,1,2].map(repeat=>({...s,key:s.key+(nrdOff?"_cpu_no_nrd_":ddgiOff?"_cpu_no_ddgi_":cacheOff?"_cpu_no_cache_":"_cpu_control_")+repeat,repeat}))):selectedScenes;
 const active=execFileSync("powershell.exe",["-NoProfile","-Command",
   "@(Get-Process SmileEditor,SmileShadowWorkloadBenchmark -ErrorAction SilentlyContinue).Count"],{encoding:"utf8"}).trim();
 if(active!=="0")throw new Error("An editor or shadow workload benchmark is running; preserve the user's session");
@@ -33,10 +35,10 @@ if(outputOption>=0&&(!process.argv[outputOption+1]||process.argv[outputOption+1]
 const outputRoot=outputOption<0?path.join(root,"build/bin/Release/Captures/Validation/phase7-production"):
   path.resolve(process.argv[outputOption+1]);
 const out=path.join(outputRoot,
-  new Date().toISOString().replaceAll(":","-").replaceAll(".","-")+(smoke?"-smoke":ddgiOff?"-cpu-no-ddgi":cacheOff?"-cpu-no-cache":cpuControl?"-cpu-control":""));
+  new Date().toISOString().replaceAll(":","-").replaceAll(".","-")+(smoke?"-smoke":nrdOff?"-cpu-no-nrd":ddgiOff?"-cpu-no-ddgi":cacheOff?"-cpu-no-cache":cpuControl?"-cpu-control":""));
 await make(out,{recursive:true});
 const report={schema:1,build:git("rev-parse","--short","HEAD"),startedAt:new Date().toISOString(),
-  experiment:ddgiOff?"same-path-cpu-control-no-ddgi":cacheOff?"same-path-cpu-control-no-cache":cpuControl?"same-path-cpu-control":"representative-ab",controlRepeats:cpuControl?3:0,smoke,scenes:[]};
+  experiment:nrdOff?"same-path-cpu-control-no-nrd":ddgiOff?"same-path-cpu-control-no-ddgi":cacheOff?"same-path-cpu-control-no-cache":cpuControl?"same-path-cpu-control":"representative-ab",controlRepeats:cpuControl?3:0,smoke,scenes:[]};
 try{
   for(const scene of scenes){
     const dir=path.join(out,scene.key);await make(dir,{recursive:true});
@@ -45,7 +47,7 @@ try{
     if(!camera)throw new Error("authored bookmark 1 missing");
     const entry={...scene,dir,camera};report.scenes.push(entry);
     const args=[path.join(root,scene.path),dir,...["posX","posY","posZ","pitch","yaw"].map(k=>String(camera[k])),
-      ...(smoke?["--smoke"]:ddgiOff?["--cpu-control-no-ddgi"]:cacheOff?["--cpu-control-no-cache"]:cpuControl?["--cpu-control"]:[])];
+      ...(smoke?["--smoke"]:nrdOff?["--cpu-control-no-nrd"]:ddgiOff?["--cpu-control-no-ddgi"]:cacheOff?["--cpu-control-no-cache"]:cpuControl?["--cpu-control"]:[])];
     const log=createWriteStream(path.join(dir,"process.log"));
     await new Promise((resolve,reject)=>{
       const proc=spawn(path.join(root,"build/bin/Release/SmileShadowWorkloadBenchmark.exe"),args,
@@ -63,6 +65,7 @@ try{
     if(!smoke&&meta.build!==report.build)throw new Error("stale/dirty executable: "+meta.build+" versus "+report.build);
     if(meta.radianceCacheAllowed!==!cacheOff)throw new Error("native radiance cache policy differs from experiment");
     if(meta.ddgiTerminatorOff!==ddgiOff)throw new Error("native DDGI terminator policy differs from experiment");
+    if(meta.nrdAllowed!==!nrdOff)throw new Error("native NRD policy differs from experiment");
     entry.passed=true;
   }
   report.passed=true;
