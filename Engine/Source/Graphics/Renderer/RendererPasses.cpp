@@ -720,8 +720,13 @@ namespace Smile {
             if (Modes.NrdIndirectMode) {
                 if (Modes.ReflectionsActive) {
                     FGpuScope Scope(Backend->DirectProfiler, CommandList, "Reflexos (trace)");
-                    Reflections.RecordTrace(CommandList, Backend->SRVHeap, &Backend->DirectProfiler);
+                    Reflections.RecordTrace(CommandList, Backend->SRVHeap, &Backend->DirectProfiler,
+                        CaptureState->Session.WantsNrdDiagnostics());
                     if (CaptureState->Session.WantsNrdDiagnostics()) {
+                        const auto Terms=Reflections.CaptureHitTermSources();
+                        for(u32 I=0;I<Terms.size();++I)
+                            CaptureState->Session.RecordNrdSignal(CommandList,13+I,Terms[I].first,Terms[I].second,
+                                FrameState->FrameIndex,FrameState->TemporalSampleIndex);
                         const auto Sources = Reflections.CaptureSources();
                         for (u32 I=0;I<Sources.size();++I)
                             CaptureState->Session.RecordNrdSignal(CommandList,10+I,Sources[I].first,Sources[I].second,

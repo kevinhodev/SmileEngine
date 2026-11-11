@@ -1795,7 +1795,10 @@ comportamento conservador.
 > produtor dos sinais indiretos, sem atribuir causa ao SDK. `6a83bc8` observou esses produtores:
 > raios/hit distance dos reflexos concordam na precisão armazenada, mas a radiância já muda
 > no trace e os reservoirs GI também mudam. O pack preservou os valores nos 12 braços.
-> Próxima fronteira: termos de iluminação do mesmo hit. Custo global e promoção seguem
+> `638e87c` separou esses termos: direta e fonte idênticas nos 18 pares; a maior variação
+> vem do fallback DDGI, com resposta do cache também variável em magnitude bem menor.
+> Dois blocos PNG passaram e o terceiro reprovou, preservado. Próxima prova: estado do
+> volume e conjuntos de probes efetivamente selecionados durante o warmup. Custo global e promoção seguem
 > abertos; todos os experimentos, inclusive vermelhos, estão preservados no progresso.
 
 ### Objetivo

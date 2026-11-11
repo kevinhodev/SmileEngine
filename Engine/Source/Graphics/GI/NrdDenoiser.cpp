@@ -401,10 +401,10 @@ namespace Smile {
     }
 
     bool FNrdDenoiser::PrepareCaptureDiagnostics(FFrameCapture& Capture,
-        const std::array<ID3D12Resource*,6>& ProducerSources) {
+        const std::array<ID3D12Resource*,9>& ProducerSources) {
         if (!Ready || SignalProfile != ESignalProfile::Indirect) return false;
         static_assert(IO_COUNT == FFrameCapture::kNrdIoSignalCount);
-        static_assert(IO_COUNT + 6 == FFrameCapture::kNrdSignalCount);
+        static_assert(IO_COUNT + 9 == FFrameCapture::kNrdSignalCount);
         std::array<ID3D12Resource*, FFrameCapture::kNrdSignalCount> Sources{};
         for (u32 I=0;I<IO_COUNT;++I) Sources[I]=Io[I].Res.Get();
         for (u32 I=0;I<ProducerSources.size();++I) Sources[IO_COUNT+I]=ProducerSources[I];

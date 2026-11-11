@@ -23,11 +23,52 @@ PRODUCERS = {"gi_reservoir0": (2, "<f4", 4), "gi_reservoir1": (3, "<u4", 4),
              "reflection_raydata": (10, "<f2", 4), "reflection_raw": (10, "<f2", 4)}
 
 
+HIT_TERMS = {"reflection_direct": (2,"<f4",4), "reflection_fallback": (2,"<f4",4),
+             "reflection_terminal": (2,"<f4",4)}
+
+
+def hit_terms(textures):
+    direct=textures["reflection_direct"][1]
+    fallback=textures["reflection_fallback"][1]
+    terminal=textures["reflection_terminal"][1]
+    raw=textures["reflection_trace"][1][...,:3]
+    tags=direct[...,3]
+    require(np.isfinite(tags).all() and np.all((tags>=0)&(tags<=6)&(tags==np.floor(tags))), "invalid hit source tag")
+    terminal_only=np.isin(tags,[0,4,6])
+    require(np.all(direct[...,:3][terminal_only]==0) and np.all(fallback[...,:3][terminal_only]==0),
+            "terminal source also claims explicit direct/fallback lighting")
+    require(np.all(terminal[...,:3][tags==6]==0), "inactive trace has terminal radiance")
+    total=direct[...,:3]+fallback[...,:3]+terminal[...,:3]
+    require(np.isfinite(total).all() and np.isfinite(raw).all(), "nonfinite hit term reconstruction")
+    # Terms remain float32; the actual trace result was stored as float16. Permit its rounding.
+    require(np.all(np.abs(total-raw)<=np.abs(raw)*0.001+0.000001), "hit terms do not reconstruct trace radiance")
+    return {"reconstructsTraceWithinFp16Rounding": True,
+            "sourcePixels": {str(i):int(np.sum(tags==i)) for i in range(7)}}
+
+
+def compare_hit_terms(a, b):
+    tags_a=a["reflection_direct"][1][...,3]
+    tags_b=b["reflection_direct"][1][...,3]
+    result={"sourceChangedPixelsPercent":float(np.mean(tags_a!=tags_b)*100),"stableSource":{}}
+    for source,name in enumerate(("cache","ddgi","environment","zero","sky","killed","inactive")):
+        mask=(tags_a==source)&(tags_b==source)
+        count=int(mask.sum())
+        terms={}
+        for role in HIT_TERMS:
+            raw_a,va=a[role];raw_b,vb=b[role]
+            changed=np.any(raw_a[...,:12]!=raw_b[...,:12],axis=-1)
+            delta=np.abs(va[...,:3]-vb[...,:3])
+            terms[role]={"rgbChangedPixelsPercent":float(changed[mask].mean()*100) if count else None,
+                         "meanAbsRgb":float(delta[mask].mean()) if count else None}
+        result["stableSource"][name]={"pixels":count,"terms":terms}
+    return result
+
+
 def load_signals(manifest_path, expected_build):
     m = json.loads(manifest_path.read_text(encoding="utf8"))
     require(m["build"] == expected_build and m["indirectDenoiserEffective"] == "NRD", "wrong NRD capture build/backend")
     p = m["nrdIndirectSignals"]
-    require(p["schema"] in (1, 2) and p["profile"] == "indirect" and p["endianness"] == "little", "unknown NRD signal schema/profile")
+    require(p["schema"] in (1, 2, 3) and p["profile"] == "indirect" and p["endianness"] == "little", "unknown NRD signal schema/profile")
     require(p["sourceFrame"] == m["frameIndex"] and p["temporalSample"] == m["temporalSampleIndex"],
             "NRD IO and PNG do not identify the same frame")
     c = p["common"]
@@ -35,7 +76,8 @@ def load_signals(manifest_path, expected_build):
             "NRD common settings identify another sample or resolution")
     require(len(c["values"]) == 72 and np.isfinite(c["values"]).all() and abs(c["values"][71] - 1000 / 60) < 0.0001,
             "NRD common settings have invalid layout or capture timestep")
-    formats = FORMATS | PRODUCERS if p["schema"] == 2 else FORMATS
+    formats = FORMATS | PRODUCERS if p["schema"] >= 2 else FORMATS
+    if p["schema"] == 3: formats |= HIT_TERMS
     require(len(p["signals"]) == len(formats) and {s["name"] for s in p["signals"]} == set(formats),
             "missing/duplicate NRD signal")
     signals = {}
@@ -43,7 +85,7 @@ def load_signals(manifest_path, expected_build):
         name = s["name"]
         fmt, dtype, channels = formats[name]
         w, h = s["width"], s["height"]
-        half = name in ("reflection_trace", "reflection_raydata") or (
+        half = name in ("reflection_trace", "reflection_raydata", *HIT_TERMS) or (
             name in ("gi_reservoir0", "gi_reservoir1") and m["restirGIHalfResEffective"])
         expected_extent = ((c["width"] + 1) // 2, (c["height"] + 1) // 2) if half else (c["width"], c["height"])
         require((w, h) == expected_extent and s["format"] == fmt, "wrong NRD signal format or extent")
@@ -115,13 +157,15 @@ def main(path):
                 "inputDifferenceAlreadyPresent": not inputs_equal,
                 "identicalInputsDifferentOutputs": inputs_equal and not outputs_equal,
                 "signals": metrics}
-            if pa["schema"] == 2:
+            if pa["schema"] >= 2:
                 comparisons[a + "/" + b]["producerDifferenceAlreadyPresent"] = any(
                     not metrics[name]["bitIdentical"] for name in PRODUCERS)
+            if pa["schema"] == 3:
+                comparisons[a + "/" + b]["hitTerms"] = compare_hit_terms(sa,sb)
             print(s["key"], a, b, "common", common_equal, "inputs", inputs_equal, "outputs", outputs_equal)
         packing = {}
         for arm, (_, probe, textures) in data.items():
-            if probe["schema"] != 2:
+            if probe["schema"] < 2:
                 continue
             packing[arm] = {}
             for raw, packed in (("gi_raw", "diffuse_in"), ("reflection_raw", "specular_in")):
@@ -131,7 +175,9 @@ def main(path):
                 packing[arm][raw] = {"rgbNumericallyEqualToPacked": bool(np.array_equal(a[..., :3], b[..., :3])),
                     "alphaNumericallyEqualToPacked": bool(np.array_equal(a[..., 3], b[..., 3]))}
         result["scenes"][s["key"]] = {"imageGatePassed": baseline["imageGatePassed"], "pairs": comparisons,
-                                     "rawVersusPacked": packing}
+                                     "rawVersusPacked": packing,
+                                     "hitTerms": {arm:hit_terms(textures) for arm,(_,probe,textures) in data.items()
+                                                  if probe["schema"] == 3}}
     destination = path.with_name("nrd-signals-compared.json")
     destination.write_text(json.dumps(result, indent=2), encoding="utf8")
     print(destination)

@@ -96,6 +96,11 @@ SamplerState LinearWrap  : register(s1);
 
 #include "../GI/HitShading.hlsli" 
 #include "ReflectionMotion.hlsli"
+#if defined(SMILE_CAPTURE_HIT_TERMS)
+RWTexture2D<float4> RWCaptureDirect : register(u3);   // alpha = RC_SRC_* tag
+RWTexture2D<float4> RWCaptureFallback : register(u4); // BRDF-composed fallback
+RWTexture2D<float4> RWCaptureTerminal : register(u5); // cache return, emissive, or sky
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 DTid : SV_DispatchThreadID) {
@@ -215,12 +220,21 @@ void main(uint3 DTid : SV_DispatchThreadID) {
                                             SMILE_RNG_REFL_GLOSSY + 137u);
         } else {
             outRadiance = ShadeSky(R, sunDir, P.SkyIntensity, P);
+#if defined(SMILE_CAPTURE_HIT_TERMS)
+            CaptureHitTerminal = outRadiance;
+            CaptureHitSource = RC_SRC_SKY;
+#endif
         }
     }
 
     RWReflection[halfPx] = float4(outRadiance, outHitDist);
     RWRayData[halfPx]    = outRay;
     RWGlossyMotion[halfPx] = outMotion;
+#if defined(SMILE_CAPTURE_HIT_TERMS)
+    RWCaptureDirect[halfPx] = float4(CaptureHitDirect, (float)CaptureHitSource);
+    RWCaptureFallback[halfPx] = float4(CaptureHitFallback, 0);
+    RWCaptureTerminal[halfPx] = float4(CaptureHitTerminal, 0);
+#endif
 
     SMILE_TIMER_END(timerStart, halfPx, DebugParams.w)
 }

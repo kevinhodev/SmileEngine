@@ -34,6 +34,7 @@ namespace Smile {
     }
 
     void FReflections::RecreatePipelines(ID3D12Device* _Device) {
+        HitTermsPSO = {}; // lazily recreate the diagnostic variant after shader reload
         TraceDerivedPSO.Initialize(_Device, "ReflectionTraceDerived.cs_6_9.cso", 18, 3, true);
         TraceMirrorDerivedPSO.Initialize(
             _Device, "ReflectionTraceMirrorDerived.cs_6_9.cso", 18, 2, true);
@@ -257,6 +258,7 @@ namespace Smile {
 
     void FReflections::ReleaseResize(FTextureSRVHeap& _SRVHeap) {
         ReleaseLocalDenoiserResources(_SRVHeap);
+        ReleaseHitTerms(_SRVHeap);
         auto Free = [&](u32& Slot, u32 Count) {
             if (Slot != kInvalidSlot) { _SRVHeap.Free(Slot, Count); Slot = kInvalidSlot; }
         };
@@ -764,8 +766,45 @@ namespace Smile {
                  {Resolved.Get(),ResolvedState}}};
     }
 
+    bool FReflections::PrepareHitTerms(ID3D12Device* Device, FTextureSRVHeap& Heap) {
+        if (!Ready || !Device) return false;
+        if (HitTermsTable != kInvalidSlot && HitTermsPSO.GetPSO()) return true;
+        std::array<ComPtr<ID3D12Resource>,3> New;
+        u32 Table = kInvalidSlot;
+        try {
+            if (!HitTermsPSO.GetPSO())
+                HitTermsPSO.Initialize(Device,"ReflectionTraceHitTermsDerived.cs_6_9.cso",18,6,true);
+            for (auto& R : New) R=CreateUAVTex2D(Device,HalfWidth,HalfHeight,
+                DXGI_FORMAT_R32G32B32A32_FLOAT,"Reflection capture hit terms");
+            Table=Heap.Allocate(6);
+            Device->CopyDescriptorsSimple(3,Heap.CpuHandle(Table),Heap.CpuHandleStaging(TraceUAVTable),
+                                          D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            D3D12_UNORDERED_ACCESS_VIEW_DESC U{};U.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
+            U.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
+            for(u32 I=0;I<3;++I) Heap.CreateUAV(Device,New[I].Get(),U,Table+3+I);
+        } catch (const std::exception& E) {
+            if(Table!=kInvalidSlot) Heap.Free(Table,6);
+            LogError(std::string("Capture hit terms: ")+E.what());return false;
+        }
+        // No old diagnostic dispatch is in flight: called only on a new Shoot before BeginFrame.
+        ReleaseHitTerms(Heap);
+        HitTerms=std::move(New);HitTermsTable=Table;
+        HitTermStates.fill(D3D12_RESOURCE_STATE_COMMON);return true;
+    }
+
+    void FReflections::ReleaseHitTerms(FTextureSRVHeap& Heap) {
+        if(HitTermsTable!=kInvalidSlot) Heap.Free(HitTermsTable,6);
+        HitTermsTable=kInvalidSlot;HitTerms={};HitTermStates.fill(D3D12_RESOURCE_STATE_COMMON);
+    }
+
+    std::array<std::pair<ID3D12Resource*,D3D12_RESOURCE_STATES>,3>
+    FReflections::CaptureHitTermSources() const {
+        return {{{HitTerms[0].Get(),HitTermStates[0]}, {HitTerms[1].Get(),HitTermStates[1]},
+                 {HitTerms[2].Get(),HitTermStates[2]}}};
+    }
+
     void FReflections::RecordTrace(ID3D12GraphicsCommandList* _CL, FTextureSRVHeap& _SRVHeap,
-                                    FGpuProfiler* _Profiler) {
+                                    FGpuProfiler* _Profiler, bool CaptureHitTerms) {
         if (!Ready) return;
         const u32 HGX = (HalfWidth + 7) / 8, HGY = (HalfHeight + 7) / 8; 
         const u32 FGX = (Width + 7) / 8,     FGY = (Height + 7) / 8;     
@@ -774,12 +813,15 @@ namespace Smile {
         Transition(_CL, Radiance.Get(), RadianceState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Transition(_CL, RayData.Get(),  RayDataState,  D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         Transition(_CL, RayMotion.Get(), RayMotionState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        const bool Timed = TraceTimed && TimerSlot != kInvalidSlot;
+        const bool Probe = CaptureHitTerms && HitTermsTable!=kInvalidSlot && HitTermsPSO.GetPSO();
+        if(Probe) for(u32 I=0;I<3;++I)
+            Transition(_CL,HitTerms[I].Get(),HitTermStates[I],D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const bool Timed = !Probe && TraceTimed && TimerSlot != kInvalidSlot;
         const bool TimedDerived = Timed && TracePSOTimedDerived.GetPSO() != nullptr;
-        (TimedDerived ? TracePSOTimedDerived : TraceDerivedPSO).Bind(_CL);
+        (Probe ? HitTermsPSO : TimedDerived ? TracePSOTimedDerived : TraceDerivedPSO).Bind(_CL);
         _CL->SetComputeRootConstantBufferView(0, CBAddr());
         _CL->SetComputeRootDescriptorTable(1, _SRVHeap.GpuHandle(TraceTable[FrameSlot]));
-        _CL->SetComputeRootDescriptorTable(2, _SRVHeap.GpuHandle(TraceUAVTable));
+        _CL->SetComputeRootDescriptorTable(2, _SRVHeap.GpuHandle(Probe ? HitTermsTable : TraceUAVTable));
         // O UAV falso da extensao: o driver troca o acesso, mas a tabela precisa estar setada.
         if (Timed)
             _CL->SetComputeRootDescriptorTable(FComputePipeline::kNvApiRootParam,

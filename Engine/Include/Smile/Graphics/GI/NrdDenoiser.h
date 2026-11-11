@@ -44,7 +44,7 @@ namespace Smile {
                       FFrameCapture* Capture);
 
         bool PrepareCaptureDiagnostics(FFrameCapture& Capture,
-            const std::array<ID3D12Resource*,6>& ProducerSources);
+            const std::array<ID3D12Resource*,9>& ProducerSources);
         void RecordCaptureDiagnostics(FFrameCapture& Capture, ID3D12GraphicsCommandList* CommandList,
                                       bool Outputs, u32 SourceFrame, u32 TemporalSample);
 

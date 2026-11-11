@@ -17,19 +17,25 @@
 #include <array>
 #include <string_view>
 #include <fstream>
+#include <cmath>
 
 namespace Smile {
     struct FRendererIdentityTestAccess {
         static void CheckNrdCapturePayloads(Renderer& R,const FFrameCapture::FResult& Result) {
-            const u32 BytesPerPixel[]{4,4,4,8,8,8,8,16,16,8,8,8,8};
+            const u32 BytesPerPixel[]{4,4,4,8,8,8,8,16,16,8,8,8,8,16,16,16};
             const char* Names[]{"mv","normal_roughness","viewz","diffuse_in","specular_in","diffuse_out","specular_out",
-                "gi_reservoir0","gi_reservoir1","gi_raw","reflection_trace","reflection_raydata","reflection_raw"};
+                "gi_reservoir0","gi_reservoir1","gi_raw","reflection_trace","reflection_raydata","reflection_raw",
+                "reflection_direct","reflection_fallback","reflection_terminal"};
             const auto& GI=R.ReSTIRGI;const auto& Spec=R.Reflections;
             const u32 Parity=1u-GI.FrameParity;
             ID3D12Resource* Producers[]{GI.Res0[Parity].Get(),GI.Res1[Parity].Get(),GI.GITexture.Get(),
-                Spec.Radiance.Get(),Spec.RayData.Get(),Spec.Resolved.Get()};
+                Spec.Radiance.Get(),Spec.RayData.Get(),Spec.Resolved.Get(),
+                Spec.HitTerms[0].Get(),Spec.HitTerms[1].Get(),Spec.HitTerms[2].Get()};
             const D3D12_RESOURCE_STATES States[]{GI.Res0State[Parity],GI.Res1State[Parity],GI.GITextureState,
-                Spec.RadianceState,Spec.RayDataState,Spec.ResolvedState};
+                Spec.RadianceState,Spec.RayDataState,Spec.ResolvedState,
+                Spec.HitTermStates[0],Spec.HitTermStates[1],Spec.HitTermStates[2]};
+            std::vector<u8> Trace;
+            std::array<std::vector<u8>,3> Terms;
             for(u32 I=0;I<FFrameCapture::kNrdSignalCount;++I) {
                 const auto& P=Result.NrdSignalPaths[I];
                 if(P.empty() || std::filesystem::path(P).filename().wstring().find(
@@ -44,7 +50,31 @@ namespace Smile {
                 const auto State=I<7?R.Nrd.Io[I].State:States[I-7];
                 const auto Actual=ReadPixels(R,Resource,State,BytesPerPixel[I]);
                 if(!File || Payload!=Actual)throw std::runtime_error(std::string("NRD payload differs from exact capture frame: ")+Names[I]);
+                if(I==10) Trace=Payload;
+                if(I>=13) Terms[I-13]=Payload;
+                if(I==13) for(size_t Offset=12;Offset<Payload.size();Offset+=16) {
+                    float Tag;std::memcpy(&Tag,Payload.data()+Offset,sizeof(Tag));
+                    if(!std::isfinite(Tag)||Tag<0||Tag>6||std::floor(Tag)!=Tag)
+                        throw std::runtime_error("invalid reflection hit source tag");
+                }
             }
+            if(Trace.empty()||Terms[0].size()!=Trace.size()*2||Terms[1].size()!=Terms[0].size()||
+               Terms[2].size()!=Terms[0].size())throw std::runtime_error("hit terms have wrong extent");
+            for(size_t Pixel=0;Pixel<Trace.size()/8;++Pixel)for(u32 C=0;C<3;++C) {
+                u16 Bits;std::memcpy(&Bits,Trace.data()+Pixel*8+C*2,2);
+                const u32 Exp=(Bits>>10)&31, M=Bits&1023;
+                const float V=std::ldexp(static_cast<float>(Exp?1024+M:M),Exp?static_cast<int>(Exp)-25:-24)*
+                              ((Bits&0x8000)?-1.0f:1.0f);
+                float Sum=0;
+                for(const auto& T:Terms){float X;std::memcpy(&X,T.data()+Pixel*16+C*4,4);Sum+=X;}
+                if(Exp==31||!std::isfinite(Sum)||std::abs(Sum-V)>std::abs(V)*0.001f+0.000001f)
+                    throw std::runtime_error("hit terms do not reconstruct actual reflection trace");
+            }
+        }
+        static void CheckHitTermsReleased(const Renderer& R) {
+            if(R.Reflections.HitTermsTable!=FReflections::kInvalidSlot||R.Reflections.HitTerms[0]||
+               R.Reflections.HitTerms[1]||R.Reflections.HitTerms[2])
+                throw std::runtime_error("capture hit terms retained after restore");
         }
         static void CheckDdgiCaptureSchedulerReset(Renderer& R) {
             auto& D=R.DDGI;
@@ -1487,6 +1517,7 @@ int wmain(int Argc, wchar_t** Argv) try {
             "NRD sidecars do not name the frame that produced the PNG");
         FRendererIdentityTestAccess::CheckNrdCapturePayloads(R,Result);
         Frames(R,3);const auto Restored=FRendererIdentityTestAccess::NrdTiming(R);
+        FRendererIdentityTestAccess::CheckHitTermsReleased(R);
         for(size_t J=0;J<Restored.size();++J) Require(Restored[J].Version>Previous[J].Version &&
             Restored[J].DeltaMs==0.0f,"NRD automatic timing was not restored after capture");
         // Cover no warmup and odd warmup after a resize of the GI producer itself.

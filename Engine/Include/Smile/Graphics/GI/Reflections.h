@@ -142,7 +142,11 @@ namespace Smile {
         // Com UseNrd: para no Resolved (Trace->Resolve->Mirror) e o NRD faz o denoise; sem UseNrd:
         // segue o denoiser caseiro (Resolve->Temporal->Spatial).
         void RecordTrace(ID3D12GraphicsCommandList* CL, FTextureSRVHeap& SRVHeap,
-                         FGpuProfiler* Profiler = nullptr);
+                         FGpuProfiler* Profiler = nullptr, bool CaptureHitTerms = false);
+
+        bool PrepareHitTerms(ID3D12Device* Device, FTextureSRVHeap& Heap);
+        void ReleaseHitTerms(FTextureSRVHeap& Heap);
+        std::array<std::pair<ID3D12Resource*,D3D12_RESOURCE_STATES>,3> CaptureHitTermSources() const;
 
         // Diagnostic snapshots only. NextTrace selects the upcoming GI reservoir parity;
         // false returns this frame's completed outputs. The pass owns the resources.
@@ -270,6 +274,10 @@ namespace Smile {
         D3D12_GPU_VIRTUAL_ADDRESS CBAddr() const;
 
         FComputePipeline TraceDerivedPSO;
+        FComputePipeline HitTermsPSO;
+        std::array<Microsoft::WRL::ComPtr<ID3D12Resource>,3> HitTerms;
+        std::array<D3D12_RESOURCE_STATES,3> HitTermStates{};
+        u32 HitTermsTable = kInvalidSlot;
         // Variante instrumentada separada para nao onerar registradores do passe normal.
         FComputePipeline TracePSOTimedDerived;
         FComputePipeline TraceMirrorDerivedPSO;

@@ -661,3 +661,39 @@ para um produtor que não rodou. Nenhuma shader ou preferência de qualidade foi
 `rawVersusPacked` observa igualdade numérica RGB/alpha dentro de cada braço, sem reproduzir
 o sanitize do SDK nem assumir equivalência onde houve clamp. Não é gate de qualidade.
 Os testes CPU do leitor são `py -B Tests/NrdSignalValidationTests.py` (numpy instalado).
+
+
+### Schema 3: termos do sombreamento do mesmo hit
+
+A sonda acrescenta três texturas half-res R32G32B32A32_FLOAT (DXGI 2), 16 B/pixel:
+`reflection_direct`, `reflection_fallback`, `reflection_terminal`. Somam-se aos 13 sinais
+anteriores. Os leitores preservam suporte aos schemas 1 e 2; um schema desconhecido recusa.
+A variante `ReflectionTraceHitTermsDerived` executa o MESMO trace e o MESMO ShadeSurfaceHit,
+com observações condicionais em compile-time dentro dos ramos efetivamente executados.
+Não repete ray query, cache query ou shading e não toca na variante normal sem o define.
+
+O RGB de `direct` é o termo sol + luzes locais após sombreamento. Seu alpha é a fonte
+RC_SRC_*: 0 cache, 1 DDGI, 2 ambiente integrado, 3 zero explícito, 4 céu sem hit,
+5 segmento morto (reservado pelo contrato comum), 6 sem raio ativo neste pixel.
+No caminho explícito, a fonte identifica o fallback; não atribui a luz direta ao DDGI.
+`fallback` guarda o indireto já composto com a BRDF, não a irradiância bruta do atlas.
+`terminal` guarda um destes valores, conforme a fonte: a resposta inteira do cache
+(retorno antecipado), o emissivo no caminho explícito, ou o céu no miss do raio.
+O alpha das duas últimas texturas é zero. Não há decomposição inventada da resposta do
+cache: quando ele respondeu, direta e fallback explícitos ficam zero.
+
+A soma RGB dos três termos deve reconstruir a radiância de `reflection_trace`, admitindo
+apenas o arredondamento final em float16. O leitor e o teste de integração conferem esse
+vínculo além da cópia byte a byte; fonte inválida e partição incoerente são recusadas.
+Comparações por fonte usam somente pixels cuja fonte é a mesma nos dois braços, publicando
+separadamente os pixels que mudaram de fonte. Assim, trocar cache por DDGI não parece
+uma mudança numérica de um mesmo estimador.
+
+A PSO e três alvos DEFAULT são preparados sob demanda antes do BeginFrame do Shoot.
+São 48 × ceil(W/2) × ceil(H/2) bytes de conteúdo DEFAULT, mais os readbacks temporários;
+não são memória gratuita. Os alvos/descriptors são liberados ao restaurar a sessão no
+frame seguinte, após o flush offline existente (ou após cancelamento anterior ao dispatch).
+O teste pode conferi-los entre Finish e essa restauração, sem renderizar outro frame.
+A PSO fica disponível para reutilização e é invalidada pelo hot reload.
+Como nas sondas anteriores, o timing/codegen do frame instrumentado pode mudar: os seus
+verdes PNG não substituem os controles normais nem promovem custo/qualidade.

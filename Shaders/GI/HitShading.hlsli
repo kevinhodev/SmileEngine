@@ -92,6 +92,12 @@ float3 ShadeSky(float3 dir, float3 sunDir, float skyIntensity, FHitShadeParams P
 // primeiro fix de material.
 #include "PathTracingCommon.hlsli"
 
+#if defined(SMILE_CAPTURE_HIT_TERMS)
+// Per-invocation observation of the actual branches, never an extra shading/query call.
+static float3 CaptureHitDirect = 0, CaptureHitFallback = 0, CaptureHitTerminal = 0;
+static uint CaptureHitSource = RC_SRC_NOSURFACE;
+#endif
+
 // O HitIsBackface mudou-se para o RTGeometry.hlsli (incluido acima). Ele vivia AQUI, abaixo do
 // include do PathTracingCommon, e era isso que impedia a politica de auto-interseccao de virar
 // funcao compartilhada la — ela precisa da classificacao. Move puro, mesmo contrato de bindings.
@@ -146,6 +152,10 @@ float3 ShadeSurfaceHitEx(uint instId, uint tri, float2 bary, float3x4 worldToObj
         if (RC_QueryHit(Q)) {
             RC_CountSource(P.Cache, RC_STAT_SRC_CACHE);
             outSource = RC_SRC_CACHE;
+#if defined(SMILE_CAPTURE_HIT_TERMS)
+            CaptureHitTerminal = Q.Radiance;
+            CaptureHitSource = outSource;
+#endif
             return Q.Radiance; // outSignedDist ja foi escrito acima
         }
         srcIneligible = RC_QueryIneligible(Q);
@@ -211,6 +221,12 @@ float3 ShadeSurfaceHitEx(uint instId, uint tri, float2 bary, float3x4 worldToObj
                                 ? materialDirection * shadedY / totalY : 0.0f;
     RC_Update(P.Cache, S.Pos, S.CacheN, outRadiance, -Path.Dir, directionWeight);
 
+#if defined(SMILE_CAPTURE_HIT_TERMS)
+    CaptureHitDirect = directLighting;
+    CaptureHitFallback = indirectLighting;
+    CaptureHitTerminal = excludeDirectEmission ? 0 : emissive;
+    CaptureHitSource = outSource;
+#endif
     return excludeDirectEmission ? directLighting + indirectLighting : outRadiance;
 }
 

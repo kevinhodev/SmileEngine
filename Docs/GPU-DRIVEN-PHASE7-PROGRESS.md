@@ -9,8 +9,10 @@ no SDK. A sonda do mesmo frame (`1a5d5ee`) já encontrou variação nos sinais d
 do NRD, com os guides empacotados de movimento/normal/profundidade idênticos. A sonda dos
 produtores (`6a83bc8`) estreitou a fronteira: direção/PDF e hit distance dos reflexos
 concordam na precisão armazenada, mas a radiância já varia no trace; os reservoirs GI
-também variam antes do pack. A próxima fronteira é a iluminação dos hits. Evidências e
-limites estão no fim deste documento.
+também variam antes do pack. A separação dos termos (`638e87c`) encontrou direta e fonte
+idênticas nos 18 pares, com a maior variação no fallback DDGI e uma variação bem menor no
+cache. A próxima fronteira é o estado consultado do DDGI. Evidências e limites estão no
+fim deste documento.
 CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
@@ -2140,3 +2142,82 @@ O comando continua `--cpu-control --nrd-probe --scene emerald`, agora com
 `--out-root D:/Engines/SmileEngine/build/p7-upstream`, seguido dos comparadores de cor e
 de sinais. A Fase 7 segue não promovida e CSM CPU continua padrão. Alterações DI paralelas
 permanecem fora do build e do commit; nenhum processo de benchmark ficou aberto.
+
+
+### Termos do mesmo hit: fallback DDGI domina a variação — 2026-11-10
+
+`638e87c` acrescenta uma variante exclusivamente diagnóstica do trace half-res de reflexos.
+O shader observa direta, fallback composto com a BRDF e terminal (resposta inteira do cache,
+emissivo ou céu), além da fonte RC_SRC_* no alpha da direta. As atribuições estão dentro dos
+ramos que realmente executaram; não há segunda consulta ao cache ou segundo shading.
+O caminho normal não define `SMILE_CAPTURE_HIT_TERMS` e não ganha UAVs nem registradores
+para essa observação. O schema 3 mantém os 13 sinais anteriores e soma três RGBA32F half-res.
+
+**Validação:** build completo Release e **74/74**; build do renderer Debug e **2/2**
+(fixture + integração), além de quatro testes CPU do leitor, com subcasos de schema 1/2/3,
+extensões inválidas, reconstrução e comparação condicional por fonte. As três novas
+texturas são comparadas byte a byte com a GPU no teste de captura. Sua soma RGB reconstrói
+o trace real, admitindo o arredondamento final em float16. São conferidos fonte válida,
+liberação dos alvos/descriptors no frame de restauração, dimensões ímpares e paridade do GI.
+
+Três negativos foram injetados, compilados, executados e desfeitos: zerar a direta gravada
+reprova na reconstrução; fonte 99 reprova na identificação; omitir o release reprova na
+residência após restauração. A implementação restaurada passa. A preparação é anterior ao
+BeginFrame; os alvos DEFAULT só são usados no Shoot e a restauração os libera depois do
+flush offline já existente. Em 1300×730, são **11.388.000 bytes de conteúdo DEFAULT** extras,
+mais os readbacks; não se trata de memória permanente ou gratuita. A PSO é reutilizável.
+
+**Coleta única de três blocos, predeclarada**, build limpo `638e87c`, sem outro editor,
+benchmark, teste ou build: `build/p7-hit/2026-11-11T02-13-30-424Z-cpu-nrd-probe/`.
+O nome usa UTC; foi executada em **10/11, 23:13–23:15, São Paulo**, 3060 Ti, Emerald.
+GI/cache/reflexos/NRD normais ativos, CSM CPU nos quatro braços; N=128 e 120 amostras por
+braço. Foram **1.440 pares de frames, 12 PNGs e 192 binários / 1.229.904.000 bytes**.
+O comparador diagnóstico usa o mesmo frame e registra o hash do analisador.
+
+**O vermelho foi preservado.** Blocos 0/1 passam no PNG; bloco 2/B reprova em
+`pixelsOver5Percent`: **0,442255%**, limite **0,388040%**, piso A↔C **0,310432%**.
+O runtime completou; o comparador de cor retorna 1 e não promove o gate. O diagnóstico
+retorna 0 porque os dados e a reconstrução são válidos, não porque a qualidade passou.
+Nenhuma tolerância foi relaxada, nenhum braço removido e não houve repetição até verde.
+
+Nos 18 pares, os guides empacotados do NRD e a direção/PDF capturada dos reflexos permanecem
+idênticos. A **direta inteira RGBA32F é bit a bit idêntica**, inclusive o tag de fonte:
+nenhum pixel troca de cache para DDGI, céu etc. A distribuição é a mesma nas 12 capturas:
+8.376 pixels cache, 32.440 DDGI, 5.495 céu e 190.939 sem raio ativo, no domínio half-res.
+Ambiente integrado, zero explícito e segmento morto não aparecem neste enquadramento.
+
+Separando somente pixels cuja fonte coincide nos dois braços:
+
+- **DDGI:** a direta e o emissivo permanecem iguais. O fallback RGB muda em
+  **97,7404–99,9815% dos 32.440 pixels DDGI**. O erro absoluto médio RGB desse termo é
+  **0,0007142–0,0012007**. No domínio half-res inteiro isso corresponde a
+  13,3644–13,6708% de pixels com algum bit diferente no fallback.
+- **Cache:** direta/fallback explícitos ficam zero como o retorno antecipado exige.
+  A resposta inteira do cache varia em 0,4179–1,1939% dos 8.376 pixels cache, com erro
+  médio RGB **1,47e-8–1,41e-7** dentro desse grupo. Portanto o cache também não é
+  perfeitamente repetível, mas a magnitude observada aqui é muito menor.
+- **Céu e pixels inativos:** termos idênticos. Não há fonte instável usada como explicação
+  de uma mudança numérica: a comparação condicional e o contador de troca de fonte
+  concordam (zero trocas).
+
+Os termos reconstroem o trace nas 12 capturas. A diferença RGB já está na iluminação antes
+do resolve, pack e NRD; esta coleta localiza sua maior contribuição no **fallback DDGI**,
+sem atribuir toda a variação ao cache ou ao denoiser. Percentuais de bits HDR alterados não
+são percentuais de erro visível do PNG. Isso também não demonstra ainda qual dado da consulta
+DDGI mudou, nem exclui diferenças geométricas menores que a precisão observada.
+
+**Próxima prova:** comparar o estado consultado do volume (atlas, probe data e constantes)
+e a seleção efetiva das sondas ao longo do aquecimento. A inspeção de
+`DDGICompactBuild.cs.hlsl::DDGI_ReserveSelection` mostra reserva por CAS sob teto de raios:
+quando há candidatos competindo pelo restante, a ordem de chegada pode escolher um conjunto
+diferente. É uma hipótese verificável, não um defeito comprovado nesta rodada. O manifesto
+continua mostrando 2.048 ativos e orçamento 131.072 em todos os braços; igualdade de contagem
+não prova igualdade do conjunto. Inverter apenas a ordem da lista também não prova mudança
+de seleção: o trace usa o probeIdx físico para RNG e destino. O teste futuro precisa
+comparar conjuntos e histórico, sem readback roteando draws ou alterar a política normal
+antes dessa evidência.
+
+A Fase 7 continua não promovida; CSM CPU permanece padrão. O custo de produção não foi
+remedido nem aprovado por esta sonda. A árvore DI paralela segue preservada e fora do build.
+Comandos: os mesmos `--cpu-control --nrd-probe --scene emerald`, com
+`--out-root D:/Engines/SmileEngine/build/p7-hit`, seguidos dos comparadores de cor e sinais.

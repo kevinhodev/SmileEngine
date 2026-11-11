@@ -26,7 +26,8 @@ namespace Smile {
     namespace {
         constexpr std::array<const char*, FFrameCapture::kNrdSignalCount> kNrdSignalNames{
             "mv", "normal_roughness", "viewz", "diffuse_in", "specular_in", "diffuse_out", "specular_out",
-            "gi_reservoir0", "gi_reservoir1", "gi_raw", "reflection_trace", "reflection_raydata", "reflection_raw"};
+            "gi_reservoir0", "gi_reservoir1", "gi_raw", "reflection_trace", "reflection_raydata", "reflection_raw",
+            "reflection_direct", "reflection_fallback", "reflection_terminal"};
 
         // Diretorio do executavel. A alternativa seria o cwd, que num app Qt depende de como o
         // processo foi lancado — e uma captura que aparece em lugar diferente conforme se abriu
@@ -612,7 +613,7 @@ namespace Smile {
                      << "\",\n";
                 if(ActiveRequest.NrdIndirectDiagnostics) {
                     const auto Precision=File.precision(9);
-                    File << "  \"nrdIndirectSignals\": {\"schema\":2,\"endianness\":\"little\",\"sourceFrame\":" << NrdSourceFrame
+                    File << "  \"nrdIndirectSignals\": {\"schema\":3,\"endianness\":\"little\",\"sourceFrame\":" << NrdSourceFrame
                          << ",\"temporalSample\":" << NrdTemporalSample << ",\"profile\":\"indirect\",\"common\":{\"frameIndex\":"
                          << NrdCommon.FrameIndex << ",\"width\":" << NrdCommon.Width << ",\"height\":" << NrdCommon.Height
                          << ",\"accumulationMode\":" << NrdCommon.AccumulationMode << ",\"worldSpaceMotion\":"

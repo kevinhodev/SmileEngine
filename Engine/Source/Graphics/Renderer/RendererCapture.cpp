@@ -448,17 +448,25 @@ namespace Smile {
 
         // Restauracao ANTES de abrir sessao nova: as duas mexem em upscaler/render scale, e as
         // duas so podem acontecer aqui, fora da gravacao do command list.
-        if (CaptureState->Session.HasPendingRestore())
+        if (CaptureState->Session.HasPendingRestore()) {
+            // Finish has waited the capture fence, or cancellation preceded the Shoot dispatch.
+            Reflections.ReleaseHitTerms(Backend->SRVHeap);
             RestoreCaptureState(CaptureState->Session.ConsumeRestore());
+        }
 
         // Reservoirs ping-pong during warmup. Allocate before BeginFrame on the actual
         // Shoot frame, selecting the parity that the upcoming trace will write.
         auto PrepareProbe = [&] {
             if (!CaptureState->Session.WantsNrdDiagnostics()) return;
+            if (!Reflections.PrepareHitTerms(Backend->Device.Native(),Backend->SRVHeap)) {
+                CaptureState->Session.Cancel("diagnostico de iluminacao dos hits indisponivel");return;
+            }
             const auto GI = ReSTIRGI.CaptureSources(true);
             const auto Spec = Reflections.CaptureSources();
-            std::array<ID3D12Resource*,6> Sources{};
-            for (u32 I=0;I<3;++I) { Sources[I]=GI[I].first; Sources[3+I]=Spec[I].first; }
+            const auto Terms=Reflections.CaptureHitTermSources();
+            std::array<ID3D12Resource*,9> Sources{};
+            for (u32 I=0;I<3;++I) { Sources[I]=GI[I].first; Sources[3+I]=Spec[I].first;
+                                     Sources[6+I]=Terms[I].first; }
             if (!Nrd.PrepareCaptureDiagnostics(CaptureState->Session,Sources))
                 CaptureState->Session.Cancel("diagnostico dos produtores indiretos indisponivel");
         };

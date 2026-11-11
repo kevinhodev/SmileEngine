@@ -151,6 +151,8 @@ smile_compile_shader(Lighting/MeshLightExtract.cs.hlsl         cs_6_6 main SHADE
 # Specular GI (reflexoes RT, estilo Lumen) — trace (DXR 1.2 inline + OMM, SM 6.9)
 smile_compile_shader(Reflections/ReflectionTrace.cs.hlsl       cs_6_9 main SHADER_OUTPUTS
     OUTPUT_NAME ReflectionTraceDerived -D SMILE_TEMPORAL_DERIVED=1)
+smile_compile_shader(Reflections/ReflectionTrace.cs.hlsl cs_6_9 main SHADER_OUTPUTS
+    OUTPUT_NAME ReflectionTraceHitTermsDerived -D SMILE_TEMPORAL_DERIVED=1 -D SMILE_CAPTURE_HIT_TERMS=1)
 if(SMILE_SHADER_TIMER_AVAILABLE)
     smile_compile_shader(Reflections/ReflectionTrace.cs.hlsl cs_6_9 main SHADER_OUTPUTS
         OUTPUT_NAME ReflectionTraceTimedDerived ${SMILE_TIMER_FLAGS} -D SMILE_TEMPORAL_DERIVED=1)
