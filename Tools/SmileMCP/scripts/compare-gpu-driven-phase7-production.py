@@ -25,6 +25,8 @@ def analyze_scene(directory,expected_build=None):
     control=meta.get("cpuControl",False)
     reset_contract=meta.get("captureResetContract",1)
     require(type(reset_contract) is int and reset_contract in (1,2),"unknown capture reset contract")
+    cache_allowed=meta.get("radianceCacheAllowed",True)
+    require(type(cache_allowed) is bool and (cache_allowed or control),"invalid radiance cache isolation")
     require(isinstance(control,bool) and not (control and smoke),"invalid experiment mode")
     arm_names=("cpu_a","cpu_b","cpu_c","cpu_d") if control else ARMS
     ref_a,test_a,ref_b,test_b=arm_names
@@ -120,7 +122,7 @@ def analyze_scene(directory,expected_build=None):
         common=base.load_common()
         captures=list(csv.DictReader((directory/"captures.csv").open(encoding="utf8")))
         require(len(captures)==(4 if control else 17),"capture count differs from declared experiment")
-        invariants="build preset outputWidth outputHeight renderWidth renderHeight historyReset temporalSampleIndex denoiser upscaler taa shadowCascadeCache gpuShadowSourceSharing gpuIndirectMainView gpuCulling gpuIndirectLocal bindlessMaterials bindlessTransforms useGI restirDI cameraX cameraY cameraZ pitchDeg yawDeg fovYDeg timeOfDayHours".split()
+        invariants="build preset outputWidth outputHeight renderWidth renderHeight historyReset temporalSampleIndex denoiser upscaler taa shadowCascadeCache gpuShadowSourceSharing gpuIndirectMainView gpuCulling gpuIndirectLocal bindlessMaterials bindlessTransforms useGI restirDI cameraX cameraY cameraZ pitchDeg yawDeg fovYDeg timeOfDayHours cacheUpdate cacheQuery".split()
         if reset_contract==2:
             # CPU schedule is deterministic; selected active probes/cache insertions may still
             # depend on GPU execution. Do not confuse those counters with scheduling inputs.
@@ -136,6 +138,9 @@ def analyze_scene(directory,expected_build=None):
                     ref["temporalSampleIndex"]==128 and ref["taa"] is False,"capture changed rendering regime")
             require(ref["denoiser"]==("NRD" if regime=="raster_gi" else "None") and
                     ref["useGI"]==(regime=="raster_gi") and ref["restirDI"] is False,"capture lighting differs from measured regime")
+            require(ref["cacheUpdate"]==(regime=="raster_gi" and cache_allowed) and
+                    ref["cacheQuery"]==(regime=="raster_gi" and cache_allowed),
+                    "capture radiance cache differs from declared isolation")
             require(ref["gpuShadowSourceSharing"] is False and ref["gpuIndirectMainView"] and
                     ref["gpuCulling"] and ref["bindlessMaterials"] and ref["bindlessTransforms"] and
                     abs(ref["fovYDeg"]-60)<1e-4,"capture baseline differs from native workload")

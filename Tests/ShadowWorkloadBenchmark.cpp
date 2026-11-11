@@ -89,10 +89,11 @@ namespace {
 }
 int wmain(int Argc,wchar_t** Argv) try {
     Require(Argc==8 || (Argc==9 && (std::wstring_view(Argv[8])==L"--smoke" ||
-        std::wstring_view(Argv[8])==L"--cpu-control")),
-        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control]");
+        std::wstring_view(Argv[8])==L"--cpu-control" || std::wstring_view(Argv[8])==L"--cpu-control-no-cache")),
+        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache]");
     const bool Smoke=Argc==9 && std::wstring_view(Argv[8])==L"--smoke";
-    const bool CpuControl=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control";
+    const bool NoCache=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-cache";
+    const bool CpuControl=NoCache || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control");
     FKeepAwake Awake;
     const auto Dir=std::filesystem::absolute(Argv[2]);
     std::filesystem::create_directories(Dir);
@@ -148,6 +149,7 @@ int wmain(int Argc,wchar_t** Argv) try {
          << ",\"preventIdleSleep\":true"
          << ",\"cpuControl\":" << (CpuControl?"true":"false")
          << ",\"captureResetContract\":2"
+         << ",\"radianceCacheAllowed\":" << (NoCache?"false":"true")
          << ",\"simulationHz\":60,\"dayLengthSeconds\":600,\"gpuShadowSourceSharing\":false,\"smoke\":" << (Smoke?"true":"false")
          << ",\"camera\":[" << Base.X << ',' << Base.Y << ',' << Base.Z << ',' << Pitch << ',' << Yaw
          << "],\"movers\":[";
@@ -173,7 +175,7 @@ int wmain(int Argc,wchar_t** Argv) try {
         if(CpuControl && !Lighting) continue;
         const char* Regime=Lighting?"raster_gi":"isolated";
         S.SetUseGI(Lighting); S.SetUseReSTIRGI(Lighting); S.SetUseReflections(Lighting);
-        S.SetUseAO(Lighting); S.SetRadianceCacheEnabled(Lighting); S.SetRadianceCacheQuery(Lighting);
+        S.SetUseAO(Lighting); S.SetRadianceCacheEnabled(Lighting&&!NoCache); S.SetRadianceCacheQuery(Lighting&&!NoCache);
         S.SetIndirectPrimary(Lighting?EIndirectPrimary::ReSTIR_SHaRC:EIndirectPrimary::Off);
         S.SetDenoiser(Lighting?EDenoiser::NRD:EDenoiser::None);
         for(const auto& Case:Cases) {
@@ -236,6 +238,8 @@ int wmain(int Argc,wchar_t** Argv) try {
                     Require(S.GetUseGI()==Lighting && S.GetUseReflections()==Lighting &&
                         S.GetDenoiser()==(Lighting?EDenoiser::NRD:EDenoiser::None),
                         "lighting regime changed during measurement");
+                    Require(S.GetRadianceCacheEnabled()==(Lighting&&!NoCache) &&
+                        S.GetRadianceCacheQuery()==(Lighting&&!NoCache),"radiance cache isolation changed during measurement");
                     Require(R.RenderWidth()==1300 && R.RenderHeight()==730 &&
                         R.OutputWidth()==1300 && R.OutputHeight()==730 && !S.GetUseTAA(),
                         "native resolution or jitter regime changed during measurement");
