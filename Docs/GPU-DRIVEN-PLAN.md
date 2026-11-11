@@ -1810,6 +1810,14 @@ comportamento conservador.
 > CSM CPU continua padrão. Falta A/B representativo CPU↔GPU sem sondas e sem concorrência:
 > a fase não está promovida. Evidências, tentativa inválida e limites no progresso.
 
+> **Continuação de 2026-11-11 — A/B visual aprovado:** matriz completa sem sondas extras,
+> build `100c3429`, Bistro/Emerald, 7.680 pares de frames e 34 PNGs. Os quatro grupos de
+> imagem por cena passam com limites originais, inclusive GI/NRD e controle sem CSM.
+> Cache em repouso preservado; braços GPU sem recusa, canário ou lista CPU completa.
+> O build externo voltou durante a coleta; tempos explicitamente inelegíveis, sem promoção
+> de custo. Próximo gate: medir CPU↔GPU sem concorrência e avaliar critical path/drift.
+> CSM CPU continua padrão e a Fase 7 segue não promovida por custo. Evidência no progresso.
+
 ### Objetivo
 
 Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline completo.

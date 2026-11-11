@@ -1,6 +1,6 @@
 # Fase 7 — streams de sombras e classes restantes
 
-Estado em 2026-11-11: **implementada funcionalmente; não promovida por custo/validação representativa**.
+Estado em 2026-11-11: **implementada funcionalmente; A/B visual aprovado, promoção de custo pendente**.
 A seleção DDGI da captura foi observada por IDs durante o aquecimento: o CAS do orçamento
 admitia conjuntos diferentes mesmo com contagens e constantes b0 iguais. Capturas com reset
 agora usam desempate por ordinal na GPU; gameplay preserva o seletor paralelo. O contrato de
@@ -8,9 +8,11 @@ reset é 3. No controle instrumentado, os 18 pares têm conjuntos iguais em toda
 amostras. Persistem diferenças numéricas pequenas no volume/iluminação, documentadas abaixo;
 isso não é determinismo bit a bit da engine nem diagnóstico de defeito no NRD.
 Os três blocos instrumentados Emerald e os seis blocos CPU sem sondas (três Bistro, três
-Emerald) passaram no gate PNG original, build `f557839c`. Concorrência de CPU tornou os tempos
-inelegíveis; nenhuma melhoria de custo foi aprovada. O próximo gate é o A/B representativo
-CPU↔GPU sem sondas e sem concorrência. Os vermelhos anteriores permanecem no histórico.
+Emerald) passaram no gate PNG original, build `f557839c`. O A/B CPU↔GPU completo sem sondas,
+build `100c3429`, também passou nas duas cenas: 7.680 pares de frames e 34 capturas,
+com repouso, câmera/objetos/sol em movimento e GI/NRD. Concorrência de CPU tornou os tempos
+inelegíveis; nenhuma melhoria de custo foi aprovada. O próximo gate é a medição de custo
+CPU↔GPU sem concorrência. Os vermelhos anteriores permanecem no histórico.
 CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
@@ -2333,3 +2335,67 @@ cenas desta rodada. Não substitui o A/B CSM CPU↔GPU completo, nem aprova cust
 uma janela sem concorrência ainda faltam. Os dados instrumentados não provam neutralidade
 bit a bit das cópias, e não atribuem o residual ao SDK. CSM CPU permanece padrão e a
 Fase 7 continua não promovida. As mudanças DI paralelas seguem fora do build isolado.
+
+
+### A/B visual completo após estabilizar a seleção — 2026-11-11
+
+**Resultado: aprovado visualmente nas duas cenas; tempos inelegíveis.** A matriz completa
+está em `build/p7-ordered-ab/2026-11-11T12-34-39-780Z/`, build limpo isolado `100c3429`,
+RTX 3060 Ti. Coleta de **11/11 09:34:39–09:39:24, São Paulo** (o diretório usa UTC).
+Bistro tem 1.592 renderáveis e Emerald 2.479. São **7.680 pares CPU/GPU do mesmo frame**,
+120 amostras por braço/caso, e **34 PNGs**. Nenhuma sonda de sinais NRD ou volume DDGI
+foi ligada. O reset da captura continua no contrato 3, como nos controles anteriores.
+
+Os oito casos por cena são isolados de GI: cache em repouso, câmera, objetos dinâmicos,
+sol, combinado e cache desligado; com GI/reflexos/cache/NRD normais: repouso e combinado.
+Cada caso preserva OFF_A → ON_A → OFF_B → ON_B no mesmo executável. OFF/ON trocam a
+submissão CSM CPU/GPU, não o main view, resolução, trajetória, classes ou política de GI.
+Não houve mudança de tolerância, descarte de braço ou repetição até um verde.
+
+`compare-gpu-driven-phase7-production.py` aprovou a proveniência, trajetórias iguais,
+resolução nativa 1300×730, TAA desligado, pares de timestamps por source frame e os
+caminhos efetivamente executados. Nos **1.920 frames GPU de cada cena**, `lastReason`,
+`gpuReason` e `fullListBuilds` permanecem zero: não houve recusa nem reconstrução da lista
+CPU completa para mascarar a migração. A coleta de telemetria não roteia draws.
+
+O repouso do cache preserva zero refresh, zero indiretos e zero draws em todos os braços.
+O controle sem cache atualiza as quatro cascatas em todas as amostras. Câmera/sol e os
+props móveis ativam os caminhos exigidos pelo teste; no combinado com GI, refresh aparece
+em 119/120 amostras por braço. O controle CSM desligado altera a imagem de verdade:
+`meanAbs` **29,5051** na Bistro e **28,2109** na Emerald, contra piso OFF↔OFF zero na
+pose isolada em repouso. Isso prova participação da sombra; draws zero em repouso sozinho
+não provaria que o CSM estava ligado.
+
+Os quatro grupos de imagem por cena passam. No combinado com GI, os braços GPU contra a
+média dos CPU têm:
+
+- Bistro: `meanAbs` **0,0001015 / 0,0002406**, `pixelsOver5Percent` **0 / 0%**;
+- Emerald: `meanAbs` **0,0016739 / 0,0016770**, `pixelsOver5Percent` **0,001686 / 0,001686%**.
+
+Os valores ficam abaixo dos pisos originais de **0,75 / 0,05%**, sem alegar que toda a
+iluminação é bit a bit igual. Os pisos OFF↔OFF, demais grupos, controle sem sombra e os
+valores completos permanecem no `compared.json`. Esse A/B sustenta a equivalência visual
+na matriz medida; não apaga as falhas históricas nem prova determinismo universal.
+
+**Concorrência e custo:** um preflight anterior recusou a medição ao encontrar o build
+externo PS2. Antes de iniciar esta coleta, foi declarado em
+`build/phase7-ordered-ab-regime.json` que ela serviria somente ao A/B visual. Na primeira
+observação desse lançamento o build já havia acabado; depois reapareceu em duas amostras
+do monitor, às **09:35:40 e 09:36:01**, PID 16204, `ps2EntryRunner --parallel 6`.
+As 15 observações, espaçadas aproximadamente 20 s, estão em
+`build/phase7-ordered-ab-host.jsonl`; são snapshots, não prova de exclusividade entre eles.
+Nenhum processo do usuário foi encerrado. Nenhum build/teste nosso rodou durante a matriz.
+
+`host-observations.json` preserva a exclusão declarada, e o comparador publica
+`timingsEligible:false` e `IMAGE PASS: timings ineligible`. Os tempos brutos ficam guardados,
+mas não são usados para aprovar custo, escolher um default nem alegar melhora de FPS.
+Não há reclassificação posterior para recuperar uma medição favorável. Log nativo:
+`build/phase7-ordered-ab-runtime.log`; comparação: `build/phase7-ordered-ab-compare.log`.
+
+**Próximo gate:** repetir a medição representativa em janela sem build/editor concorrente
+e avaliar CSM + critical path, separando economia CPU de duração GPU e do drift OFF↔OFF.
+O gate visual desta rodada está aprovado. O custo adicional das medições antigas não foi
+corrigido por uma mudança exclusiva de captura. CSM CPU permanece padrão, GPU opt-in;
+a Fase 7 continua não promovida por custo. Não entra nova arquitetura de fonte compartilhada
+com main view sem medição própria; essa avaliação continua ligada ao produtor da Fase 8.
+As oito modificações DI paralelas não entraram no build isolado e continuam preservadas.
