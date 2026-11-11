@@ -16,9 +16,28 @@
 #include <algorithm>
 #include <array>
 #include <string_view>
+#include <fstream>
 
 namespace Smile {
     struct FRendererIdentityTestAccess {
+        static void CheckNrdCapturePayloads(Renderer& R,const FFrameCapture::FResult& Result) {
+            const u32 BytesPerPixel[]{4,4,4,8,8,8,8};
+            const char* Names[]{"mv","normal_roughness","viewz","diffuse_in","specular_in","diffuse_out","specular_out"};
+            for(u32 I=0;I<FNrdDenoiser::IO_COUNT;++I) {
+                const auto& P=Result.NrdSignalPaths[I];
+                if(P.empty() || std::filesystem::path(P).filename().wstring().find(
+                    std::filesystem::path(std::string("_nrd_")+Names[I]+".bin").wstring())==std::wstring::npos)
+                    throw std::runtime_error("NRD signal role/name differs from production IO");
+                std::ifstream File(std::filesystem::path(P),std::ios::binary|std::ios::ate);
+                if(!File)throw std::runtime_error("NRD signal sidecar missing");
+                const auto Bytes=File.tellg();File.seekg(0);
+                std::vector<u8> Payload(static_cast<size_t>(Bytes));
+                File.read(reinterpret_cast<char*>(Payload.data()),static_cast<std::streamsize>(Payload.size()));
+                const auto& IO=R.Nrd.Io[I];
+                const auto Actual=ReadPixels(R,IO.Res.Get(),IO.State,BytesPerPixel[I]);
+                if(!File || Payload!=Actual)throw std::runtime_error(std::string("NRD payload differs from exact capture frame: ")+Names[I]);
+            }
+        }
         static void CheckDdgiCaptureSchedulerReset(Renderer& R) {
             auto& D=R.DDGI;
             if(!D.IsReady()) throw std::runtime_error("DDGI capture reset needs a live volume");
@@ -1431,6 +1450,7 @@ int wmain(int Argc, wchar_t** Argv) try {
     }
     // Autonomous final block: extra capture frames must not perturb earlier picking tests.
     if(FRendererIdentityTestAccess::NrdAvailable(R)) {
+        R.Resize(641,361); // deliberate row padding in every packed IO format
         Settings.SetDenoiser(EDenoiser::NRD);
         Settings.SetUseGI(true);Settings.SetUseReSTIRGI(true);Settings.SetUseReSTIRDI(true);
         Settings.SetUseReflections(true);Frames(R,4);
@@ -1440,6 +1460,7 @@ int wmain(int Argc, wchar_t** Argv) try {
         FCaptureRequest Q;Q.OutputDir=L"Captures/Validation/nrd-timing";
         Q.Label="identity_nrd_timing";Q.WarmupFrames=8;Q.Preset=ECapturePreset::Gameplay;
         Q.ResetHistory=true;Q.PinTimeOfDayHours=16.0f;
+        Q.NrdIndirectDiagnostics=true;
         Require(R.RequestCapture(Q),"NRD timing capture refused");
         for(u32 I=0;I<4;++I) {
             Frames(R,1);const auto Now=FRendererIdentityTestAccess::NrdTiming(R);
@@ -1452,10 +1473,20 @@ int wmain(int Argc, wchar_t** Argv) try {
         }
         FFrameCapture::FResult Result;bool Finished=false;
         for(u32 I=0;I<32 && !Finished;++I) {Frames(R,1);Finished=R.ConsumeCaptureResult(Result);}
-        Require(Finished && Result.Success,"NRD timing capture did not complete");
+        Require(Finished,"NRD timing capture did not complete");
+        Require(Result.Success,Result.Error.c_str());
+        Require(Result.NrdSourceFrame+1==R.GetFrameIndex() && Result.NrdTemporalSample==8,
+            "NRD sidecars do not name the frame that produced the PNG");
+        FRendererIdentityTestAccess::CheckNrdCapturePayloads(R,Result);
         Frames(R,3);const auto Restored=FRendererIdentityTestAccess::NrdTiming(R);
         for(size_t J=0;J<Restored.size();++J) Require(Restored[J].Version>Previous[J].Version &&
             Restored[J].DeltaMs==0.0f,"NRD automatic timing was not restored after capture");
+        Settings.SetDenoiser(EDenoiser::None);
+        Q.Label="reject_probe_without_nrd";Q.WarmupFrames=0;
+        Require(R.RequestCapture(Q),"unsupported probe request was not queued for validation");
+        Frames(R,1);FFrameCapture::FResult Refused;
+        Require(R.ConsumeCaptureResult(Refused) && !Refused.Success && Refused.PngPath.empty(),
+            "unsupported NRD probe published an ordinary capture as if diagnostics existed");
     } else std::cout << "SKIP: NRD capture timing requires both NRD instances\n";
     FRendererIdentityTestAccess::CheckDdgiCaptureSchedulerReset(R);
     FRendererIdentityTestAccess::CheckDdgiGpuReset(R);

@@ -24,6 +24,8 @@ namespace fs = std::filesystem;
 
 namespace Smile {
     namespace {
+        constexpr std::array<const char*, FFrameCapture::kNrdSignalCount> kNrdSignalNames{
+            "mv", "normal_roughness", "viewz", "diffuse_in", "specular_in", "diffuse_out", "specular_out"};
 
         // Diretorio do executavel. A alternativa seria o cwd, que num app Qt depende de como o
         // processo foi lancado — e uma captura que aparece em lugar diferente conforme se abriu
@@ -281,6 +283,7 @@ namespace Smile {
         RequestPending = false;
         Remaining      = ActiveRequest.WarmupFrames;
         CopyRecorded   = false;
+        NrdCopiedMask = 0; NrdPrepared = NrdCommonRecorded = NrdInvalid = false;
         // N = 0 e legitimo e util: captura o primeiro frame apos o reset, que e o retrato do
         // cache VAZIO. E a outra ponta da regua de convergencia.
         CurrentStage   = (Remaining == 0) ? EStage::Shoot : EStage::Warmup;
@@ -395,6 +398,59 @@ namespace Smile {
         CopyRecorded = true;
     }
 
+    bool FFrameCapture::PrepareNrdDiagnostics(ID3D12Device* Device,
+        const std::array<ID3D12Resource*, kNrdSignalCount>& Sources) {
+        if (!Device || !ActiveRequest.NrdIndirectDiagnostics || !SessionActive()) return false;
+        std::array<FNrdSignal, kNrdSignalCount> Prepared;
+        try {
+            for (u32 I=0;I<kNrdSignalCount;++I) {
+                if (!Sources[I]) return false;
+                const auto Desc=Sources[I]->GetDesc();
+                if (Desc.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || Desc.DepthOrArraySize!=1 ||
+                    Desc.MipLevels!=1 || Desc.SampleDesc.Count!=1 || !Desc.Width || !Desc.Height) return false;
+                const bool Supported=Desc.Format==DXGI_FORMAT_R16G16_FLOAT || Desc.Format==DXGI_FORMAT_R32_FLOAT ||
+                    Desc.Format==DXGI_FORMAT_R10G10B10A2_UNORM || Desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT;
+                if (!Supported) return false;
+                auto& S=Prepared[I]; S.Source=Sources[I];
+                Device->GetCopyableFootprints(&Desc,0,1,0,&S.Layout,&S.Rows,&S.RowBytes,&S.Bytes);
+                if (S.Rows!=Desc.Height || !S.RowBytes || !S.Bytes) return false;
+                S.Readback=GpuResources::CreateReadbackBuffer(Device,S.Bytes);
+                if (!S.Readback) return false;
+            }
+        } catch (...) { return false; }
+        NrdSignals=std::move(Prepared); NrdPrepared=true;
+        return true;
+    }
+
+    void FFrameCapture::RecordNrdCommonSettings(const FNrdCommonSettings& Settings) {
+        if (!WantsNrdDiagnostics()) return;
+        if (!NrdPrepared || NrdCommonRecorded) { NrdInvalid=true; return; }
+        NrdCommon=Settings; NrdCommonRecorded=true;
+    }
+
+    void FFrameCapture::RecordNrdSignal(ID3D12GraphicsCommandList* CL, u32 Signal,
+        ID3D12Resource* Source, D3D12_RESOURCE_STATES State, u32 SourceFrame, u32 TemporalSample) {
+        if (!WantsNrdDiagnostics()) return;
+        if (!CL || !NrdPrepared || Signal>=kNrdSignalCount || !Source ||
+            NrdSignals[Signal].Source!=Source || (NrdCopiedMask & (1u<<Signal))) { NrdInvalid=true; return; }
+        if (NrdCopiedMask && (NrdSourceFrame!=SourceFrame || NrdTemporalSample!=TemporalSample)) {
+            NrdInvalid=true; return;
+        }
+        NrdSourceFrame=SourceFrame; NrdTemporalSample=TemporalSample;
+        auto& S=NrdSignals[Signal];
+        D3D12_RESOURCE_BARRIER B{}; B.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        B.Transition={Source,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,State,D3D12_RESOURCE_STATE_COPY_SOURCE};
+        if (State!=D3D12_RESOURCE_STATE_COPY_SOURCE) CL->ResourceBarrier(1,&B);
+        D3D12_TEXTURE_COPY_LOCATION Src{},Dst{};
+        Src.pResource=Source; Src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        Dst.pResource=S.Readback.Get(); Dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; Dst.PlacedFootprint=S.Layout;
+        CL->CopyTextureRegion(&Dst,0,0,0,&Src,nullptr);
+        if (State!=D3D12_RESOURCE_STATE_COPY_SOURCE) {
+            std::swap(B.Transition.StateBefore,B.Transition.StateAfter); CL->ResourceBarrier(1,&B);
+        }
+        NrdCopiedMask |= 1u<<Signal;
+    }
+
     std::wstring FFrameCapture::ResolveOutputDir() const {
         if (!ActiveRequest.OutputDir.empty()) return ActiveRequest.OutputDir;
         return (ExecutableDir() / L"Captures").wstring();
@@ -403,6 +459,10 @@ namespace Smile {
     void FFrameCapture::Finish(const FCaptureState& _State) {
         FResult Result;
         Result.WarmupFrames = ActiveRequest.WarmupFrames;
+        struct FReleaseProbe {
+            std::array<FNrdSignal,kNrdSignalCount>& Signals; bool Enabled;
+            ~FReleaseProbe() { if (Enabled) Signals={}; }
+        } ReleaseProbe{NrdSignals,ActiveRequest.NrdIndirectDiagnostics};
 
         // A sessao acabou: o preset pode voltar. Fica ANTES dos early returns de erro — falhar em
         // gravar o PNG nao e motivo para deixar o operador com o upscaler desligado sem saber.
@@ -418,6 +478,13 @@ namespace Smile {
             return;
         }
         CopyRecorded = false;
+        if (ActiveRequest.NrdIndirectDiagnostics && (!NrdPrepared || NrdInvalid || !NrdCommonRecorded ||
+            NrdCopiedMask!=((1u<<kNrdSignalCount)-1u) || NrdSourceFrame!=_State.FrameIndex ||
+            NrdTemporalSample!=_State.TemporalSampleIndex || NrdCommon.FrameIndex!=NrdTemporalSample ||
+            NrdCommon.Width!=_State.RenderWidth || NrdCommon.Height!=_State.RenderHeight)) {
+            Result.Error="diagnostico NRD incompleto ou de outro frame";
+            LastResult=Result; ResultReady=true; LogError("Captura: "+Result.Error); return;
+        }
 
         // RGBA (backbuffer) -> BGR (encoder). O alfa fica de fora: depois do tonemap ele nao
         // carrega significado, e gravar 25% a mais de bytes por causa disso seria so peso.
@@ -485,10 +552,18 @@ namespace Smile {
         // manifesto alguem apagou.
         const fs::path PngTmp      = Dir / (Name + ".png.tmp");
         const fs::path ManifestTmp = Dir / (Name + ".json.tmp");
+        std::array<fs::path,kNrdSignalCount> NrdPaths,NrdTemps;
+        if (ActiveRequest.NrdIndirectDiagnostics) for(u32 I=0;I<kNrdSignalCount;++I) {
+            NrdPaths[I]=Dir/(Name+"_nrd_"+kNrdSignalNames[I]+".bin");
+            NrdTemps[I]=NrdPaths[I]; NrdTemps[I]+=".tmp";
+        }
         auto DropTemporaries = [&] {
             std::error_code Ignored;
             fs::remove(PngTmp, Ignored);
             fs::remove(ManifestTmp, Ignored);
+            if (ActiveRequest.NrdIndirectDiagnostics) for(u32 I=0;I<kNrdSignalCount;++I) {
+                fs::remove(NrdTemps[I],Ignored); fs::remove(NrdPaths[I],Ignored);
+            }
         };
 
         if (!WritePng(PngTmp.wstring(), Bgr.data(), ReadbackWidth, ReadbackHeight,
@@ -498,6 +573,25 @@ namespace Smile {
             ResultReady = true;
             LogError("Captura: " + Result.Error);
             return;
+        }
+
+        if (ActiveRequest.NrdIndirectDiagnostics) {
+            bool Written=true;
+            for(u32 I=0;I<kNrdSignalCount && Written;++I) {
+                auto& S=NrdSignals[I]; void* Mapped=nullptr;
+                const D3D12_RANGE Range{0,static_cast<SIZE_T>(S.Bytes)};
+                if(FAILED(S.Readback->Map(0,&Range,&Mapped)) || !Mapped) { Written=false; break; }
+                std::ofstream Data(NrdTemps[I],std::ios::binary);
+                if(Data) for(u32 Y=0;Y<S.Rows;++Y)
+                    Data.write(reinterpret_cast<const char*>(Mapped)+S.Layout.Offset+
+                        static_cast<size_t>(Y)*S.Layout.Footprint.RowPitch,static_cast<std::streamsize>(S.RowBytes));
+                Data.close(); Written=static_cast<bool>(Data);
+                const D3D12_RANGE NoWrite{0,0}; S.Readback->Unmap(0,&NoWrite);
+            }
+            if(!Written) {
+                DropTemporaries(); Result.Error="falha ao gravar sinais NRD";
+                LastResult=Result; ResultReady=true; LogError("Captura: "+Result.Error); return;
+            }
         }
 
         // Manifesto PLANO, uma chave por linha — mesma forma dos sidecars que o SceneLoader ja le,
@@ -514,6 +608,25 @@ namespace Smile {
                 File << "  \"buildDate\": \"" << SMILE_BUILD_DATE << "\",\n";
                 File << "  \"image\": \"" << JsonEscape(Utf8(PngPath.filename().wstring()))
                      << "\",\n";
+                if(ActiveRequest.NrdIndirectDiagnostics) {
+                    const auto Precision=File.precision(9);
+                    File << "  \"nrdIndirectSignals\": {\"schema\":1,\"endianness\":\"little\",\"sourceFrame\":" << NrdSourceFrame
+                         << ",\"temporalSample\":" << NrdTemporalSample << ",\"profile\":\"indirect\",\"common\":{\"frameIndex\":"
+                         << NrdCommon.FrameIndex << ",\"width\":" << NrdCommon.Width << ",\"height\":" << NrdCommon.Height
+                         << ",\"accumulationMode\":" << NrdCommon.AccumulationMode << ",\"worldSpaceMotion\":"
+                         << Bool(NrdCommon.MotionVectorInWorldSpace) << ",\"values\":[";
+                    for(size_t I=0;I<NrdCommon.Values.size();++I) {if(I) File << ',';File << NrdCommon.Values[I];}
+                    File << "]},\"signals\":[";
+                    for(u32 I=0;I<kNrdSignalCount;++I) {
+                        if(I) File << ','; const auto& S=NrdSignals[I];
+                        File << "{\"name\":\"" << kNrdSignalNames[I] << "\",\"file\":\""
+                             << JsonEscape(Utf8(NrdPaths[I].filename().wstring())) << "\",\"format\":"
+                             << static_cast<u32>(S.Layout.Footprint.Format) << ",\"width\":" << S.Layout.Footprint.Width
+                             << ",\"height\":" << S.Layout.Footprint.Height << ",\"rowBytes\":" << S.RowBytes
+                             << ",\"bytes\":" << S.RowBytes*S.Rows << '}';
+                    }
+                    File << "]},\n";File.precision(Precision);
+                }
                 File << "  \"scene\": \"" << JsonEscape(ActiveRequest.SceneName) << "\",\n";
                 File << "  \"bookmarkSlot\": " << ActiveRequest.BookmarkSlot << ",\n";
                 File << "  \"preset\": \"" << (Scientific ? "scientific" : "gameplay") << "\",\n";
@@ -824,7 +937,10 @@ namespace Smile {
         // um PNG orfao, que parece uma captura boa cujo manifesto alguem apagou. Falha no segundo
         // rename desfaz o primeiro.
         std::error_code RenameEc;
-        fs::rename(ManifestTmp, ManifestPath, RenameEc);
+        // Binary sidecars first; the existing manifest/PNG pair remains the publication marker.
+        if(ActiveRequest.NrdIndirectDiagnostics) for(u32 I=0;I<kNrdSignalCount && !RenameEc;++I)
+            fs::rename(NrdTemps[I],NrdPaths[I],RenameEc);
+        if(!RenameEc) fs::rename(ManifestTmp, ManifestPath, RenameEc);
         if (!RenameEc) {
             fs::rename(PngTmp, PngPath, RenameEc);
             if (RenameEc) {
@@ -845,6 +961,10 @@ namespace Smile {
         Result.Success      = true;
         Result.PngPath      = PngPath.wstring();
         Result.ManifestPath = ManifestPath.wstring();
+        if(ActiveRequest.NrdIndirectDiagnostics) {
+            for(u32 I=0;I<kNrdSignalCount;++I) Result.NrdSignalPaths[I]=NrdPaths[I].wstring();
+            Result.NrdSourceFrame=NrdSourceFrame; Result.NrdTemporalSample=NrdTemporalSample;
+        }
         LastResult          = Result;
         ResultReady         = true;
 
@@ -861,6 +981,7 @@ namespace Smile {
     }
 
     void FFrameCapture::Release() {
+        NrdSignals={};NrdPrepared=NrdCommonRecorded=NrdInvalid=false;NrdCopiedMask=0;
         Readback.Reset();
         ReadbackBytes = ReadbackWidth = ReadbackHeight = ReadbackPitch = 0;
         CopyRecorded  = false;

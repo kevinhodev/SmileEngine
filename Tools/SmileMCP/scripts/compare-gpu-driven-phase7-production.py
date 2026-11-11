@@ -31,6 +31,9 @@ def analyze_scene(directory,expected_build=None):
     require(type(ddgi_off) is bool and (not ddgi_off or (control and not cache_allowed)),"invalid DDGI terminator isolation")
     nrd_allowed=meta.get("nrdAllowed",True)
     require(type(nrd_allowed) is bool and (nrd_allowed or ddgi_off),"invalid NRD isolation")
+    nrd_probe=meta.get("nrdIndirectDiagnostics",False)
+    require(type(nrd_probe) is bool and (not nrd_probe or (control and cache_allowed and nrd_allowed and not ddgi_off)),
+            "invalid NRD signal probe regime")
     require(isinstance(control,bool) and not (control and smoke),"invalid experiment mode")
     arm_names=("cpu_a","cpu_b","cpu_c","cpu_d") if control else ARMS
     ref_a,test_a,ref_b,test_b=arm_names
@@ -151,6 +154,7 @@ def analyze_scene(directory,expected_build=None):
                     ref["gpuCulling"] and ref["bindlessMaterials"] and ref["bindlessTransforms"] and
                     abs(ref["fovYDeg"]-60)<1e-4,"capture baseline differs from native workload")
             for a,m in manifests.items():
+                require(("nrdIndirectSignals" in m)==nrd_probe,"NRD signals differ from declared probe regime")
                 require({k:m[k] for k in invariants}==ref,"capture invariants differ")
                 require(m["gpuIndirectSun"]==(not control and a.startswith("on")) and m["useSunShadows"]==(a!="sun_off"),
                         "capture submission/CSM state differs")

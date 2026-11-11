@@ -67,10 +67,11 @@ namespace {
         It->GpuSource=P.ResultsFrameIndex(); It->Matched=true;
     }
     FFrameCapture::FResult Capture(Renderer& R,const std::filesystem::path& Dir,
-                                   const std::string& Label) {
+                                   const std::string& Label, bool NrdProbe) {
         FCaptureRequest Q; Q.OutputDir=Dir.wstring(); Q.Label=Label;
         Q.SceneName="Phase7 representative shadow workload"; Q.WarmupFrames=128;
         Q.Preset=ECapturePreset::Gameplay; Q.ResetHistory=true;
+        Q.NrdIndirectDiagnostics=NrdProbe;
         Q.PinTimeOfDayHours=R.GetTimeOfDay().TimeHours;
         Require(R.RequestCapture(Q),"benchmark capture refused");
         FFrameCapture::FResult Out;
@@ -90,13 +91,15 @@ namespace {
 int wmain(int Argc,wchar_t** Argv) try {
     Require(Argc==8 || (Argc==9 && (std::wstring_view(Argv[8])==L"--smoke" ||
         std::wstring_view(Argv[8])==L"--cpu-control" || std::wstring_view(Argv[8])==L"--cpu-control-no-cache" ||
-        std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi" || std::wstring_view(Argv[8])==L"--cpu-control-no-nrd")),
+        std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi" || std::wstring_view(Argv[8])==L"--cpu-control-no-nrd" ||
+        std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe")),
         "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd]");
     const bool Smoke=Argc==9 && std::wstring_view(Argv[8])==L"--smoke";
+    const bool NrdProbe=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe";
     const bool NoNrd=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-nrd";
     const bool NoDdgi=NoNrd || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi");
     const bool NoCache=NoDdgi || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-cache");
-    const bool CpuControl=NoCache || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control");
+    const bool CpuControl=NrdProbe || NoCache || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control");
     FKeepAwake Awake;
     const auto Dir=std::filesystem::absolute(Argv[2]);
     std::filesystem::create_directories(Dir);
@@ -155,6 +158,7 @@ int wmain(int Argc,wchar_t** Argv) try {
          << ",\"radianceCacheAllowed\":" << (NoCache?"false":"true")
          << ",\"ddgiTerminatorOff\":" << (NoDdgi?"true":"false")
          << ",\"nrdAllowed\":" << (NoNrd?"false":"true")
+         << ",\"nrdIndirectDiagnostics\":" << (NrdProbe?"true":"false")
          << ",\"simulationHz\":60,\"dayLengthSeconds\":600,\"gpuShadowSourceSharing\":false,\"smoke\":" << (Smoke?"true":"false")
          << ",\"camera\":[" << Base.X << ',' << Base.Y << ',' << Base.Z << ',' << Pitch << ',' << Yaw
          << "],\"movers\":[";
@@ -275,14 +279,14 @@ int wmain(int Argc,wchar_t** Argv) try {
                 }
                 Csv.flush();
                 if(!Smoke && (std::string_view(Case.Name)=="idle" || std::string_view(Case.Name)=="combined")) {
-                    const auto Cap=Capture(R,Dir,std::string(Regime)+"_"+Case.Name+"_"+ArmName);
+                    const auto Cap=Capture(R,Dir,std::string(Regime)+"_"+Case.Name+"_"+ArmName,NrdProbe);
                     Captures << Regime << ',' << Case.Name << ',' << ArmName << ','
                              << std::filesystem::path(Cap.PngPath).generic_string() << ','
                              << std::filesystem::path(Cap.ManifestPath).generic_string() << '\n';
                     Captures.flush();
                     if(!Lighting && std::string_view(Case.Name)=="idle" && Arm==3) {
                         S.SetUseSunShadows(false);
-                        const auto Negative=Capture(R,Dir,"isolated_idle_sun_off");
+                        const auto Negative=Capture(R,Dir,"isolated_idle_sun_off",false);
                         Captures << Regime << ',' << Case.Name << ",sun_off,"
                             << std::filesystem::path(Negative.PngPath).generic_string() << ','
                             << std::filesystem::path(Negative.ManifestPath).generic_string() << '\n';

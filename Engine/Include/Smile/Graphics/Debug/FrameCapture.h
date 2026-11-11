@@ -2,6 +2,7 @@
 
 #include <d3d12.h>
 #include <string>
+#include <array>
 #include "Smile/Core/Types.h"
 
 // ================================================================================================
@@ -60,6 +61,9 @@ namespace Smile {
         ECapturePreset Preset       = ECapturePreset::Scientific;
         // false preserva o histórico temporal vigente.
         bool           ResetHistory = true;
+        // Opt-in offline diagnostic: packed inputs and outputs of INDIRECT NRD on the PNG frame.
+        // Direct NRD is deliberately outside this probe's scope.
+        bool           NrdIndirectDiagnostics = false;
         // Hora do dia a FIXAR durante a sessao, em [0,24); negativo = usar a hora corrente.
         //
         // A hora nao pode ser canonicalizada como o ElapsedTime: aquele e "segundos desde o boot",
@@ -457,6 +461,8 @@ namespace Smile {
             std::wstring ManifestPath;
             std::string  Error;
             u32          WarmupFrames = 0;
+            std::array<std::wstring,7> NrdSignalPaths{};
+            u32 NrdSourceFrame = 0, NrdTemporalSample = 0;
         };
 
         // Enfileira. Recusa (false) se ja houver captura em curso — duas sessoes concorrentes
@@ -499,6 +505,21 @@ namespace Smile {
         // O backbuffer tem de estar em RENDER_TARGET; volta nesse estado.
         void RecordCopy(ID3D12Device* Device, ID3D12GraphicsCommandList* CL,
                         ID3D12Resource* BackBuffer, u32 Width, u32 Height);
+
+        static constexpr u32 kNrdSignalCount = 7;
+        struct FNrdCommonSettings {
+            // Four matrices, current/previous jitter, motion-vector scale, timestep in ms.
+            std::array<f32, 72> Values{};
+            u32 FrameIndex = 0, Width = 0, Height = 0, AccumulationMode = 0;
+            bool MotionVectorInWorldSpace = false;
+        };
+        bool WantsNrdDiagnostics() const { return ShouldShoot() && ActiveRequest.NrdIndirectDiagnostics; }
+        // Preparation before BeginFrame; recording never allocates or waits.
+        bool PrepareNrdDiagnostics(ID3D12Device* Device,
+                                   const std::array<ID3D12Resource*, kNrdSignalCount>& Sources);
+        void RecordNrdCommonSettings(const FNrdCommonSettings& Settings);
+        void RecordNrdSignal(ID3D12GraphicsCommandList* CL, u32 Signal, ID3D12Resource* Source,
+                             D3D12_RESOURCE_STATES State, u32 SourceFrame, u32 TemporalSample);
 
         // Fim do frame. Devolve true quando o frame que acabou foi o de captura — o chamador
         // entao sincroniza a fila e chama Finish.
@@ -553,6 +574,18 @@ namespace Smile {
         u32 ReadbackHeight = 0;
         u32 ReadbackPitch  = 0;
         bool CopyRecorded  = false;
+
+        struct FNrdSignal {
+            ID3D12Resource* Source = nullptr;
+            ComPtr<ID3D12Resource> Readback;
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT Layout{};
+            u64 Bytes = 0, RowBytes = 0;
+            u32 Rows = 0;
+        };
+        std::array<FNrdSignal, kNrdSignalCount> NrdSignals;
+        FNrdCommonSettings NrdCommon;
+        u32 NrdCopiedMask = 0, NrdSourceFrame = 0, NrdTemporalSample = 0;
+        bool NrdPrepared = false, NrdCommonRecorded = false, NrdInvalid = false;
 
         FResult LastResult;
         bool    ResultReady = false;

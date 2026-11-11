@@ -729,8 +729,12 @@ namespace Smile {
                     Nrd.SetFrame(Vw.ProjUnjittered, FrameState->NrdPrevProj, Vw.View,
                                  FrameState->NrdPrevView, Vw.JitterPx,
                                  FrameState->PrevJitterPx, FrameState->TemporalSampleIndex,
-                                 NrdTimeDeltaMs);
+                                 NrdTimeDeltaMs, &CaptureState->Session);
+                    Nrd.RecordCaptureDiagnostics(CaptureState->Session, CommandList, false,
+                        FrameState->FrameIndex, FrameState->TemporalSampleIndex);
                     Nrd.Denoise(CommandList);
+                    Nrd.RecordCaptureDiagnostics(CaptureState->Session, CommandList, true,
+                        FrameState->FrameIndex, FrameState->TemporalSampleIndex);
                 }
                 {
                     FGpuScope Scope(Backend->DirectProfiler, CommandList, "Saida NRD indireta");
@@ -802,7 +806,7 @@ namespace Smile {
                         NrdDirect.SetFrame(Vw.ProjUnjittered, FrameState->NrdPrevProj, Vw.View,
                                            FrameState->NrdPrevView, Vw.JitterPx,
                                            FrameState->PrevJitterPx,
-                                           FrameState->TemporalSampleIndex, NrdTimeDeltaMs);
+                                           FrameState->TemporalSampleIndex, NrdTimeDeltaMs, nullptr);
                         NrdDirect.Denoise(CommandList);
                     }
                     {

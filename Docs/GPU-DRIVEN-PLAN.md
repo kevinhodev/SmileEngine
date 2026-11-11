@@ -1788,7 +1788,11 @@ comportamento conservador.
 > Bistro+GI, enquanto Emerald passou. Controles CPU também reprovam, mesmo sem cache e sem
 > terminador DDGI. Três blocos sem NRD passaram, mas com ruído forte e clamp do produtor
 > diferente; não é aprovação de qualidade nem diagnóstico isolado do SDK. Próximo passo:
-> observar os inputs/outputs NRD no mesmo frame da captura. Custo global e promoção seguem
+> observar os inputs/outputs NRD no mesmo frame da captura. Sonda implementada em `1a5d5ee`:
+> nos 18 pares CPU Emerald, movimento/normal/profundidade e parâmetros registrados concordam,
+> mas diffuse/specular já variam antes do denoise. O verde PNG dessa coleta instrumentada não
+> substitui os vermelhos normais: neutralidade das cópias não demonstrada. Próxima fronteira:
+> produtor dos sinais indiretos, sem atribuir causa ao SDK. Custo global e promoção seguem
 > abertos; todos os experimentos, inclusive vermelhos, estão preservados no progresso.
 
 ### Objetivo

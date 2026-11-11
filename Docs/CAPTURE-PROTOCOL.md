@@ -591,3 +591,42 @@ da imagem ainda precisa ser medida.
 
 Captura HDR pré-tonemap, para quando as diferenças do estimador ficarem pequenas demais para
 sobreviver ao tonemap e à quantização de 8 bits do PNG.
+
+
+## Sonda opcional de sinais NRD indiretos — 2026-11-10
+
+`FCaptureRequest::NrdIndirectDiagnostics` acrescenta `nrdIndirectSignals` schema 1 ao
+manifesto existente. Ausente na captura normal; não muda o protocolo MCP. Requer backend
+NRD indireto pronto, ou a sessão recusa sem publicar PNG. O diagnóstico falha se faltar
+um recurso/parâmetro, se a fonte mudar ou se os ids não forem os do PNG capturado.
+
+Os cinco inputs são copiados depois do pack e antes do Denoise; os dois outputs,
+imediatamente depois do Denoise. `sourceFrame == frameIndex` e
+`temporalSample == temporalSampleIndex == common.frameIndex`. O perfil é `indirect`.
+A sonda direta não é misturada nesse conjunto. As transições retornam ao estado rastreado.
+A preparação de recursos ocorre antes do BeginFrame. O flush offline existente garante
+que a leitura/serialização ocorre depois da GPU, sem renderizar frames extras.
+
+Cada arquivo `.bin` guarda somente linhas úteis, sem RowPitch/padding, little endian.
+`width`, `height`, `format` (DXGI), `rowBytes` e `bytes` são explícitos por sinal:
+
+- `mv`: R16G16_FLOAT (34), 4 B/pixel.
+- `normal_roughness`: R10G10B10A2_UNORM (24), 4 B/pixel.
+- `viewz`: R32_FLOAT (41), 4 B/pixel.
+- `diffuse_in`, `specular_in`, `diffuse_out`, `specular_out`:
+  R16G16B16A16_FLOAT (10), 8 B/pixel; RGB separado do canal alpha na análise.
+
+Os dados preservam o empacotamento/precisão do recurso; não passam por tonemap ou PNG.
+`common.values` tem 72 floats, nesta ordem: viewToClip[16], viewToClipPrev[16],
+worldToView[16], worldToViewPrev[16], cameraJitter[2], cameraJitterPrev[2],
+motionVectorScale[3], timeDeltaBetweenFrames[1], em ms. O objeto também registra
+frameIndex, width/height, accumulationMode e worldSpaceMotion. Os números usam nove
+algarismos significativos para preservar float32 no JSON. Isso descreve os campos
+observados; não declara igualdade de todos os settings ou do histórico interno do SDK.
+
+Os binários são publicados antes do par manifesto/PNG, com limpeza em caso de erro.
+Os readbacks temporários são liberados ao terminar a captura. Não habilitar a opção
+em medição de custo: as cópias observam o frame e podem alterar o escalonamento.
+O relatório `nrd-signals-compared.json` é diagnóstico, mantém a conclusão independente
+do gate PNG e registra SHA256 do analisador. Diferença de bits HDR não é o limiar visual
+`pixelsAbove5Percent` do comparador PNG.

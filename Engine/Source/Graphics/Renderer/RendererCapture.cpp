@@ -506,6 +506,11 @@ namespace Smile {
 
         // Resete depois do preset, que pode realocar alvos e invalidar historicos.
         CaptureState->Session.BeginSession();
+        if (CaptureState->Session.Active().NrdIndirectDiagnostics &&
+            (Denoiser != EDenoiser::NRD || !Nrd.PrepareCaptureDiagnostics(CaptureState->Session))) {
+            CaptureState->Session.Cancel("diagnostico NRD indireto indisponivel");
+            return;
+        }
         if (CaptureState->Session.Active().ResetHistory)
             Settings().NotifyDeterministicCapture();
         LogInfo("Captura: aquecendo " +

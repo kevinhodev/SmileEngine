@@ -9,6 +9,7 @@
 namespace nrd { struct Instance; }
 
 namespace Smile {
+    class FFrameCapture;
     class FNrdDenoiser {
     public:
         enum class ESignalProfile : u8 { Indirect = 0, Direct = 1 };
@@ -38,7 +39,12 @@ namespace Smile {
         // Captures must supply their fixed timestep, including during warmup.
         void SetFrame(const Mat44& ViewToClip, const Mat44& ViewToClipPrev,
                       const Mat44& WorldToView, const Mat44& WorldToViewPrev,
-                      const Vec2& Jitter, const Vec2& JitterPrev, u32 FrameIndex, f32 TimeDeltaMs);
+                      const Vec2& Jitter, const Vec2& JitterPrev, u32 FrameIndex, f32 TimeDeltaMs,
+                      FFrameCapture* Capture);
+
+        bool PrepareCaptureDiagnostics(FFrameCapture& Capture);
+        void RecordCaptureDiagnostics(FFrameCapture& Capture, ID3D12GraphicsCommandList* CommandList,
+                                      bool Outputs, u32 SourceFrame, u32 TemporalSample);
 
         void Denoise(ID3D12GraphicsCommandList* CommandList);
 

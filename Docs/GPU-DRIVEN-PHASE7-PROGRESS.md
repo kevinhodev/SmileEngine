@@ -5,7 +5,9 @@ O A/B mais recente (`ae49c03`) reprovou duas capturas Bistro+GI; Emerald passou.
 CPU também reprovou. O reset do DDGI agora iguala o agendamento entre braços, mas não eliminou
 a variação. Isolar cache e resposta DDGI não bastou; sem NRD, os três blocos passaram,
 com imagem mais ruidosa e alteração também do clamp do produtor. Isso não prova defeito
-no SDK. Evidências e próximo teste estão no fim deste documento.
+no SDK. A sonda do mesmo frame (`1a5d5ee`) já encontrou variação nos sinais de entrada
+do NRD, com movimento/normal/profundidade idênticos. A próxima fronteira é o produtor
+desses sinais. Evidências e limites estão no fim deste documento.
 CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
@@ -2017,3 +2019,62 @@ respectivos isolamentos cumulativos. Cada chamada executa seus três blocos. O c
 `py -X utf8 Tools/SmileMCP/scripts/compare-gpu-driven-phase7-production.py <run.json>`.
 As combinações inválidas são recusadas; os manifestos confirmam os flags efetivos, e não
 apenas o nome do experimento. O CLI dos controles vermelhos continua retornando 1.
+
+
+### Sinais NRD do mesmo frame — 2026-11-10
+
+Implementado em `1a5d5ee`, com análise RGB/alpha separada em `889c58d`. A opção de captura
+`NrdIndirectDiagnostics` grava sete recursos do perfil indireto: movimento, normal/roughness,
+viewZ, diffuse/specular empacotados antes do denoise e diffuse/specular imediatamente depois.
+Todos pertencem ao frame e à amostra temporal do PNG. Os parâmetros registrados são os
+realmente enviados ao SDK naquele frame, não uma reconstituição após restaurar settings.
+Não são uma cópia de todo o estado interno/histórico do SDK.
+
+A preparação aloca READBACK antes do BeginFrame; as cópias restauram os estados rastreados.
+A escrita usa o flush já existente da captura offline e remove padding de linha. Não há
+readback decidindo draw, espera nova no frame normal ou cópia quando a opção está desligada.
+Em 1300×730 são 41.756.000 bytes de conteúdo por captura; os readbacks são temporários.
+O protocolo dos binários e a ordem dos parâmetros estão em `CAPTURE-PROTOCOL.md`.
+
+**Prova:** Release completo **74/74**; renderer e fixture Debug **2/2**. O teste usa 641×361
+para exigir padding e compara cada um dos sete arquivos byte a byte com o recurso GPU
+correspondente, antes de qualquer frame de restauração. Quatro negativos da engine foram
+reintroduzidos e desfeitos: saída ausente, frame deslocado, padding tratado como pixels e
+saída copiada antes do denoise. Todos reprovaram. Seis negativos derivados do leitor
+(frame, timestep, papel ausente, formato, rowBytes e arquivo truncado) também foram recusados;
+os artefatos originais não foram alterados. Diagnóstico solicitado sem NRD é recusado,
+sem publicar PNG como se tivesse os sinais.
+
+**Coleta única predeclarada:** `build/p7-nrd/2026-11-11T01-10-28-820Z-cpu-nrd-probe/`,
+realizada em 10/11, 22:10–22:12, São Paulo (nome UTC), build limpo `1a5d5ee`, Emerald,
+3060 Ti, sem editor/build/teste concorrente. Três blocos CPU, **1.440 pares de frames,
+12 PNGs e 84 binários** (501.072.000 bytes). GI, reflexos, cache e NRD normais ativos;
+CSM CPU em todos os braços. O comparador de cor passou nos três blocos. Os vermelhos
+anteriores continuam válidos e preservados: as cópias adicionais no frame Shoot podem
+alterar o escalonamento, e a neutralidade da observação não foi demonstrada. Este verde
+não substitui o gate normal nem fecha robustez ou promoção.
+
+Nos **18 pares** (seis por bloco), os parâmetros registrados concordam e movimento,
+normal/roughness e viewZ são bit a bit idênticos. Já o RGB de `diffuse_in` muda em
+**26,5964–28,0913%** dos pixels, e `specular_in` em **14,7395–15,0893%**. Não são percentuais
+de erro visível do PNG: contam qualquer diferença de bits no HDR float16, por menor que seja.
+O erro absoluto médio RGB de entrada fica em 0,0001906–0,0002652 (diffuse) e
+0,00009535–0,0001600 (specular). Alpha do diffuse muda em 0,09494–0,15806%; alpha do
+specular não muda. Separar RGB de alpha evita chamar diferença de hit distance de brilho.
+Não houve valores não finitos.
+
+O RGB de saída muda em 74,2662–77,1517% (diffuse) e 19,2087–19,7960% (specular), mas
+isso não mede sozinho amplificação perceptual nem prova defeito no NRD: **a entrada já
+varia antes dele**. O relatório é explicitamente diagnóstico e registra o SHA256 do script.
+Nenhuma tolerância foi relaxada e a sonda não decide promoção.
+
+**Próxima fronteira:** localizar a primeira diferença no produtor dos sinais indiretos
+(ReSTIR GI, reflexos e empacotamento), mantendo os settings normais e a captura no mesmo
+frame. A estabilidade da geometria limita a busca, mas ainda não identifica a causa.
+CSM CPU permanece padrão; custo global e Fase 7 seguem abertos.
+
+Comandos na fonte isolada, usando executável/shaders do mesmo build:
+`node Tools/SmileMCP/scripts/gpu-driven-phase7-production.mjs --cpu-control --nrd-probe --scene emerald --out-root D:/Engines/SmileEngine/build/p7-nrd`;
+`py -X utf8 Tools/SmileMCP/scripts/compare-gpu-driven-phase7-nrd-signals.py <run.json>`.
+A sonda recusa combinação com cache-off, terminator-off ou nrd-off. O diagnóstico não
+altera bake OMM, arquivos de cena ou as alterações DI paralelas de Fable.

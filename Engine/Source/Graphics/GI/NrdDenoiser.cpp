@@ -1,4 +1,5 @@
 #include "Smile/Graphics/GI/NrdDenoiser.h"
+#include "Smile/Graphics/Debug/FrameCapture.h"
 #include "Smile/Graphics/Backend/D3D12/GpuResources.h"
 #include "Smile/Graphics/Backend/D3D12/CommandQueue.h"
 #include "Smile/Core/HResultCheck.h"
@@ -356,7 +357,7 @@ namespace Smile {
     void FNrdDenoiser::SetFrame(const Mat44& _ViewToClip, const Mat44& _ViewToClipPrev,
                                 const Mat44& _WorldToView, const Mat44& _WorldToViewPrev,
                                 const Vec2& _Jitter, const Vec2& _JitterPrev, u32 _FrameIndex,
-                                f32 _TimeDeltaMs) {
+                                f32 _TimeDeltaMs, FFrameCapture* _Capture) {
 #if SMILE_NRD_ENABLED
         if (!Ready) return;
         nrd::CommonSettings cs{};
@@ -376,12 +377,43 @@ namespace Smile {
                                          : nrd::AccumulationMode::CONTINUE;
         cs.isMotionVectorInWorldSpace = false;
         nrd::SetCommonSettings(*Instance, cs);
+        if (_Capture && _Capture->WantsNrdDiagnostics()) {
+            FFrameCapture::FNrdCommonSettings S;
+            u32 Offset = 0;
+            auto Append = [&](const float* Data, u32 Count) {
+                std::memcpy(S.Values.data() + Offset, Data, Count * sizeof(float)); Offset += Count;
+            };
+            Append(cs.viewToClipMatrix,16); Append(cs.viewToClipMatrixPrev,16);
+            Append(cs.worldToViewMatrix,16); Append(cs.worldToViewMatrixPrev,16);
+            Append(cs.cameraJitter,2); Append(cs.cameraJitterPrev,2); Append(cs.motionVectorScale,3);
+            S.Values[Offset] = cs.timeDeltaBetweenFrames;
+            S.FrameIndex=cs.frameIndex; S.Width=cs.resourceSize[0]; S.Height=cs.resourceSize[1];
+            S.AccumulationMode=static_cast<u32>(cs.accumulationMode);
+            S.MotionVectorInWorldSpace=cs.isMotionVectorInWorldSpace;
+            _Capture->RecordNrdCommonSettings(S);
+        }
         LastCommonTimeDeltaMs = cs.timeDeltaBetweenFrames;
         ++CommonSettingsVersion;
 #else
         (void)_ViewToClip; (void)_ViewToClipPrev; (void)_WorldToView; (void)_WorldToViewPrev;
-        (void)_Jitter; (void)_JitterPrev; (void)_FrameIndex; (void)_TimeDeltaMs;
+        (void)_Jitter; (void)_JitterPrev; (void)_FrameIndex; (void)_TimeDeltaMs; (void)_Capture;
 #endif
+    }
+
+    bool FNrdDenoiser::PrepareCaptureDiagnostics(FFrameCapture& Capture) {
+        if (!Ready || SignalProfile != ESignalProfile::Indirect) return false;
+        static_assert(IO_COUNT == FFrameCapture::kNrdSignalCount);
+        std::array<ID3D12Resource*, IO_COUNT> Sources{};
+        for (u32 I=0;I<IO_COUNT;++I) Sources[I]=Io[I].Res.Get();
+        return Capture.PrepareNrdDiagnostics(Device.Get(), Sources);
+    }
+
+    void FNrdDenoiser::RecordCaptureDiagnostics(FFrameCapture& Capture, ID3D12GraphicsCommandList* CL,
+                                                bool Outputs, u32 SourceFrame, u32 TemporalSample) {
+        if (!Ready || SignalProfile != ESignalProfile::Indirect || !Capture.WantsNrdDiagnostics()) return;
+        const u32 Begin=Outputs?IO_OUT_DIFF:IO_MV, End=Outputs?IO_COUNT:IO_OUT_DIFF;
+        for (u32 I=Begin;I<End;++I)
+            Capture.RecordNrdSignal(CL,I,Io[I].Res.Get(),Io[I].State,SourceFrame,TemporalSample);
     }
 
 #if SMILE_NRD_ENABLED
