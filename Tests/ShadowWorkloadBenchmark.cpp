@@ -89,10 +89,12 @@ namespace {
 }
 int wmain(int Argc,wchar_t** Argv) try {
     Require(Argc==8 || (Argc==9 && (std::wstring_view(Argv[8])==L"--smoke" ||
-        std::wstring_view(Argv[8])==L"--cpu-control" || std::wstring_view(Argv[8])==L"--cpu-control-no-cache")),
-        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache]");
+        std::wstring_view(Argv[8])==L"--cpu-control" || std::wstring_view(Argv[8])==L"--cpu-control-no-cache" ||
+        std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi")),
+        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi]");
     const bool Smoke=Argc==9 && std::wstring_view(Argv[8])==L"--smoke";
-    const bool NoCache=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-cache";
+    const bool NoDdgi=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi";
+    const bool NoCache=NoDdgi || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-cache");
     const bool CpuControl=NoCache || (Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control");
     FKeepAwake Awake;
     const auto Dir=std::filesystem::absolute(Argv[2]);
@@ -150,6 +152,7 @@ int wmain(int Argc,wchar_t** Argv) try {
          << ",\"cpuControl\":" << (CpuControl?"true":"false")
          << ",\"captureResetContract\":2"
          << ",\"radianceCacheAllowed\":" << (NoCache?"false":"true")
+         << ",\"ddgiTerminatorOff\":" << (NoDdgi?"true":"false")
          << ",\"simulationHz\":60,\"dayLengthSeconds\":600,\"gpuShadowSourceSharing\":false,\"smoke\":" << (Smoke?"true":"false")
          << ",\"camera\":[" << Base.X << ',' << Base.Y << ',' << Base.Z << ',' << Pitch << ',' << Yaw
          << "],\"movers\":[";
@@ -178,6 +181,7 @@ int wmain(int Argc,wchar_t** Argv) try {
         S.SetUseAO(Lighting); S.SetRadianceCacheEnabled(Lighting&&!NoCache); S.SetRadianceCacheQuery(Lighting&&!NoCache);
         S.SetIndirectPrimary(Lighting?EIndirectPrimary::ReSTIR_SHaRC:EIndirectPrimary::Off);
         S.SetDenoiser(Lighting?EDenoiser::NRD:EDenoiser::None);
+        S.SetGIMeasureTerminatorOff(NoDdgi);
         for(const auto& Case:Cases) {
             if(CpuControl && std::string_view(Case.Name)!="combined") continue;
             if((Lighting || Smoke) && std::string_view(Case.Name)!="idle" &&
@@ -240,6 +244,7 @@ int wmain(int Argc,wchar_t** Argv) try {
                         "lighting regime changed during measurement");
                     Require(S.GetRadianceCacheEnabled()==(Lighting&&!NoCache) &&
                         S.GetRadianceCacheQuery()==(Lighting&&!NoCache),"radiance cache isolation changed during measurement");
+                    Require(S.GetGIMeasureTerminatorOff()==NoDdgi,"DDGI terminator isolation changed during measurement");
                     Require(R.RenderWidth()==1300 && R.RenderHeight()==730 &&
                         R.OutputWidth()==1300 && R.OutputHeight()==730 && !S.GetUseTAA(),
                         "native resolution or jitter regime changed during measurement");

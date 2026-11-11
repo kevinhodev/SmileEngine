@@ -27,6 +27,8 @@ def analyze_scene(directory,expected_build=None):
     require(type(reset_contract) is int and reset_contract in (1,2),"unknown capture reset contract")
     cache_allowed=meta.get("radianceCacheAllowed",True)
     require(type(cache_allowed) is bool and (cache_allowed or control),"invalid radiance cache isolation")
+    ddgi_off=meta.get("ddgiTerminatorOff",False)
+    require(type(ddgi_off) is bool and (not ddgi_off or (control and not cache_allowed)),"invalid DDGI terminator isolation")
     require(isinstance(control,bool) and not (control and smoke),"invalid experiment mode")
     arm_names=("cpu_a","cpu_b","cpu_c","cpu_d") if control else ARMS
     ref_a,test_a,ref_b,test_b=arm_names
@@ -127,6 +129,7 @@ def analyze_scene(directory,expected_build=None):
             # CPU schedule is deterministic; selected active probes/cache insertions may still
             # depend on GPU execution. Do not confuse those counters with scheduling inputs.
             invariants += "ddgiScheduledProbeStart ddgiScheduledProbeCount ddgiEffectiveProbeBudget ddgiLastUpdatedCascadeCount ddgiUpdateRayBudget ddgiAdaptiveRays ddgiProbeCompaction ddgiInterleavedUpdates ddgiProbeWakeInterval".split()
+        invariants.append("giTerminatorOff")
         image_cases=(("raster_gi","combined"),) if control else (("isolated","idle"),("isolated","combined"),("raster_gi","idle"),("raster_gi","combined"))
         for regime,case in image_cases:
             group={c["arm"]:c for c in captures if (c["regime"],c["workload"])==(regime,case)}
@@ -141,6 +144,7 @@ def analyze_scene(directory,expected_build=None):
             require(ref["cacheUpdate"]==(regime=="raster_gi" and cache_allowed) and
                     ref["cacheQuery"]==(regime=="raster_gi" and cache_allowed),
                     "capture radiance cache differs from declared isolation")
+            require(ref["giTerminatorOff"]==ddgi_off,"capture DDGI terminator differs from declared isolation")
             require(ref["gpuShadowSourceSharing"] is False and ref["gpuIndirectMainView"] and
                     ref["gpuCulling"] and ref["bindlessMaterials"] and ref["bindlessTransforms"] and
                     abs(ref["fovYDeg"]-60)<1e-4,"capture baseline differs from native workload")
