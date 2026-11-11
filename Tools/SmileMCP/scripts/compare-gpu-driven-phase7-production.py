@@ -13,6 +13,19 @@ base=importlib.util.module_from_spec(spec);spec.loader.exec_module(base)
 require=base.require
 ARMS=("off_a","on_a","off_b","on_b")
 METRICS=("sunMs","streamMs","rasterMs","frameGpuMs","wallMs","buildMs","shadowListsMs","submitMs")
+def timing_eligibility(report,path):
+    """Host observations may revoke timing eligibility, never approve it."""
+    eligible=not report.get("functionalOnly",False)
+    host_path=path.with_name("host-observations.json")
+    if host_path.exists():
+        host=json.loads(host_path.read_text(encoding="utf8"))
+        require(host.get("schema")==1 and host.get("timingsEligible") is False and
+                isinstance(host.get("reason"),str) and bool(host["reason"].strip()),
+                "invalid host timing exclusion")
+        report["hostObservations"]=host
+        eligible=False
+    return eligible
+
 def stats(values):
     return {"medianMs":float(np.median(values)),"p95Ms":float(np.percentile(values,95)),
             "minMs":float(min(values)),"maxMs":float(max(values)),"samples":len(values)}
@@ -24,7 +37,7 @@ def analyze_scene(directory,expected_build=None):
     smoke=meta["smoke"]
     control=meta.get("cpuControl",False)
     reset_contract=meta.get("captureResetContract",1)
-    require(type(reset_contract) is int and reset_contract in (1,2),"unknown capture reset contract")
+    require(type(reset_contract) is int and reset_contract in (1,2,3),"unknown capture reset contract")
     cache_allowed=meta.get("radianceCacheAllowed",True)
     require(type(cache_allowed) is bool and (cache_allowed or control),"invalid radiance cache isolation")
     ddgi_off=meta.get("ddgiTerminatorOff",False)
@@ -130,7 +143,7 @@ def analyze_scene(directory,expected_build=None):
         captures=list(csv.DictReader((directory/"captures.csv").open(encoding="utf8")))
         require(len(captures)==(4 if control else 17),"capture count differs from declared experiment")
         invariants="build preset outputWidth outputHeight renderWidth renderHeight historyReset temporalSampleIndex denoiser upscaler taa shadowCascadeCache gpuShadowSourceSharing gpuIndirectMainView gpuCulling gpuIndirectLocal bindlessMaterials bindlessTransforms useGI restirDI cameraX cameraY cameraZ pitchDeg yawDeg fovYDeg timeOfDayHours cacheUpdate cacheQuery".split()
-        if reset_contract==2:
+        if reset_contract>=2:
             # CPU schedule is deterministic; selected active probes/cache insertions may still
             # depend on GPU execution. Do not confuse those counters with scheduling inputs.
             invariants += "ddgiScheduledProbeStart ddgiScheduledProbeCount ddgiEffectiveProbeBudget ddgiLastUpdatedCascadeCount ddgiUpdateRayBudget ddgiAdaptiveRays ddgiProbeCompaction ddgiInterleavedUpdates ddgiProbeWakeInterval".split()
@@ -155,6 +168,8 @@ def analyze_scene(directory,expected_build=None):
                     abs(ref["fovYDeg"]-60)<1e-4,"capture baseline differs from native workload")
             for a,m in manifests.items():
                 require(("nrdIndirectSignals" in m)==nrd_probe,"NRD signals differ from declared probe regime")
+                if reset_contract>=3 and m["useGI"] and m["ddgiProbeCompactionEffective"]:
+                    require(m["ddgiOrderedSelectionEffective"] is True,"capture uses unordered DDGI selection")
                 require({k:m[k] for k in invariants}==ref,"capture invariants differ")
                 require(m["gpuIndirectSun"]==(not control and a.startswith("on")) and m["useSunShadows"]==(a!="sun_off"),
                         "capture submission/CSM state differs")
@@ -191,6 +206,11 @@ def analyze_scene(directory,expected_build=None):
 def main(path):
     report=json.loads(path.read_text(encoding="utf8"))
     require(report.get("passed") is True,"native run did not pass")
+    functional=report.get("functionalOnly",False)
+    require(type(functional) is bool and (not functional or
+            (report["experiment"]=="same-path-cpu-nrd-signals" and report["controlRepeats"]==3)),
+            "invalid functional-only regime")
+    report["timingsEligible"]=timing_eligibility(report,path)
     report["comparison"]={}
     for s in report["scenes"]:
         result=analyze_scene(Path(s["dir"]),report["build"])
@@ -201,7 +221,8 @@ def main(path):
     report["comparisonPassed"]=all(s["imageGatePassed"] for s in report["comparison"].values())
     report["passed"]=report["comparisonPassed"]
     dest=path.with_name("compared.json");dest.write_text(json.dumps(report,indent=2),encoding="utf8");print(dest)
-    print("PASS" if report["comparisonPassed"] else "FAIL: image difference exceeds repeat noise; timings retained, gate not promoted")
+    print(("IMAGE PASS: timings ineligible" if not report["timingsEligible"] else "PASS") if report["comparisonPassed"]
+          else "FAIL: image difference exceeds repeat noise; timings retained, gate not promoted")
     return 0 if report["comparisonPassed"] else 1
 
 if __name__=="__main__":

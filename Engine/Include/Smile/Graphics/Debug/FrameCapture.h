@@ -4,6 +4,7 @@
 #include <string>
 #include <array>
 #include "Smile/Core/Types.h"
+#include "Smile/Graphics/Debug/DDGICaptureProbe.h"
 
 // ================================================================================================
 // CAPTURA DETERMINISTICA — a regua da serie SHaRC (Docs/CAPTURE-PROTOCOL.md).
@@ -145,6 +146,7 @@ namespace Smile {
         u32  DDGIScheduledProbeStart = 0;
         bool DDGIProbeCompaction = false;
         bool DDGIProbeCompactionEffective = false;
+        bool DDGIOrderedSelectionEffective = false;
         u32  DDGIActiveProbeCount = 0;
         u32  DDGICompactedProbeCapacity = 0;
         u32  DDGIProbeWakeInterval = 0;
@@ -459,6 +461,7 @@ namespace Smile {
             bool         Success = false;
             std::wstring PngPath;
             std::wstring ManifestPath;
+            std::wstring DdgiPath;
             std::string  Error;
             u32          WarmupFrames = 0;
             std::array<std::wstring,16> NrdSignalPaths{};
@@ -514,6 +517,7 @@ namespace Smile {
             u32 FrameIndex = 0, Width = 0, Height = 0, AccumulationMode = 0;
             bool MotionVectorInWorldSpace = false;
         };
+        FDDGICaptureProbe& DdgiDiagnostics() {return DdgiProbe;}
         bool WantsNrdDiagnostics() const { return ShouldShoot() && ActiveRequest.NrdIndirectDiagnostics; }
         // Preparation before BeginFrame; recording never allocates or waits.
         bool PrepareNrdDiagnostics(ID3D12Device* Device,
@@ -588,6 +592,7 @@ namespace Smile {
         u32 NrdCopiedMask = 0, NrdSourceFrame = 0, NrdTemporalSample = 0;
         bool NrdPrepared = false, NrdCommonRecorded = false, NrdInvalid = false;
 
+        FDDGICaptureProbe DdgiProbe;
         FResult LastResult;
         bool    ResultReady = false;
     };

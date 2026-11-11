@@ -1801,6 +1801,15 @@ comportamento conservador.
 > volume e conjuntos de probes efetivamente selecionados durante o warmup. Custo global e promoção seguem
 > abertos; todos os experimentos, inclusive vermelhos, estão preservados no progresso.
 
+> **2026-11-11 — seleção observada e estabilizada:** conjuntos DDGI divergiam desde a amostra
+> 1 apesar de contagens/b0 iguais. O contrato de reset 3 usa desempate ordenado na GPU somente
+> na captura; gameplay continua paralelo. No controle instrumentado, os 18 pares concordam
+> nas 129 seleções; persistem residuais pequenos no volume e iluminação. Os três blocos PNG
+> instrumentados Emerald e os seis blocos CPU sem sondas (Bistro/Emerald) passaram nas
+> tolerâncias originais, build `f557839c`. Tempos inelegíveis por concorrência externa;
+> CSM CPU continua padrão. Falta A/B representativo CPU↔GPU sem sondas e sem concorrência:
+> a fase não está promovida. Evidências, tentativa inválida e limites no progresso.
+
 ### Objetivo
 
 Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline completo.

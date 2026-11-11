@@ -466,6 +466,7 @@ namespace Smile {
             std::array<FNrdSignal,kNrdSignalCount>& Signals; bool Enabled;
             ~FReleaseProbe() { if (Enabled) Signals={}; }
         } ReleaseProbe{NrdSignals,ActiveRequest.NrdIndirectDiagnostics};
+        struct FReleaseVolume {FDDGICaptureProbe& Probe;~FReleaseVolume(){Probe.Release();}} ReleaseVolume{DdgiProbe};
 
         // A sessao acabou: o preset pode voltar. Fica ANTES dos early returns de erro — falhar em
         // gravar o PNG nao e motivo para deixar o operador com o upscaler desligado sem saber.
@@ -487,6 +488,12 @@ namespace Smile {
             NrdCommon.Width!=_State.RenderWidth || NrdCommon.Height!=_State.RenderHeight)) {
             Result.Error="diagnostico NRD incompleto ou de outro frame";
             LastResult=Result; ResultReady=true; LogError("Captura: "+Result.Error); return;
+        }
+
+        if(ActiveRequest.NrdIndirectDiagnostics&&!DdgiProbe.Complete(_State.FrameIndex,_State.TemporalSampleIndex)) {
+            Result.Error="diagnostico DDGI incompleto ou de outro frame: "+std::to_string(DdgiProbe.RecordedFrames())+
+                "/"+std::to_string(DdgiProbe.FrameCount())+", invalid="+std::to_string(DdgiProbe.WasInvalid());
+            LastResult=Result;ResultReady=true;LogError("Captura: "+Result.Error);return;
         }
 
         // RGBA (backbuffer) -> BGR (encoder). O alfa fica de fora: depois do tonemap ele nao
@@ -555,6 +562,9 @@ namespace Smile {
         // manifesto alguem apagou.
         const fs::path PngTmp      = Dir / (Name + ".png.tmp");
         const fs::path ManifestTmp = Dir / (Name + ".json.tmp");
+        const fs::path DdgiPath=Dir/(Name+"_ddgi.bin"),DdgiTemp=Dir/(Name+"_ddgi.bin.tmp");
+        bool DdgiPublished=false;
+        u32 NrdPublishedMask=0;
         std::array<fs::path,kNrdSignalCount> NrdPaths,NrdTemps;
         if (ActiveRequest.NrdIndirectDiagnostics) for(u32 I=0;I<kNrdSignalCount;++I) {
             NrdPaths[I]=Dir/(Name+"_nrd_"+kNrdSignalNames[I]+".bin");
@@ -564,8 +574,9 @@ namespace Smile {
             std::error_code Ignored;
             fs::remove(PngTmp, Ignored);
             fs::remove(ManifestTmp, Ignored);
+            if(ActiveRequest.NrdIndirectDiagnostics){fs::remove(DdgiTemp,Ignored);if(DdgiPublished)fs::remove(DdgiPath,Ignored);}
             if (ActiveRequest.NrdIndirectDiagnostics) for(u32 I=0;I<kNrdSignalCount;++I) {
-                fs::remove(NrdTemps[I],Ignored); fs::remove(NrdPaths[I],Ignored);
+                fs::remove(NrdTemps[I],Ignored); if(NrdPublishedMask&(1u<<I))fs::remove(NrdPaths[I],Ignored);
             }
         };
 
@@ -595,6 +606,11 @@ namespace Smile {
                 DropTemporaries(); Result.Error="falha ao gravar sinais NRD";
                 LastResult=Result; ResultReady=true; LogError("Captura: "+Result.Error); return;
             }
+        }
+
+        if(ActiveRequest.NrdIndirectDiagnostics&&!DdgiProbe.Write(DdgiTemp)) {
+            DropTemporaries();Result.Error="falha ao gravar volume DDGI";
+            LastResult=Result;ResultReady=true;return;
         }
 
         // Manifesto PLANO, uma chave por linha — mesma forma dos sidecars que o SceneLoader ja le,
@@ -629,6 +645,9 @@ namespace Smile {
                              << ",\"bytes\":" << S.RowBytes*S.Rows << '}';
                     }
                     File << "]},\n";File.precision(Precision);
+                    File << "  \"ddgiVolumeDiagnostics\":{\"schema\":2,\"file\":\""
+                         << JsonEscape(Utf8(DdgiPath.filename().wstring())) << "\",\"frames\":"
+                         << DdgiProbe.FrameCount() << "},\n";
                 }
                 File << "  \"scene\": \"" << JsonEscape(ActiveRequest.SceneName) << "\",\n";
                 File << "  \"bookmarkSlot\": " << ActiveRequest.BookmarkSlot << ",\n";
@@ -691,6 +710,7 @@ namespace Smile {
                      << Bool(_State.DDGIProbeCompaction) << ",\n";
                 File << "  \"ddgiProbeCompactionEffective\": "
                      << Bool(_State.DDGIProbeCompactionEffective) << ",\n";
+                File << "  \"ddgiOrderedSelectionEffective\": " << Bool(_State.DDGIOrderedSelectionEffective) << ",\n";
                 File << "  \"ddgiActiveProbeCount\": "
                      << _State.DDGIActiveProbeCount << ",\n";
                 File << "  \"ddgiCompactedProbeCapacity\": "
@@ -941,8 +961,13 @@ namespace Smile {
         // rename desfaz o primeiro.
         std::error_code RenameEc;
         // Binary sidecars first; the existing manifest/PNG pair remains the publication marker.
-        if(ActiveRequest.NrdIndirectDiagnostics) for(u32 I=0;I<kNrdSignalCount && !RenameEc;++I)
+        if(ActiveRequest.NrdIndirectDiagnostics) for(u32 I=0;I<kNrdSignalCount && !RenameEc;++I) {
             fs::rename(NrdTemps[I],NrdPaths[I],RenameEc);
+            if(!RenameEc)NrdPublishedMask|=1u<<I;
+        }
+        if(ActiveRequest.NrdIndirectDiagnostics&&!RenameEc) {
+            fs::rename(DdgiTemp,DdgiPath,RenameEc);DdgiPublished=!RenameEc;
+        }
         if(!RenameEc) fs::rename(ManifestTmp, ManifestPath, RenameEc);
         if (!RenameEc) {
             fs::rename(PngTmp, PngPath, RenameEc);
@@ -967,6 +992,7 @@ namespace Smile {
         if(ActiveRequest.NrdIndirectDiagnostics) {
             for(u32 I=0;I<kNrdSignalCount;++I) Result.NrdSignalPaths[I]=NrdPaths[I].wstring();
             Result.NrdSourceFrame=NrdSourceFrame; Result.NrdTemporalSample=NrdTemporalSample;
+            Result.DdgiPath=DdgiPath.wstring();
         }
         LastResult          = Result;
         ResultReady         = true;
@@ -984,6 +1010,7 @@ namespace Smile {
     }
 
     void FFrameCapture::Release() {
+        DdgiProbe.Release();
         NrdSignals={};NrdPrepared=NrdCommonRecorded=NrdInvalid=false;NrdCopiedMask=0;
         Readback.Reset();
         ReadbackBytes = ReadbackWidth = ReadbackHeight = ReadbackPitch = 0;

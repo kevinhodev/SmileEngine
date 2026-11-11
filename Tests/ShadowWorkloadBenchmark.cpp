@@ -154,7 +154,7 @@ int wmain(int Argc,wchar_t** Argv) try {
          << ",\"minimumWarmupSeconds\":" << (Smoke?0:2)
          << ",\"preventIdleSleep\":true"
          << ",\"cpuControl\":" << (CpuControl?"true":"false")
-         << ",\"captureResetContract\":2"
+         << ",\"captureResetContract\":3"
          << ",\"radianceCacheAllowed\":" << (NoCache?"false":"true")
          << ",\"ddgiTerminatorOff\":" << (NoDdgi?"true":"false")
          << ",\"nrdAllowed\":" << (NoNrd?"false":"true")

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Smile/Core/Types.h"
+#include "Smile/Graphics/Debug/DDGICaptureProbe.h"
 #include "Smile/Math/Math.h"
 #include "Smile/Graphics/Backend/D3D12/ComputePipeline.h"
 #include "Smile/Graphics/RayTracing/RayEpsilons.h"
@@ -316,6 +317,10 @@ namespace Smile {
         void ResetHistoryOnce()   { HysteresisResetPending = true; }
         // Stronger than ordinary invalidation: start a capture from a canonical volume,
         // including scheduling, relocation/classification and GPU history. No drain/allocation.
+        bool PrepareCaptureSelection(ID3D12Device* Device);
+        void SetCaptureOrderedSelection(bool V) {CaptureOrderedSelection_=V;}
+        bool LastOrderedSelection() const {return LastOrderedSelection_;}
+        FDDGICaptureProbe::FSources CaptureSources() const;
         void ResetForDeterministicCapture();
         // Direct queue, before UpdatePerFrame and before dispatching DDGI on either queue.
         void RecordCaptureReset(ID3D12GraphicsCommandList* CommandList, FTextureSRVHeap& SRVHeap);
@@ -396,6 +401,8 @@ namespace Smile {
             }
             if (RelocateFramesLeft < Frames) RelocateFramesLeft = Frames;
         }
+        void BindProbeSelection(ID3D12GraphicsCommandList* CL,bool Ordered);
+        void DispatchProbeSelection(ID3D12GraphicsCommandList* CL,u32 Candidates,bool Ordered);
         void ScheduleUpdate();
         void RecordVolumeClear(ID3D12GraphicsCommandList* CommandList, FTextureSRVHeap& SRVHeap);
         void Transition(ID3D12GraphicsCommandList* CL, ID3D12Resource* Res,
@@ -411,6 +418,8 @@ namespace Smile {
         FComputePipeline UpdateDistPSO;
         FComputePipeline RelocatePSO;
         FComputePipeline CompactBuildPSO;
+        FComputePipeline CaptureSelectPSO;
+        bool CaptureOrderedSelection_=false,LastOrderedSelection_=false;
         FComputePipeline CompactFinalizePSO;
 
         Microsoft::WRL::ComPtr<ID3D12CommandSignature> DispatchCommandSignature;

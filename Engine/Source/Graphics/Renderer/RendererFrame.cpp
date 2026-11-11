@@ -1081,6 +1081,12 @@ namespace Smile {
             DDGI.TransitionForRead(CommandList);
         }
 
+        // On the direct queue AFTER its async DDGI wait (or synchronous update),
+        // before any lighting consumer. The readback never influences scheduling/draws.
+        if(CaptureState->Session.SessionActive()&&CaptureState->Session.Active().NrdIndirectDiagnostics&&Policy.VolumeLive)
+            CaptureState->Session.DdgiDiagnostics().Record(CommandList,DDGI.CaptureSources(),
+                FrameState->FrameIndex,FrameState->TemporalSampleIndex,CaptureState->Session.ShouldShoot());
+
         // Antes dos dois traces instrumentados: pixel que sai cedo nao escreve, e sem zerar o
         // alvo ele mostraria a medida de um frame antigo — quente onde nao houve trabalho nenhum.
         if (TimerCaptureActive) {

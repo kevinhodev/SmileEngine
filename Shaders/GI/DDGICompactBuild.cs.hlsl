@@ -14,14 +14,14 @@ cbuffer DDGICompactCB : register(b0) {
 // como autoridade: probe nova, regiao invalidada, follow-up, quota por cascata e
 // round-robin restante.
 cbuffer DDGISelectionPassCB : register(b1) {
-    uint SelectionMode;           // 0=nova, 1=follow-up, 2=quota, 3=restante, 4=legado
+    uint SelectionMode;           // 0=nova, 1=regional, 2=follow-up, 3=quota, 4=round-robin, 5=legado
     uint SelectionRayBudget;      // zero = sem teto (scheduler legado)
     uint SelectionRegularRayCost;
     uint SelectionNewRayCost;
     uint SelectionGlobalStart;
     uint SelectionAllowInactive;
     uint SelectionRegularWindow;
-    uint SelectionPadding;
+    uint SelectionCandidateCount; // only the ordered offline variant consumes this
     uint4 SelectionCascadeCursor;
     uint4 SelectionCascadeQuota;
 };
@@ -41,6 +41,17 @@ bool DDGI_InCascadeQuota(uint localIdx, uint cascade, uint probesPerCascade) {
 
 bool DDGI_ReserveSelection(uint rayCost, uint categoryCounter, uint capacity,
                            out uint destination) {
+#if defined(SMILE_ORDERED_CAPTURE_SELECTION)
+    // Exactly one invocation owns this pass. Keep the same budget/category contract,
+    // but admit candidates in ordinal order rather than racing CAS across groups.
+    const uint used=ActiveProbeCount[1];
+    if(SelectionRayBudget!=0u && (used>SelectionRayBudget || rayCost>SelectionRayBudget-used))return false;
+    ActiveProbeCount[1]=used+rayCost;
+    destination=ActiveProbeCount[0];ActiveProbeCount[0]=destination+1u;
+    if(destination>=capacity)return false;
+    ActiveProbeCount[categoryCounter]=ActiveProbeCount[categoryCounter]+1u;
+    return true;
+#else
     if (SelectionRayBudget != 0u) {
         [allow_uav_condition]
         while (true) {
@@ -58,10 +69,10 @@ bool DDGI_ReserveSelection(uint rayCost, uint categoryCounter, uint capacity,
     if (destination >= capacity) return false;
     InterlockedAdd(ActiveProbeCount[categoryCounter], 1u);
     return true;
+#endif
 }
 
-[numthreads(64, 1, 1)]
-void main(uint3 DTid : SV_DispatchThreadID) {
+void SelectOne(uint ordinalIndex) {
     const uint candidates = (uint)max((int)GICascadeParams.z, 0);
     if (candidates == 0u) return;
     const int3 count = (int3)DDGIPrefix[1].xyz; // GridCountRays
@@ -71,7 +82,7 @@ void main(uint3 DTid : SV_DispatchThreadID) {
     if (SelectionMode == 3u) {
         // A quota e uma lista pequena e contigua nas root constants; mapeia diretamente
         // para o cursor local de cada cascata em vez de varrer o volume inteiro.
-        uint ordinal = DTid.x;
+        uint ordinal = ordinalIndex;
         uint quotaCascade = 0u;
         const uint cascadeCount = min((uint)max((int)GICascadeParams.x, 1), 4u);
         [unroll]
@@ -86,8 +97,8 @@ void main(uint3 DTid : SV_DispatchThreadID) {
                            probesPerCascade;
         probeIdx = quotaCascade * probesPerCascade + local;
     } else {
-        if (DTid.x >= candidates) return;
-        probeIdx = (DTid.x + SelectionGlobalStart) % candidates;
+        if (ordinalIndex >= candidates) return;
+        probeIdx = (ordinalIndex + SelectionGlobalStart) % candidates;
     }
     const uint globalProbeIdx = probeIdx;
 
@@ -143,3 +154,18 @@ void main(uint3 DTid : SV_DispatchThreadID) {
     if (!DDGI_ReserveSelection(rayCost, categoryCounter, candidates, dst)) return;
     ActiveProbeIndices[dst] = globalProbeIdx;
 }
+
+#if defined(SMILE_ORDERED_CAPTURE_SELECTION)
+[numthreads(1,1,1)]
+void main(uint3 DTid : SV_DispatchThreadID) {
+    const uint cost=SelectionMode==0u?SelectionNewRayCost:SelectionRegularRayCost;
+    [loop] for(uint ordinal=0u;ordinal<SelectionCandidateCount;++ordinal) {
+        const uint used=ActiveProbeCount[1];
+        if(SelectionRayBudget!=0u && (used>SelectionRayBudget || cost>SelectionRayBudget-used))break;
+        SelectOne(ordinal);
+    }
+}
+#else
+[numthreads(64,1,1)]
+void main(uint3 DTid : SV_DispatchThreadID) { SelectOne(DTid.x); }
+#endif

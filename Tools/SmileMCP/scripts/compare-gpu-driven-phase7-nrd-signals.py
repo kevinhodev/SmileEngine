@@ -132,10 +132,13 @@ def difference(a, b):
 
 def main(path):
     r = json.loads(path.read_text(encoding="utf8"))
+    require(type(r.get("functionalOnly",False)) is bool,"invalid functional-only regime")
     require(r["passed"] is True and r["experiment"] == "same-path-cpu-nrd-signals" and r["controlRepeats"] == 3,
             "expected a complete predeclared three-block CPU NRD probe")
-    result = {"schema": 1, "build": r["build"], "diagnosticOnly": True,
+    result = {"schema": 1, "functionalOnly": r.get("functionalOnly",False), "timingsEligible": not r.get("functionalOnly",False), "build": r["build"], "diagnosticOnly": True,
               "analysisScriptSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "scenes": {}}
+    result["timingsEligible"]=production.timing_eligibility(r,path)
+    if "hostObservations" in r:result["hostObservations"]=r["hostObservations"]
     for s in r["scenes"]:
         d = Path(s["dir"])
         require(json.loads((d / "metadata.json").read_text())["nrdIndirectDiagnostics"] is True, "NRD probe not declared")

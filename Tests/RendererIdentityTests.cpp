@@ -3,6 +3,7 @@
 // active. Includes exact CSM depth parity (not final-color parity), and never edits scene assets.
 #include "Smile/Graphics/Renderer/Renderer.h"
 #include "Smile/Graphics/Renderer/RendererSceneState.h"
+#include "Smile/Graphics/Renderer/RendererCaptureState.h"
 #include "Smile/Graphics/Renderer/FrameContext.h"
 #include "Smile/Graphics/Renderer/RenderSettings.h"
 #include "Smile/Graphics/Backend/RenderBackend.h"
@@ -21,7 +22,61 @@
 
 namespace Smile {
     struct FRendererIdentityTestAccess {
-        static void CheckNrdCapturePayloads(Renderer& R,const FFrameCapture::FResult& Result) {
+        struct FVolumeFrame {u32 Frame,Sample,Compacted;std::vector<u32> Ids,Counts;std::array<u8,640> Constants;};
+        static FVolumeFrame ObserveVolume(Renderer& R) {
+            auto& D=R.DDGI;FVolumeFrame F{};F.Frame=R.GetFrameIndex()-1;F.Compacted=D.LastUpdateUsedProbeCompaction_?(D.LastOrderedSelection_?2:1):0;
+            const auto* C=D.MappedCB+static_cast<size_t>(D.FrameSlot)*sizeof(DDGIConstants);
+            std::memcpy(F.Constants.data(),C,F.Constants.size());
+            float Sample;std::memcpy(&Sample,C+80,4);F.Sample=static_cast<u32>(Sample);
+            F.Counts=ReadBufferWords(R,D.ActiveProbeCountBuf.Get(),D.ActiveProbeCountState);
+            F.Ids=ReadBufferWords(R,D.ActiveProbeIndicesBuf.Get(),D.ActiveProbeIndicesState);
+            if(F.Counts.size()!=7||F.Counts[0]>F.Ids.size())throw std::runtime_error("invalid actual DDGI count");
+            F.Ids.resize(F.Counts[0]);return F;
+        }
+        static void CheckVolumePayload(Renderer& R,const FFrameCapture::FResult& Result,
+                                       const std::vector<FVolumeFrame>& Expected) {
+            std::ifstream File(std::filesystem::path(Result.DdgiPath),std::ios::binary|std::ios::ate);
+            if(!File)throw std::runtime_error("DDGI binary missing");
+            const size_t Size=static_cast<size_t>(File.tellg());File.seekg(0);
+            std::vector<u8> B(Size);File.read(reinterpret_cast<char*>(B.data()),Size);size_t Offset=0;
+            auto Take=[&](size_t N){if(N>B.size()-Offset)throw std::runtime_error("DDGI binary truncated");
+                const u8* P=B.data()+Offset;Offset+=N;return P;};
+            auto U32=[&](){u32 V;std::memcpy(&V,Take(4),4);return V;};
+            auto U64=[&](){u64 V;std::memcpy(&V,Take(8),8);return V;};
+            if(std::memcmp(Take(8),"SMDDGI2\0",8)||U32()!=2)throw std::runtime_error("DDGI binary ABI");
+            const u32 Frames=U32(),Capacity=U32(),Counters=U32(),CbBytes=U32(),Volumes=U32();
+            if(Frames!=Result.WarmupFrames+1||Counters!=7||CbBytes!=640||Volumes!=4||
+               U32()!=Result.NrdSourceFrame||U32()!=Result.NrdTemporalSample)
+                throw std::runtime_error("DDGI binary and PNG identify different frames");
+            std::array<u64,4> Bytes{};
+            for(u32 I=0;I<4;++I){U32();U32();U64();U32();U64();Bytes[I]=U64();}
+            const auto Last=ObserveVolume(R);
+            if(!Expected.empty()&&Expected.size()!=Frames)throw std::runtime_error("DDGI oracle skipped warmup");
+            for(u32 I=0;I<Frames;++I) {
+                const u32 Frame=U32(),Sample=U32(),Compacted=U32();
+                const auto* Ids=Take(static_cast<size_t>(Capacity)*4);
+                const auto* Counts=Take(28);const auto* Constants=Take(640);
+                if(Compacted>2)throw std::runtime_error("unknown DDGI selection mode");
+                const FVolumeFrame* F=Expected.empty()?(I+1==Frames?&Last:nullptr):&Expected[I];
+                if(F&&(Frame!=F->Frame||Sample!=F->Sample||Compacted!=F->Compacted||F->Ids.size()>Capacity||
+                    std::memcmp(Counts,F->Counts.data(),28)||std::memcmp(Ids,F->Ids.data(),F->Ids.size()*4)||
+                    std::memcmp(Constants,F->Constants.data(),640)))
+                    throw std::runtime_error("DDGI history differs from actual GPU warmup frame");
+            }
+            auto& D=R.DDGI;
+            std::array<std::vector<u8>,4> Actual;
+            Actual[0]=ReadPixels(R,D.IrradAtlas.Get(),D.AtlasState,8);
+            Actual[1]=ReadPixels(R,D.DistAtlas.Get(),D.DistState,4);
+            for(u32 I=2;I<4;++I){const auto W=ReadBufferWords(R,I==2?D.ProbeDataBuf.Get():D.ProbeRayCountBuf.Get(),
+                I==2?D.ProbeDataState:D.ProbeRayCountState);Actual[I].resize(W.size()*4);
+                std::memcpy(Actual[I].data(),W.data(),Actual[I].size());}
+            for(u32 I=0;I<4;++I)if(Bytes[I]!=Actual[I].size()||std::memcmp(Take(Bytes[I]),Actual[I].data(),Actual[I].size()))
+                throw std::runtime_error("DDGI volume differs from actual capture frame");
+            if(Offset!=B.size())throw std::runtime_error("DDGI probe has trailing bytes");
+        }
+        static void CheckNrdCapturePayloads(Renderer& R,const FFrameCapture::FResult& Result,
+                                            const std::vector<FVolumeFrame>& Expected={}) {
+            CheckVolumePayload(R,Result,Expected);
             const u32 BytesPerPixel[]{4,4,4,8,8,8,8,16,16,8,8,8,8,16,16,16};
             const char* Names[]{"mv","normal_roughness","viewz","diffuse_in","specular_in","diffuse_out","specular_out",
                 "gi_reservoir0","gi_reservoir1","gi_raw","reflection_trace","reflection_raydata","reflection_raw",
@@ -70,6 +125,68 @@ namespace Smile {
                 if(Exp==31||!std::isfinite(Sum)||std::abs(Sum-V)>std::abs(V)*0.001f+0.000001f)
                     throw std::runtime_error("hit terms do not reconstruct actual reflection trace");
             }
+        }
+        static void CheckOrderedSelectionFixture(Renderer& R) {
+            auto& D=R.DDGI;auto* Device=R.Backend->Device.Native();auto& Heap=R.Backend->SRVHeap;
+            Drain(R);if(!D.PrepareCaptureSelection(Device))throw std::runtime_error("ordered selector unavailable");
+            DDGIConstants C{};C.GridCountRays={4,4,4,128};C.AtlasParams.W=128;
+            C.Cascades.Params={2,64,128,1};
+            for(auto& G:C.Cascades.GridMinSpacing)G={0,0,0,1};
+            auto CB=GpuResources::CreateUploadBuffer(Device,sizeof(C),1);
+            std::memcpy(CB.Mapped,&C,sizeof(C));
+            auto Input=GpuResources::CreateUploadBuffer(Device,128*sizeof(Vec4),1,false);
+            std::array<Vec4,128> InputData{};
+            for(u32 I=0;I<64;++I)InputData[I].W=-1; // first normal threadgroup has no eligible probe
+            std::memcpy(Input.Mapped,InputData.data(),sizeof(InputData));
+            const u32 Srv=Heap.Allocate(1);
+            D3D12_SHADER_RESOURCE_VIEW_DESC S{};S.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+            S.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;S.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            S.Buffer.NumElements=128;Heap.CreateSRV(Device,Input.Resource.Get(),S,Srv);
+            auto Hr=[](HRESULT H){if(FAILED(H))throw std::runtime_error("ordered fixture D3D12 failure");};
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> A;
+            Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> L;
+            Hr(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&A)));
+            Hr(Device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,A.Get(),nullptr,IID_PPV_ARGS(&L)));
+            ID3D12DescriptorHeap* Heaps[]{Heap.Native()};L->SetDescriptorHeaps(1,Heaps);
+            D.Transition(L.Get(),D.ActiveProbeIndicesBuf.Get(),D.ActiveProbeIndicesState,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            D.Transition(L.Get(),D.ActiveProbeCountBuf.Get(),D.ActiveProbeCountState,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            const UINT Zero[4]{};
+            L->ClearUnorderedAccessViewUint(Heap.GpuHandle(D.ActiveProbeCountUAVSlot),
+                Heap.CpuHandleStaging(D.ActiveProbeCountUAVSlot),D.ActiveProbeCountBuf.Get(),Zero,0,nullptr);
+            D3D12_RESOURCE_BARRIER B{};B.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;B.UAV.pResource=D.ActiveProbeCountBuf.Get();
+            L->ResourceBarrier(1,&B);
+            D.BindProbeSelection(L.Get(),true);L->SetComputeRootConstantBufferView(0,CB.Resource->GetGPUVirtualAddress());
+            L->SetComputeRootDescriptorTable(1,Heap.GpuHandle(Srv));
+            L->SetComputeRootDescriptorTable(2,Heap.GpuHandle(D.ActiveProbeBuildUAVStart));
+            // Only ordinals 64..127 are eligible; the budget admits precisely IDs 64,65,66.
+            const u32 Params[16]{4,192,64,16,0,0,128,128,0,0,0,0,0,0,0,0};
+            L->SetComputeRoot32BitConstants(3,16,Params,0);D.DispatchProbeSelection(L.Get(),128,true);
+            D.Transition(L.Get(),D.ActiveProbeIndicesBuf.Get(),D.ActiveProbeIndicesState,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            D.Transition(L.Get(),D.ActiveProbeCountBuf.Get(),D.ActiveProbeCountState,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            Hr(L->Close());ID3D12CommandList* Lists[]{L.Get()};R.Backend->DirectQueue.ExecuteAndSync(Lists,1);
+            Heap.Free(Srv,1);
+            const auto Counts=ReadBufferWords(R,D.ActiveProbeCountBuf.Get(),D.ActiveProbeCountState);
+            const auto Ids=ReadBufferWords(R,D.ActiveProbeIndicesBuf.Get(),D.ActiveProbeIndicesState);
+            if(Counts[0]!=3||Counts[1]!=192||Counts[6]!=3||Ids[0]!=64||Ids[1]!=65||Ids[2]!=66)
+                throw std::runtime_error("ordered selection did not admit the ordinal prefix under budget");
+        }
+        static bool OrderedWasUsed(Renderer& R){return R.DDGI.LastOrderedSelection();}
+        static void CheckVolumeBudgetGuard(Renderer& R) {
+            FDDGICaptureProbe Probe;
+            if(Probe.Prepare(R.Backend->Device.Native(),R.DDGI.CaptureSources(),0xFFFFFFFFu)||Probe.HasResources())
+                throw std::runtime_error("unbounded DDGI capture allocation was accepted");
+        }
+        static void CancelVolumeCapture(Renderer& R) {
+            auto& P=R.CaptureState->Session.DdgiDiagnostics();
+            if(!P.HasResources()||P.CanRelease(0))throw std::runtime_error("DDGI readback ignores its submission fence");
+            R.CaptureState->Session.Cancel("test cancellation with warmup copies");
+            R.Backend->DirectQueue.Flush();
+            if(!P.CanRelease(R.Backend->DirectQueue.NativeFence()->GetCompletedValue()))
+                throw std::runtime_error("completed DDGI readback cannot retire");
+        }
+        static void CheckVolumeReleased(Renderer& R) {
+            if(R.CaptureState->Session.DdgiDiagnostics().HasResources())
+                throw std::runtime_error("canceled DDGI capture readback was retained");
         }
         static void CheckHitTermsReleased(const Renderer& R) {
             if(R.Reflections.HitTermsTable!=FReflections::kInvalidSlot||R.Reflections.HitTerms[0]||
@@ -1500,8 +1617,10 @@ int wmain(int Argc, wchar_t** Argv) try {
         Q.ResetHistory=true;Q.PinTimeOfDayHours=16.0f;
         Q.NrdIndirectDiagnostics=true;
         Require(R.RequestCapture(Q),"NRD timing capture refused");
+        std::vector<FRendererIdentityTestAccess::FVolumeFrame> VolumeHistory;
         for(u32 I=0;I<4;++I) {
-            Frames(R,1);const auto Now=FRendererIdentityTestAccess::NrdTiming(R);
+            Frames(R,1);VolumeHistory.push_back(FRendererIdentityTestAccess::ObserveVolume(R));
+            const auto Now=FRendererIdentityTestAccess::NrdTiming(R);
             for(size_t J=0;J<Now.size();++J) {
                 Require(Now[J].Version>Previous[J].Version,"NRD timing check did not execute denoising");
                 Require(std::abs(Now[J].DeltaMs-1000.0f/60.0f)<0.00001f,
@@ -1510,16 +1629,42 @@ int wmain(int Argc, wchar_t** Argv) try {
             Previous=Now;
         }
         FFrameCapture::FResult Result;bool Finished=false;
-        for(u32 I=0;I<32 && !Finished;++I) {Frames(R,1);Finished=R.ConsumeCaptureResult(Result);}
+        for(u32 I=0;I<32 && !Finished;++I) {Frames(R,1);
+            VolumeHistory.push_back(FRendererIdentityTestAccess::ObserveVolume(R));Finished=R.ConsumeCaptureResult(Result);}
         Require(Finished,"NRD timing capture did not complete");
         Require(Result.Success,Result.Error.c_str());
         Require(Result.NrdSourceFrame+1==R.GetFrameIndex() && Result.NrdTemporalSample==8,
             "NRD sidecars do not name the frame that produced the PNG");
-        FRendererIdentityTestAccess::CheckNrdCapturePayloads(R,Result);
+        FRendererIdentityTestAccess::CheckNrdCapturePayloads(R,Result,VolumeHistory);
         Frames(R,3);const auto Restored=FRendererIdentityTestAccess::NrdTiming(R);
         FRendererIdentityTestAccess::CheckHitTermsReleased(R);
         for(size_t J=0;J<Restored.size();++J) Require(Restored[J].Version>Previous[J].Version &&
             Restored[J].DeltaMs==0.0f,"NRD automatic timing was not restored after capture");
+        Require(!FRendererIdentityTestAccess::OrderedWasUsed(R),"ordered selection leaked into gameplay");
+        Q.Label="repeat_ordered_volume";Q.WarmupFrames=8;
+        Require(R.RequestCapture(Q),"repeated ordered capture refused");
+        std::vector<FRendererIdentityTestAccess::FVolumeFrame> RepeatedHistory;
+        FFrameCapture::FResult Repeated;bool RepeatedDone=false;
+        for(u32 I=0;I<32&&!RepeatedDone;++I){Frames(R,1);
+            RepeatedHistory.push_back(FRendererIdentityTestAccess::ObserveVolume(R));
+            RepeatedDone=R.ConsumeCaptureResult(Repeated);}
+        Require(RepeatedDone&&Repeated.Success,"repeated ordered capture failed");
+        FRendererIdentityTestAccess::CheckNrdCapturePayloads(R,Repeated,RepeatedHistory);
+        Require(RepeatedHistory.size()==VolumeHistory.size(),"ordered selection histories have different lengths");
+        for(size_t I=0;I<VolumeHistory.size();++I){auto A=VolumeHistory[I].Ids,B=RepeatedHistory[I].Ids;
+            std::sort(A.begin(),A.end());std::sort(B.begin(),B.end());
+            Require(A==B&&VolumeHistory[I].Compacted==RepeatedHistory[I].Compacted,
+                "ordered capture selected different probe sets after the same reset");
+            Require(VolumeHistory[I].Compacted!=1,"capture used the parallel nondeterministic selector");}
+        Frames(R,1);
+        FRendererIdentityTestAccess::CheckVolumeBudgetGuard(R);
+        Q.Label="cancel_volume_warmup";Q.WarmupFrames=8;
+        Require(R.RequestCapture(Q),"cancelable volume capture refused");Frames(R,1);
+        FRendererIdentityTestAccess::CancelVolumeCapture(R);
+        FFrameCapture::FResult Canceled;
+        Require(R.ConsumeCaptureResult(Canceled)&&!Canceled.Success,"canceled DDGI capture did not report refusal");
+        Frames(R,1);FRendererIdentityTestAccess::CheckVolumeReleased(R);
+
         // Cover no warmup and odd warmup after a resize of the GI producer itself.
         // Preparing at BeginSession would bind the wrong reservoir on an odd warmup.
         const bool HalfWas=Settings.GetGIHalfRes();
@@ -1566,6 +1711,7 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(Finished&&Out.Success,"DDGI scheduler capture failed");Frames(R,1);
         }
     }
+    FRendererIdentityTestAccess::CheckOrderedSelectionFixture(R);
     R.Shutdown();
     std::cout << "PASS: renderer lifecycle, pending pick, slot reuse, visibility, reload e A/B "
                  "do picking bindless\n";

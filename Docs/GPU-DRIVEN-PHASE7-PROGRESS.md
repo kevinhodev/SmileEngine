@@ -1,18 +1,16 @@
 # Fase 7 — streams de sombras e classes restantes
 
-Estado em 2026-11-10: **implementada funcionalmente; não promovida por custo/robustez da régua**.
-O A/B mais recente (`ae49c03`) reprovou duas capturas Bistro+GI; Emerald passou. O controle
-CPU também reprovou. O reset do DDGI agora iguala o agendamento entre braços, mas não eliminou
-a variação. Isolar cache e resposta DDGI não bastou; sem NRD, os três blocos passaram,
-com imagem mais ruidosa e alteração também do clamp do produtor. Isso não prova defeito
-no SDK. A sonda do mesmo frame (`1a5d5ee`) já encontrou variação nos sinais de entrada
-do NRD, com os guides empacotados de movimento/normal/profundidade idênticos. A sonda dos
-produtores (`6a83bc8`) estreitou a fronteira: direção/PDF e hit distance dos reflexos
-concordam na precisão armazenada, mas a radiância já varia no trace; os reservoirs GI
-também variam antes do pack. A separação dos termos (`638e87c`) encontrou direta e fonte
-idênticas nos 18 pares, com a maior variação no fallback DDGI e uma variação bem menor no
-cache. A próxima fronteira é o estado consultado do DDGI. Evidências e limites estão no
-fim deste documento.
+Estado em 2026-11-11: **implementada funcionalmente; não promovida por custo/validação representativa**.
+A seleção DDGI da captura foi observada por IDs durante o aquecimento: o CAS do orçamento
+admitia conjuntos diferentes mesmo com contagens e constantes b0 iguais. Capturas com reset
+agora usam desempate por ordinal na GPU; gameplay preserva o seletor paralelo. O contrato de
+reset é 3. No controle instrumentado, os 18 pares têm conjuntos iguais em todas as 129
+amostras. Persistem diferenças numéricas pequenas no volume/iluminação, documentadas abaixo;
+isso não é determinismo bit a bit da engine nem diagnóstico de defeito no NRD.
+Os três blocos instrumentados Emerald e os seis blocos CPU sem sondas (três Bistro, três
+Emerald) passaram no gate PNG original, build `f557839c`. Concorrência de CPU tornou os tempos
+inelegíveis; nenhuma melhoria de custo foi aprovada. O próximo gate é o A/B representativo
+CPU↔GPU sem sondas e sem concorrência. Os vermelhos anteriores permanecem no histórico.
 CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
@@ -2221,3 +2219,117 @@ A Fase 7 continua não promovida; CSM CPU permanece padrão. O custo de produç�
 remedido nem aprovado por esta sonda. A árvore DI paralela segue preservada e fora do build.
 Comandos: os mesmos `--cpu-control --nrd-probe --scene emerald`, com
 `--out-root D:/Engines/SmileEngine/build/p7-hit`, seguidos dos comparadores de cor e sinais.
+
+
+### Histórico DDGI observado e correção do desempate — 2026-11-11
+
+A sonda `e742cbd` foi testada com leitura GPU independente para todos os frames do warmup:
+IDs válidos, sete counters e os 640 bytes realmente ligados em b0. Os quatro snapshots do
+volume também batem byte a byte com a GPU no frame do PNG. Aquecimentos 0,8,9, dimensões
+ímpares, cancelamento com fence e recusa de alocação sem limite estão cobertos. Release
+74/74 e renderer Debug 2/2. Quatro negativos restaurados reprovaram: CB do outro slot,
+lista deslocada, atlas não copiado e fence ignorada. Os testes CPU cobrem conjuntos com
+mesma contagem e IDs diferentes, permutação/cauda não usada, janela linear e corrupção.
+
+A coleta pré-correção está em
+`build/p7-volume/2026-11-11T02-57-13-860Z-cpu-nrd-probe/`, build limpo `e742cbd`.
+Apesar do nome UTC de 11/11, foi coletada em **10/11, 23:57–23:58, São Paulo**. Três blocos
+CPU Emerald, N=128, 120 amostras por braço, 1.440 pares / 12 PNGs / 204 binários,
+1.789.503.744 bytes. Nenhum build/teste/editor concorrente; configurações normais de GI,
+reflexos, cache e NRD, CSM CPU. Os três blocos passaram no PNG, mas isso NÃO prova que os
+inputs do volume concordam. Todos os resultados anteriores, inclusive vermelhos, permanecem.
+
+Nos **18 pares**, os 640 bytes de b0 concordam em todas as 129 amostras. A amostra 0 usa a
+janela linear e tem conjunto igual; **todas as amostras 1..128 têm conjuntos diferentes**.
+Na amostra 1 a diferença simétrica tem **264–340 IDs**, com counters iguais nos 18 pares:
+2.048 ativos, 131.072 raios, 256 de quota e 1.792 de round-robin. Isso não é apenas uma
+permutação da lista nem uma comparação da capacidade não usada. A amostra 128 ainda difere
+em 344–486 IDs; alguns motivos de seleção também já divergem nessa altura.
+
+No volume final, irradiância muda em 51,9282–53,2551% dos texels, distância em
+39,0159–40,3819%, probe data em 46,0782–47,8187% e ray counts em 5,4309–5,9295% dos elementos.
+Esses percentuais são de bits, não limiares visuais de PNG. A observação de conjuntos e
+constantes é exata no domínio descrito; não grava todos os root constants b1 de cada fase
+nem prova que todo outro input da engine é igual. A liberdade de desempate do CAS está no
+fonte e explica por que contagem + seed nunca garantiram a seleção repetível.
+
+O conserto usa seleção por ordinal na GPU somente durante captura com reset, preservando
+fases e orçamento. O caminho normal continua paralelo; não é uma otimização de gameplay.
+O contrato passa a 3 e o arquivo de volume a schema 2, com identificação do modo efetivo.
+Uma nova coleta é necessária para avaliar o efeito; o verde pré-correção não é evidência
+do conserto. O protocolo e os limites estão em `CAPTURE-PROTOCOL.md`.
+
+
+### Resultado do desempate ordenado — 2026-11-11
+
+**Implementação:** `47fb18f7`; modo funcional declarado pelo runner em `f557839c`.
+A PSO ordenada é preparada antes do BeginFrame, usa uma invocação e percorre ordinais
+crescentes dentro das mesmas fases, predicados, quotas, custos e cursores. O modo normal
+continua paralelo, inclusive nas amostras de desempenho fora da sessão de captura. A captura
+sem reset também conserva o caminho paralelo. Não há enumeração CPU, readback roteando
+trabalho ou mudança de orçamento. A variante ordenada é custo offline, não ganho de gameplay.
+
+**Cobertura:** Release 74/74; fixture + renderer Debug 2/2. O fixture GPU exige exatamente
+IDs 64,65,66 em 128 sondas, com as primeiras 64 inelegíveis e orçamento de 192 raios.
+Duas capturas reais após reset comparam todos os conjuntos do histórico; frames normais
+exigem modo ordenado desligado. Os três negativos restaurados ficaram vermelhos: ligar a
+PSO paralela, percorrer ordinais ao contrário e deixar o modo vazar para gameplay. Somam-se
+aos quatro negativos da cópia/lifetime descritos acima. Os leitores CPU passam 5 testes
+DDGI e 4 NRD, com subcasos; o novo caso de exclusão de tempos também tem mutação vermelha.
+Logs em `build/phase7-order-*-tests.log`, `phase7-order-negatives.log`,
+`phase7-volume-negatives.log` e `phase7-host-exclusion-negative.log`.
+
+**Controle instrumentado, predeclarado como somente funcional:**
+`build/p7-ordered/2026-11-11T03-49-51-201Z-cpu-nrd-functional/`.
+Build limpo `f557839c`, Emerald, 3060 Ti, **11/11 00:49:51–00:52:18 São Paulo**.
+Três blocos, 1.440 pares de frames, 12 PNGs, 204 binários / 1.789.503.744 bytes.
+GI/reflexos/cache/NRD normais, CSM CPU, N=128. Um build externo PS2 estava ativo no início;
+`functionalOnly:true` e `timingsEligible:false` foram declarados antes da coleta. Não é
+medição de custo e não foi reclassificada depois de olhar as imagens.
+
+- Os **18 pares** têm conjuntos idênticos nas **129 amostras**. A primeira é linear;
+  as 128 seguintes são compactadas ordenadas. Nenhum frame usa compacto paralelo.
+- Probe data e ray counts finais são bit a bit iguais nos 18 pares. Irradiância ainda
+  difere em **0,00556–3,27037%** dos texels (erro absoluto médio **1,48e-9–8,19e-7**).
+  Distância é exata em 7 pares e varia até **0,11539%** dos texels nos demais
+  (erro médio máximo **1,85e-5**). São diferenças de bits, não erro visível do PNG.
+- No primeiro bloco, b0 difere em algumas amostras nos offsets **608,612,624,628,632**,
+  campos RGB de `EnvironmentSky`/`EnvironmentGround`. Nos dois outros blocos os 640 bytes
+  são idênticos em todo o histórico. Logo não se pode declarar todos os inputs iguais.
+  O ambiente vem de `Atmosphere.GetSkyAmbient` via `FFrameAmbient`; observar sua integração
+  e o readback é uma próxima fronteira, não uma causa já demonstrada para todo residual.
+- Guides empacotados, direção/PDF armazenados do raio e direta continuam idênticos nos 18
+  pares, com zero trocas de fonte. O fallback DDGI ainda muda em **0,27435–5,52713%** dos
+  seus pixels, com erro médio RGB **5,24e-10–1,44e-7**. A resposta do cache também conserva
+  diferenças pequenas. Inputs e outputs NRD não são bit a bit iguais; os três gates PNG
+  passam. Nenhum limiar mudou. O efeito observado é estabilização da seleção, com forte
+  redução do residual observado neste controle, não eliminação de toda variação.
+
+A tentativa anterior em `build/p7-ordered/2026-11-11T03-45-40-484Z-cpu-nrd-functional/`
+foi recusada pelo runner: executável `47fb18f7` frente a fonte `f557839c`. O link havia
+falhado por arquivo em uso. Ela permanece inválida e preservada; não contribui para os
+resultados. O link foi refeito e terminou antes de iniciar a coleta válida acima.
+
+**Controle sem sondas extras, seis blocos predeclarados:**
+`build/p7-ordered-normal/2026-11-11T03-54-48-439Z-cpu-control/`.
+Mesmo build, **11/11 00:54:48–00:58:22 São Paulo**, 2.880 pares / 24 PNGs, nenhum binário
+NRD/DDGI. Três blocos Bistro e três Emerald, iluminação normal e CSM CPU. Todos passaram
+nas tolerâncias originais. Entre os braços B/D, o máximo de `pixelsOver5Percent` foi
+**0,000316%** na Bistro e **0,008957%** na Emerald, abaixo do piso de 0,05%; máximos de
+`meanAbs` foram **0,002101** e **0,003635**, abaixo do piso de 0,75. Os controles A↔C e
+cada braço permanecem completos no `compared.json`; não houve seleção de um bloco verde.
+
+Um novo build externo foi observado durante Emerald, antes do resultado das imagens.
+`host-observations.json` registra a exclusão de tempos, e o comparador publica
+`timingsEligible:false`, mantendo o regime de imagem original. O sidecar só pode revogar
+eligibilidade, nunca aprová-la; os três analisadores compartilham essa regra. Campo com
+string/número no lugar de false, razão vazia ou tentativa de aprovar é recusado. A versão
+bruta do runner permanece preservada; o relatório analisado agrega a observação de host.
+Os snapshots de processos ficam em `build/phase7-order-normal-concurrency-*.log` e os
+resultados em `build/phase7-order-normal-color.log`.
+
+**Limite e próximo passo:** o controle CPU sem sondas sustenta a régua de repetição nas duas
+cenas desta rodada. Não substitui o A/B CSM CPU↔GPU completo, nem aprova custo. Esse A/B e
+uma janela sem concorrência ainda faltam. Os dados instrumentados não provam neutralidade
+bit a bit das cópias, e não atribuem o residual ao SDK. CSM CPU permanece padrão e a
+Fase 7 continua não promovida. As mudanças DI paralelas seguem fora do build isolado.

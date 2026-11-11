@@ -239,6 +239,7 @@ smile_graphics_domain(Debug
     DebugView
     FlickerHeatmap
     FrameCapture
+    DDGICaptureProbe
     GpuProfiler
     ShaderTimer
     VramTracker

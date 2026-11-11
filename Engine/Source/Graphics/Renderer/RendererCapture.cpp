@@ -446,6 +446,14 @@ namespace Smile {
         } Guard{ CaptureState->SetupGuard };
         CaptureState->SetupGuard = true;
 
+        auto& VolumeProbe=CaptureState->Session.DdgiDiagnostics();
+        if(!CaptureState->Session.SessionActive()&&VolumeProbe.HasResources()&&
+           VolumeProbe.CanRelease(Backend->DirectQueue.NativeFence()->GetCompletedValue()))VolumeProbe.Release();
+        // A canceled warmup may still own pending copies. Only an explicit new diagnostic
+        // request waits here; ordinary frames retire them from the completed-fence check above.
+        if(CaptureState->Session.HasPendingRequest()&&CaptureState->Session.Pending().NrdIndirectDiagnostics&&
+           VolumeProbe.HasResources()) {Backend->DirectQueue.Flush();VolumeProbe.Release();}
+
         // Restauracao ANTES de abrir sessao nova: as duas mexem em upscaler/render scale, e as
         // duas so podem acontecer aqui, fora da gravacao do command list.
         if (CaptureState->Session.HasPendingRestore()) {
@@ -531,8 +539,16 @@ namespace Smile {
             CaptureState->Session.Cancel("diagnostico NRD indireto indisponivel");
             return;
         }
+        if(CaptureState->Session.Active().ResetHistory && !DDGI.PrepareCaptureSelection(Backend->Device.Native())) {
+            CaptureState->Session.Cancel("selecao ordenada DDGI indisponivel para captura");return;
+        }
         if (CaptureState->Session.Active().ResetHistory)
             Settings().NotifyDeterministicCapture();
+        if(CaptureState->Session.Active().NrdIndirectDiagnostics &&
+           !VolumeProbe.Prepare(Backend->Device.Native(),DDGI.CaptureSources(),
+                                CaptureState->Session.Active().WarmupFrames)) {
+            CaptureState->Session.Cancel("diagnostico do volume DDGI indisponivel");return;
+        }
         PrepareProbe();
         if (!CaptureState->Session.SessionActive()) return;
         LogInfo("Captura: aquecendo " +
@@ -594,6 +610,7 @@ namespace Smile {
         S.DDGIScheduledProbeStart = DDGI.ScheduledProbeStart();
         S.DDGIProbeCompaction = DDGI.GetProbeCompaction();
         S.DDGIProbeCompactionEffective = DDGI.LastUpdateUsedProbeCompaction();
+        S.DDGIOrderedSelectionEffective = _Policy.VolumeLive && DDGI.LastOrderedSelection();
         S.DDGIActiveProbeCount = DDGI.LastActiveProbeCount();
         S.DDGICompactedProbeCapacity = DDGI.LastCompactedProbeCapacity();
         S.DDGIProbeWakeInterval = DDGI.ProbeWakeInterval();
@@ -763,6 +780,7 @@ namespace Smile {
 
     void Renderer::FinishFrameCapture(const FFrameModes& _Modes,
                                       const FEffectiveIndirectPolicy& _Policy, u32 _FrameSlot) {
+        CaptureState->Session.DdgiDiagnostics().MarkSubmitted(Backend->DirectQueue.LastSignaledValue());
         if (!CaptureState->Session.AdvanceFrame()) return;
         // A captura e offline e paga um unico stall antes de mapear os readbacks.
         Backend->DirectQueue.Flush();

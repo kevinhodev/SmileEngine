@@ -697,3 +697,116 @@ O teste pode conferi-los entre Finish e essa restauração, sem renderizar outro
 A PSO fica disponível para reutilização e é invalidada pelo hot reload.
 Como nas sondas anteriores, o timing/codegen do frame instrumentado pode mudar: os seus
 verdes PNG não substituem os controles normais nem promovem custo/qualidade.
+
+
+### Estado DDGI e seleção durante o aquecimento
+
+A opção diagnóstica acrescenta `ddgiVolumeDiagnostics` schema 1, com um arquivo `_ddgi.bin`.
+O schema NRD 3 anterior não muda. O novo arquivo tem os IDs/counters/cbuffer de **cada** frame
+renderizado do warmup e do Shoot, mais o volume no frame do PNG. A gravação é na fila direta,
+depois da espera pelo DDGI assíncrono (ou depois do update síncrono), antes dos consumidores.
+A sonda de cópia não cria outra espera GPU nem modifica seleção, orçamento ou shaders.
+O desempate de capturas com reset é uma política separada, descrita no contrato 3 abaixo. O flush offline já
+existente precede a leitura do arquivo; contadores/dados nunca decidem draws ou fallback.
+
+A preparação ocorre antes do BeginFrame inicial da sessão, em locais transacionais. O total
+de readbacks (histórico + snapshots) tem teto de 512 MiB, conferido em u64 antes de alocar;
+um pedido que excede o teto é recusado, sem reduzir o warmup. O teste usa `UINT32_MAX` de
+warmup somente para conferir essa recusa, sem tentar uma alocação gigante. O registro não
+aloca nem mapeia. IDs e constantes são cópias da GPU, não reconstruções do shadow de CPU.
+Os 640 bytes úteis de `DDGIConstants` terminam em EnvironmentGround, excluindo o padding
+final de alinhamento do CBV; TraceParams.x identifica a amostra temporal do shader.
+
+O layout little endian (sem padding de structs C++) é:
+
+- Header: `8s + 8*u32`, 40 B. Magic `SMDDGI1\0`, versão 1, número de frames,
+  capacidade de IDs, sete dwords de counters, 640 bytes de cbuffer, quatro volumes,
+  frame absoluto final e amostra temporal final.
+- Quatro descritores, cada um `u32 format, u32 dimension, u64 width, u32 height,
+  u64 rowBytes, u64 bytes` (36 B). Ordem: irradiância RGBA16F, distância RG16F,
+  probe data float4 e ray counts uint. Nas duas texturas, width é pixels; nos buffers,
+  é bytes. Linhas de textura saem sem RowPitch/padding.
+- Para cada frame: `u32 frame, u32 sample, u32 compacted`, a capacidade inteira de IDs
+  uint32, sete counters uint32 e os 640 bytes copiados do CBV realmente ligado naquele slot.
+- Por fim, os quatro payloads de volume, na ordem dos descritores.
+
+Em modo compactado, somente os primeiros `counters[0]` IDs são válidos: o restante da
+capacidade não é entrada do shader e é ignorado pela análise. Duplicatas e IDs fora do
+universo são recusados. A comparação ordena os IDs antes de comparar; ordem de scatter
+não equivale a conjunto diferente. Os counters são diagnóstico bruto preservado.
+
+Após reset de histerese há frames **sem compactação**. Nesse modo o shader não lê a lista:
+a janela é `(ProbeCompactionParams.y + workIdx) % GICascadeParams.z`, limitada por
+ProbeCompactionParams.z. O leitor deriva essa seleção implícita das constantes efetivamente
+copiadas, validando modo, limites e amostra; ignora a lista/counters antigos que esse modo
+não consome. O arquivo distingue os modos, sem apresentar uma lista não usada como trabalho.
+
+O header e o último registro têm de identificar o mesmo frame/amostra do PNG. O histórico
+não pode pular/repetir amostras. `compare-gpu-driven-phase7-ddgi.py <run.json>` compara os
+18 pares do controle CPU, registra a primeira divergência de conjuntos e diferenças do
+volume. Constantes diferentes são reportadas por offset, sem declarar automaticamente
+que um descritor físico diferente significa conteúdo diferente. É diagnóstico: preserva
+o gate PNG independente e não promove uma rodada reprovada.
+
+Cada frame submetido anota sua fence nos readbacks. Cancelar durante o warmup conserva os
+recursos até essa fence concluir; frames normais coletam sem esperar. Um novo pedido
+explícito de diagnóstico pode pagar um flush offline se o anterior cancelado ainda estiver
+em voo. Finish libera após o flush já existente; resize/shutdown seguem seus drenos de cena.
+O teste cobre cancelamento, fence anterior recusada e coleta após conclusão.
+Testes CPU: `py -B Tests/DDGICaptureValidationTests.py` (numpy), incluindo permutação de IDs,
+cauda não usada, conjunto diferente com contagens iguais, janela linear e dados inválidos.
+
+
+### Contrato de reset 3: desempate determinístico da seleção DDGI
+
+O controle `e742cbd` mostrou que os 640 bytes de b0 podem ser idênticos e ainda assim as
+listas compactadas escolherem conjuntos diferentes: o CAS do orçamento admite os candidatos
+que chegam primeiro. Quantidade, orçamento e prioridade por fase iguais não fixam esse
+desempate. No controle de 18 pares, a primeira diferença de conjunto surgiu na amostra 1,
+com 264–340 IDs na diferença simétrica, apesar de ambos terem 2.048 sondas / 131.072 raios.
+
+Capturas com `ResetHistory=true` agora usam `DDGICompactBuildOrdered`, preparado antes do
+BeginFrame da sessão. Ele executa uma invocação na GPU e admite candidatos por ordinal
+crescente dentro de cada fase, parando quando o custo da fase não cabe no orçamento restante.
+As fases, predicados de elegibilidade, quotas, custos e cursores são os mesmos da variante
+normal; `SelectOne` é compartilhada. Não há enumeração CPU, readback decidindo trabalho,
+novo buffer de seleção ou alteração do orçamento para tornar o teste verde.
+
+Essa escolha é EXCLUSIVA da sessão de captura com reset. Gameplay e medições normais de
+custo continuam no seletor paralelo. Captura sem reset também preserva essa política.
+O custo serial do seletor ordenado pertence ao aquecimento offline e não é melhora de
+performance da engine. O manifesto registra `ddgiOrderedSelectionEffective` pelo caminho
+que efetivamente executou, condicionado ao volume estar ativo. O benchmark declara
+`captureResetContract: 3`; o comparador exige seleção ordenada quando há compactação na
+captura GI. Contratos 1/2 históricos continuam analisáveis sem reescrever seus dados.
+
+O binário DDGI passa à versão/schema 2 (`SMDDGI2\0`), preservando os tamanhos do layout.
+O campo de modo por frame vale 0 para janela linear implícita, 1 para compacto paralelo e
+2 para compacto ordenado. A versão 1 aceita só 0/1. O analisador conserva suporte às duas
+versões. Em contrato 3, qualquer modo compacto paralelo ou diferença de conjunto reprova
+`orderedSelectionPassed`, preservando o relatório completo; em contratos antigos esse gate
+é nulo (não exigido), não um verde fictício. Esse resultado não substitui o gate PNG.
+
+A integração grava duas capturas após o mesmo reset e compara os conjuntos de cada frame;
+fora da sessão exige que o modo ordenado esteja desligado. Um fixture GPU com 128 sondas,
+primeiras 64 inelegíveis e orçamento para três de custo 64 exige exatamente IDs 64,65,66
+e total 192 raios. Usa os helpers de bind/dispatch da produção. Assim, PSO paralela com
+um único grupo não passa acidentalmente: ela não alcançaria nenhuma sonda elegível.
+
+
+`--functional-only` no runner é permitido somente com `--cpu-control --nrd-probe`.
+É declarado antes da coleta, ganha sufixo `-cpu-nrd-functional` e grava
+`functionalOnly:true, timingsEligible:false` no relatório. Serve para verificar a seleção
+sob carga concorrente de CPU; não muda qualidade, orçamento ou número de blocos. Os três
+analisadores preservam a inelegibilidade de tempos. Um verde funcional não aprova custo
+nem substitui a rodada representativa sem concorrência. Os dados não são reclassificados
+como funcionais depois de olhar seu resultado.
+
+
+Uma exclusão de tempos observada no host pode ser registrada em `host-observations.json`
+ao lado de `run.json`: schema 1, `timingsEligible:false` e `reason` não vazia. Ela preserva
+o regime e os dados brutos, mas faz os três comparadores publicarem tempos inelegíveis e
+anexarem a observação. Esse sidecar só revoga; true, string/número no lugar de false ou
+razão vazia são recusados. Ausência mantém a regra do regime declarado. Registrar concorrência
+antes de avaliar as imagens não altera suas tolerâncias nem converte uma imagem reprovada
+em aprovada. `timingsEligible` tampouco substitui os demais gates de proveniência/custo.

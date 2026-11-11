@@ -40,7 +40,7 @@ namespace Smile {
             u32 GlobalStart = 0;
             u32 AllowInactive = 0;
             u32 RegularWindow = 0;
-            u32 Padding = 0;
+            u32 CandidateCount = 0;
             u32 CascadeCursor[4]{};
             u32 CascadeQuota[4]{};
         };
@@ -566,6 +566,29 @@ namespace Smile {
         Transition(CL, ProbeRayCountBuf.Get(), ProbeRayCountState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
 
+    void FDDGI::BindProbeSelection(ID3D12GraphicsCommandList* CL,bool Ordered) {
+        (Ordered?CaptureSelectPSO:CompactBuildPSO).Bind(CL);
+    }
+    void FDDGI::DispatchProbeSelection(ID3D12GraphicsCommandList* CL,u32 Candidates,bool Ordered) {
+        if(Candidates)CL->Dispatch(Ordered?1u:(Candidates+63)/64,1,1);
+    }
+    bool FDDGI::PrepareCaptureSelection(ID3D12Device* Device) {
+        try {if(!CaptureSelectPSO.GetPSO())CaptureSelectPSO.InitializeWithConstants(
+            Device,"DDGICompactBuildOrdered.cs_6_0.cso",1,2,16,1);return true;}
+        catch(const std::exception& E){LogError(std::string("Ordered DDGI capture: ")+E.what());return false;}
+    }
+
+    FDDGICaptureProbe::FSources FDDGI::CaptureSources() const {
+        FDDGICaptureProbe::FSources S;
+        S.Volume={IrradAtlas.Get(),DistAtlas.Get(),ProbeDataBuf.Get(),ProbeRayCountBuf.Get()};
+        S.States={AtlasState,DistState,ProbeDataState,ProbeRayCountState};
+        S.Indices=ActiveProbeIndicesBuf.Get();S.Counters=ActiveProbeCountBuf.Get();
+        S.IndexState=ActiveProbeIndicesState;S.CounterState=ActiveProbeCountState;
+        S.Constants=CB.Get();S.ConstantOffset=static_cast<u64>(FrameSlot)*sizeof(DDGIConstants);
+        S.ConstantBytes=offsetof(DDGIConstants,EnvironmentGround)+sizeof(Vec4); // exclude tail alignment padding
+        S.Compacted=LastUpdateUsedProbeCompaction_;S.Ordered=LastOrderedSelection_;return S;
+    }
+
     void FDDGI::ResetForDeterministicCapture() {
         if (!Ready) return;
         HysteresisResetPending = true;
@@ -829,6 +852,7 @@ namespace Smile {
                                    ActiveProbeIndicesBuf && ActiveProbeCountBuf &&
                                    ActiveProbeDispatchArgsBuf;
         LastUpdateUsedProbeCompaction_ = UseCompaction;
+        LastOrderedSelection_=UseCompaction&&CaptureOrderedSelection_&&CaptureSelectPSO.GetPSO();
         if (!UseCompaction) {
             LastActiveProbeCount_ = std::min(ScheduledProbeCount_, CandidateProbeCount_);
             LastSelectedRayCount_ = LastActiveProbeCount_ * kRaysPerProbe;
@@ -869,7 +893,7 @@ namespace Smile {
                 _SRVHeap.CpuHandleStaging(ActiveProbeCountUAVSlot),
                 ActiveProbeCountBuf.Get(), Zero, 0, nullptr);
 
-            CompactBuildPSO.Bind(_CL);
+            BindProbeSelection(_CL,LastOrderedSelection_);
             _CL->SetComputeRootConstantBufferView(0, CBAddr());
             _CL->SetComputeRootDescriptorTable(1, _SRVHeap.GpuHandle(ProbeDataSRVSlot));
             _CL->SetComputeRootDescriptorTable(2, _SRVHeap.GpuHandle(ActiveProbeBuildUAVStart));
@@ -898,7 +922,6 @@ namespace Smile {
 
             auto DispatchSelectionPhase = [&](EDDGISelectionMode Mode) {
                 Selection.Mode = static_cast<u32>(Mode);
-                _CL->SetComputeRoot32BitConstants(3, 16, &Selection, 0);
                 u32 PhaseCandidates = CompactCandidates;
                 if (Mode == EDDGISelectionMode::CascadeQuota) {
                     PhaseCandidates = 0;
@@ -907,8 +930,9 @@ namespace Smile {
                 } else if (Mode == EDDGISelectionMode::RoundRobin) {
                     PhaseCandidates = Selection.RegularWindow;
                 }
-                if (PhaseCandidates > 0)
-                    _CL->Dispatch((PhaseCandidates + 63) / 64, 1, 1);
+                Selection.CandidateCount=PhaseCandidates;
+                _CL->SetComputeRoot32BitConstants(3,16,&Selection,0);
+                DispatchProbeSelection(_CL,PhaseCandidates,LastOrderedSelection_);
                 // As fases posteriores enxergam o budget consumido pelas anteriores.
                 UAVBarrier(ActiveProbeCountBuf.Get());
             };
@@ -1027,6 +1051,7 @@ namespace Smile {
     }
 
     void FDDGI::CreatePipelines(ID3D12Device* _Device) {
+        CaptureSelectPSO={}; // hot reload invalidates the lazily created offline variant
         TracePSO.Initialize(_Device, "DDGITrace.cs_6_9.cso", 11, 1, true);
         UpdatePSO.Initialize(_Device, "DDGIUpdate.cs_6_0.cso", 4, 1);
         UpdateDistPSO.Initialize(_Device, "DDGIUpdateDist.cs_6_0.cso", 4, 1);

@@ -12,6 +12,8 @@ const cacheOff=process.argv.includes("--cache-off");
 const ddgiOff=process.argv.includes("--ddgi-terminator-off");
 const nrdOff=process.argv.includes("--nrd-off");
 const nrdProbe=process.argv.includes("--nrd-probe");
+const functionalOnly=process.argv.includes("--functional-only");
+if(functionalOnly&&(!cpuControl||!nrdProbe))throw new Error("--functional-only requires --cpu-control --nrd-probe");
 if(smoke&&cpuControl)throw new Error("--smoke and --cpu-control are mutually exclusive");
 if(cacheOff&&!cpuControl)throw new Error("--cache-off requires --cpu-control");
 if(ddgiOff&&(!cpuControl||!cacheOff))throw new Error("--ddgi-terminator-off requires --cpu-control --cache-off");
@@ -37,9 +39,9 @@ if(outputOption>=0&&(!process.argv[outputOption+1]||process.argv[outputOption+1]
 const outputRoot=outputOption<0?path.join(root,"build/bin/Release/Captures/Validation/phase7-production"):
   path.resolve(process.argv[outputOption+1]);
 const out=path.join(outputRoot,
-  new Date().toISOString().replaceAll(":","-").replaceAll(".","-")+(smoke?"-smoke":nrdProbe?"-cpu-nrd-probe":nrdOff?"-cpu-no-nrd":ddgiOff?"-cpu-no-ddgi":cacheOff?"-cpu-no-cache":cpuControl?"-cpu-control":""));
+  new Date().toISOString().replaceAll(":","-").replaceAll(".","-")+(functionalOnly?"-cpu-nrd-functional":smoke?"-smoke":nrdProbe?"-cpu-nrd-probe":nrdOff?"-cpu-no-nrd":ddgiOff?"-cpu-no-ddgi":cacheOff?"-cpu-no-cache":cpuControl?"-cpu-control":""));
 await make(out,{recursive:true});
-const report={schema:1,build:git("rev-parse","--short","HEAD"),startedAt:new Date().toISOString(),
+const report={schema:1,functionalOnly,timingsEligible:!functionalOnly,build:git("rev-parse","--short","HEAD"),startedAt:new Date().toISOString(),
   experiment:nrdProbe?"same-path-cpu-nrd-signals":nrdOff?"same-path-cpu-control-no-nrd":ddgiOff?"same-path-cpu-control-no-ddgi":cacheOff?"same-path-cpu-control-no-cache":cpuControl?"same-path-cpu-control":"representative-ab",controlRepeats:cpuControl?3:0,smoke,scenes:[]};
 try{
   for(const scene of scenes){
