@@ -22,7 +22,13 @@ const active=execFileSync("powershell.exe",["-NoProfile","-Command",
 if(active!=="0")throw new Error("An editor or shadow workload benchmark is running; preserve the user's session");
 const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
 if(!smoke&&git("status","--porcelain"))throw new Error("Clean tree required; --smoke is development-only");
-const out=path.join(root,"build/bin/Release/Captures/Validation/phase7-production",
+const outputOption=process.argv.indexOf("--out-root");
+if(outputOption>=0&&(!process.argv[outputOption+1]||process.argv[outputOption+1].startsWith("--")))
+  throw new Error("--out-root requires a directory");
+// An isolated checkout adds path depth. WIC's temporary PNG path must still fit on Windows.
+const outputRoot=outputOption<0?path.join(root,"build/bin/Release/Captures/Validation/phase7-production"):
+  path.resolve(process.argv[outputOption+1]);
+const out=path.join(outputRoot,
   new Date().toISOString().replaceAll(":","-").replaceAll(".","-")+(smoke?"-smoke":cpuControl?"-cpu-control":""));
 await make(out,{recursive:true});
 const report={schema:1,build:git("rev-parse","--short","HEAD"),startedAt:new Date().toISOString(),
