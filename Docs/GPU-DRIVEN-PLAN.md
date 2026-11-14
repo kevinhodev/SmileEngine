@@ -1818,6 +1818,14 @@ comportamento conservador.
 > de custo. Próximo gate: medir CPU↔GPU sem concorrência e avaliar critical path/drift.
 > CSM CPU continua padrão e a Fase 7 segue não promovida por custo. Evidência no progresso.
 
+> **2026-11-13 — custo medido.** O A/B da Bistro e Emerald completou 7.680 pares de
+> frames e 34 capturas no build `73689b8e`, com tempos elegíveis e imagem aprovada.
+> No combinado com GI, o CSM GPU custa mais 0,441/0,552 ms e o frame inteiro varia
+> dentro da diferença entre repetições CPU. Com apenas objetos dinâmicos, o frame
+> GPU sobe 0,154/0,244 ms e o p95 excede a referência CPU nas duas cenas.
+> CSM CPU segue como padrão e GPU fica opt-in. A medição está concluída e o gate
+> de custo da Fase 7 reprova a promoção. Dados e método estão no progresso.
+
 ### Objetivo
 
 Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline completo.

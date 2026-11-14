@@ -1,6 +1,11 @@
 # Fase 7 — streams de sombras e classes restantes
 
-Estado em 2026-11-11: **implementada funcionalmente; A/B visual aprovado, promoção de custo pendente**.
+Estado em 2026-11-13: **implementada funcionalmente, A/B visual aprovado e promoção
+reprovada pelo custo**. O A/B com tempos válidos na RTX 3060 Ti repetiu o verde visual
+na Bistro e Emerald. Com GI e movimento combinado, a submissão GPU acrescentou
+0,441/0,552 ms ao CSM. A mediana do frame inteiro ficou dentro da variação entre
+repetições CPU. O caso isolado de objetos dinâmicos ultrapassou o teto de p95
+nas duas cenas. CSM CPU é o padrão e o indireto fica opt-in.
 A seleção DDGI da captura foi observada por IDs durante o aquecimento: o CAS do orçamento
 admitia conjuntos diferentes mesmo com contagens e constantes b0 iguais. Capturas com reset
 agora usam desempate por ordinal na GPU; gameplay preserva o seletor paralelo. O contrato de
@@ -10,9 +15,9 @@ isso não é determinismo bit a bit da engine nem diagnóstico de defeito no NRD
 Os três blocos instrumentados Emerald e os seis blocos CPU sem sondas (três Bistro, três
 Emerald) passaram no gate PNG original, build `f557839c`. O A/B CPU↔GPU completo sem sondas,
 build `100c3429`, também passou nas duas cenas: 7.680 pares de frames e 34 capturas,
-com repouso, câmera/objetos/sol em movimento e GI/NRD. Concorrência de CPU tornou os tempos
-inelegíveis; nenhuma melhoria de custo foi aprovada. O próximo gate é a medição de custo
-CPU↔GPU sem concorrência. Os vermelhos anteriores permanecem no histórico.
+com repouso, câmera/objetos/sol em movimento e GI/NRD. A concorrência de CPU tornou
+os tempos daquela rodada inelegíveis. A repetição com tempos válidos, build
+`73689b8e`, está registrada ao fim deste documento.
 CSM e sombras locais suportam
 casters `OpaqueOneSided`, `OpaqueTwoSided` e `Masked`. O main view também passou a consumir as três
 classes nos dois ramos do prepass e no G-buffer. A primeira fatia descrita abaixo migrou somente
@@ -2399,3 +2404,56 @@ corrigido por uma mudança exclusiva de captura. CSM CPU permanece padrão, GPU 
 a Fase 7 continua não promovida por custo. Não entra nova arquitetura de fonte compartilhada
 com main view sem medição própria; essa avaliação continua ligada ao produtor da Fase 8.
 As oito modificações DI paralelas não entraram no build isolado e continuam preservadas.
+
+
+### A/B de custo do CSM — 2026-11-13
+
+A matriz completa rodou no build isolado limpo `73689b8e`, com RTX 3060 Ti e resolução
+1300×730, em **13/11 22:51:56–22:56:15, São Paulo**. O diretório
+`build/p7-cost/2026-11-14T01-51-56-623Z/` usa UTC. Foram 7.680 pares de frames em oito
+cenários por cena, 120 amostras por braço, e 34 PNGs. O comparador aprovou os oito
+grupos de imagem e os dois controles com o CSM desligado. Os braços GPU tiveram
+zero recusas, canários e reconstruções da lista CPU completa. No repouso, o cache
+conservou zero refresh e zero draws nos quatro braços.
+
+O relatório `compared.json` registra `timingsEligible:true`. Em 14 snapshots de
+`host-samples.jsonl`, o monitor observou apenas o benchmark dentre os processos
+checados durante a coleta. Sem erro de amostragem ou frame interrompido. O maior
+tempo de parede foi 17,431 ms na Bistro e 22,905 ms na Emerald.
+
+No movimento combinado com GI, as medianas CPU → GPU foram as seguintes.
+
+- Bistro. CSM **1,366 → 1,807 ms** (+0,441). Frame GPU **14,644 → 14,588 ms**
+  (−0,056), com variação de 0,402 ms entre repetições CPU. Tempo de parede
+  **14,753 → 14,573 ms**, com variação CPU de 0,335 ms.
+- Emerald. CSM **1,360 → 1,913 ms** (+0,552). Frame GPU **15,818 → 15,914 ms**
+  (+0,096), com variação de 0,786 ms entre repetições CPU. Tempo de parede
+  **15,870 → 15,963 ms**, com variação CPU de 0,667 ms.
+
+A preparação CPU das listas caiu de 0,104/0,112 ms para 0,0002/0,0001 ms. A etapa
+CPU de submissão teve mediana maior nos dois braços GPU de cada cena. A mediana
+GPU do CSM clássico variou 0,016 ms entre repetições na Bistro e 0,015 ms na
+Emerald, bem abaixo do acréscimo do passe. O delta do frame inteiro e o delta do
+tempo de parede no combinado ficaram dentro da variação entre braços CPU.
+
+Apliquei ao p95 do frame GPU a referência usada no progresso da fase, isto é,
+o maior p95 entre os braços CPU somado à diferença entre suas medianas. No
+combinado com GI, o pior p95 GPU ficou dentro do teto nas duas cenas. Com apenas
+objetos dinâmicos, a mediana do frame GPU subiu **0,154 ms na Bistro** e
+**0,244 ms na Emerald**, com diferença zero entre medianas CPU. O pior p95 GPU
+passou de **3,309 para 3,503 ms** na Bistro e de **4,184 para 4,446 ms** na Emerald,
+comparando o teto CPU com o pior braço GPU. A mediana de parede também subiu
+0,159/0,221 ms nesse cenário.
+
+O controle de repouso com GI na Emerald aponta variação do frame inteiro com
+mediana zero no CSM. O p95 desse controle merece leitura junto do tempo do passe
+antes de atribuí-lo à submissão de sombras. No cenário dinâmico isolado, o
+acréscimo do CSM acompanha a piora do frame nas duas cenas.
+
+**Decisão de promoção.** O custo reprova a adoção do CSM indireto como padrão
+na matriz medida. O caminho CPU permanece o padrão e o GPU fica disponível
+para perfis que demonstrem ganho. O resultado fecha a medição pendente da
+Fase 7 e identifica a próxima questão de custo, que é reduzir o trabalho
+extra quando só a metade dinâmica precisa ser atualizada. Os números medem
+a RTX 3060 Ti com o benchmark sem Qt e com os oito arquivos DI de trabalho
+fora do build isolado.
