@@ -1982,11 +1982,32 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > enviado ao culling. O resultado mede a economia de CPU e parede nessa vista.
 > O cache reserva **32.000.000 bytes** de listas CPU nesse cenário.
 >
-> O cache acompanha o modo de culling GPU e tem controle para A/B.
-> Alterações de membresia ainda reconstroem a partição. Os consumidores CPU de
-> sombra e chuva podem percorrer todos os casters, e o restante do tempo no frame
-> sintético ainda é alto. Atualização incremental de membresia, distinção de
-> mundo lógico e residente, budgets, backpressure e streaming com fences seguem abertos.
+> O cache acompanha o modo de culling GPU e tem controle para A/B. Os consumidores
+> CPU de sombra e chuva podem percorrer todos os casters, e o restante do tempo
+> no frame sintético ainda é alto.
+>
+> **2026-11-20 — edições pontuais na partição CPU.** O renderer captura os índices
+> marcados antes de o produtor das instâncias consumir a lista da cena. As dicas
+> ficam pendentes até a montagem das listas, inclusive se o preparo for
+> interrompido. Com a estrutura e as tabelas de material e malha estáveis, o cache
+> atualiza até oito índices distintos. A lista completa, os complementos de
+> fallback, os contadores de casters e os materiais mais frequentes no fallback
+> são atualizados juntos. Inserir ou remover um item pode deslocar parte dos
+> vetores ordenados. `DrawListRowsPatched` mede as linhas tratadas e
+> `DrawListSceneScanned` mede a varredura de rebuild.
+>
+> Mudança estrutural ou de classes globais volta ao rebuild. Quando muda a
+> membresia, lotes grandes, dicas incompletas ou o risco de truncar no limite
+> de draws também pedem rebuild. Uma rajada só de transforms dinâmicos preserva
+> a partição se as versões de raster e dos casters estáticos continuarem iguais.
+> O teste de hardware cobre ocultação e revelação de Blend, contagem por
+> material, visibilidade sem dica, preparo interrompido e mobilidade no CSM.
+> Build Release completo e CTest 75/75.
+>
+> Essa mudança só alcança a partição de submissão CPU. A membresia dos
+> candidatos espaciais ainda é reconstruída quando a fonte global muda.
+> Mundo lógico e residente, budgets, backpressure e streaming com fences seguem
+> abertos.
 
 ### Objetivo
 

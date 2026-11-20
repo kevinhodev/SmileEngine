@@ -30,6 +30,12 @@ namespace Smile {
             ++Considered; ++Reasons[Reason];
             if (Reason != GpuRasterEligible && MaterialRow < MaterialCounts.size()) ++MaterialCounts[MaterialRow];
         }
+        void Remove(u32 Reason, u32 MaterialRow, std::span<u32> MaterialCounts) {
+            if (!Enabled) return;
+            --Considered;
+            --Reasons[Reason];
+            if (Reason != GpuRasterEligible && MaterialRow < MaterialCounts.size()) --MaterialCounts[MaterialRow];
+        }
         void Finish(std::span<const u32> MaterialCounts) {
             TopMaterials = {}; TopCount = 0;
             if (!Enabled) return;

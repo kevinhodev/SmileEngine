@@ -838,6 +838,9 @@ namespace Smile {
         // aloca ou pode lancar — diffs, reservas dos shadows, portas. Uma excecao aqui sai com a lista
         // fechada e nenhum shadow avancado. Nada disto escreve o staging do slot: ele so e escrito na
         // fase 2, depois do BeginFrame, que espera a fence que o libera.
+        // Keep the draw-list hints until its consumer runs. PrepareFrame consumes the scene
+        // mailbox even when publication or a later preflight aborts the frame.
+        SceneState->DrawLists.CaptureEdits(SceneState->Scene);
         InstanceTable.PrepareFrame(SceneState->Scene, MeshTable, MaterialTable, ActiveMaterial);
         if (const u32 Recusa = GpuScenePreparePublication(MaterialTable, MeshTable, InstanceTable,
                                                            Backend->DirectQueue.List());

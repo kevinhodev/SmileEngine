@@ -157,6 +157,7 @@ namespace Smile {
         u32 DrawItems        = 0; // aceitos no frame (visivel, malha valida, nao so-RT)
         bool DrawListCacheActive = false;
         u32 DrawListSceneScanned = 0;
+        u32 DrawListRowsPatched = 0;
         u32 DrawListCullVisited  = 0;
         u64 DrawListCacheReservedBytes = 0;
         u32 VisibleItems     = 0; // itens da lista CPU; no culling GPU, so fallback (+ picking sob demanda)
@@ -291,7 +292,7 @@ namespace Smile {
             BuildDrawListsMs = CullSortMs = BatchSortMs = ShadowListsMs = SubmitMs = 0.0;
             DrawItems = VisibleItems = OccludedItems = 0;
             DrawListCacheActive = false;
-            DrawListSceneScanned = DrawListCullVisited = 0;
+            DrawListSceneScanned = DrawListRowsPatched = DrawListCullVisited = 0;
             ObjectConstantBytes = 0;
             GpuIndirectMainViewActive = false;
             GpuSunCpuListItems = GpuSunFullListBuilds = GpuSunFullListItems = 0;

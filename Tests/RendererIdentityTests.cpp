@@ -385,6 +385,11 @@ namespace Smile {
             if(!Raw||Raw>P.PickIdentities.size())throw std::runtime_error("pending pick must contain a real nonzero hit");
             return P.PickIdentities[Raw-1];
         }
+        static void PrepareInstancesWithoutRecordingFrame(Renderer& R) {
+            auto& Scene = R.SceneState->Scene;
+            R.SceneState->DrawLists.CaptureEdits(Scene);
+            R.InstanceTable.PrepareFrame(Scene, R.MeshTable, R.MaterialTable, R.ActiveMaterial);
+        }
         static const FGpuMainViewStats& SpatialStats(const Renderer& R) {
             return R.IndirectMainView.Stats();
         }
@@ -1467,8 +1472,10 @@ int wmain(int Argc, wchar_t** Argv) try {
             Scene.Renderables()[MaskedIndex].Mobility = EMobility::Dynamic;
             Scene.BumpTransformsVersion(MaskedIndex);
             Frames(R,1);
-            Require(R.CpuStats().DrawListSceneScanned != 0 && R.CpuStats().GpuSunDynamicCandidates == 1,
-                    "published mobility change must refresh cached CSM counts");
+            Require(R.CpuStats().DrawListSceneScanned == 0 && R.CpuStats().DrawListRowsPatched == 1 &&
+                        R.CpuStats().GpuSunStaticCandidates == 2 && R.CpuStats().GpuSunDynamicCandidates == 1 &&
+                        R.CpuStats().GpuLocalCandidates == 3,
+                    "published mobility change must patch both halves without rescanning");
             Scene.Renderables()[MaskedIndex].Mobility = EMobility::Static;
             Scene.BumpTransformsVersion(MaskedIndex);
             Frames(R,5);
@@ -1587,16 +1594,42 @@ int wmain(int Argc, wchar_t** Argv) try {
             const u32 BlendIndex = static_cast<u32>(Scene.IndexOfRenderable(Cards.BlendId));
             Scene.Renderables()[BlendIndex].Visible = false;
             Scene.BumpStaticCastersVersion(BlendIndex);
+            Scene.BumpTransformsVersion(BlendIndex); // The same row can be hinted by two publishers.
             Frames(R,1);
-            Require(R.CpuStats().DrawListSceneScanned >= 256 && R.CpuStats().DrawListCullVisited == 0 &&
+            Require(R.CpuStats().DrawListSceneScanned == 0 && R.CpuStats().DrawListRowsPatched == 1 &&
+                        R.CpuStats().DrawListCullVisited == 0 &&
+                        R.CpuStats().RasterFallbackMain.Reasons[GpuRasterBlend] == 0 &&
+                        R.CpuStats().RasterFallbackMain.TopCount == 0 &&
                         R.CpuStats().Pass(ESubmitPass::Translucent).Draws == 0,
-                    "hiding the Blend exception must invalidate and empty the cached complement");
+                    "one hidden Blend must remove the cached row, draw and diagnostic count");
             Scene.Renderables()[BlendIndex].Visible = true;
             Scene.BumpStaticCastersVersion(BlendIndex);
-            Frames(R,4);
-            Require(R.CpuStats().DrawListSceneScanned == 0 && R.CpuStats().DrawListCullVisited == 1 &&
+            // The scene mailbox has been consumed, but recording did not reach BuildDrawLists.
+            FRendererIdentityTestAccess::PrepareInstancesWithoutRecordingFrame(R);
+            Require(Scene.DirtyRenderableHints().empty(), "the aborted preparation must have consumed the hint");
+            Scene.BumpTransformsVersion(static_cast<u32>(Scene.IndexOfRenderable(SpatialMover)));
+            Frames(R,1);
+            const auto& Revealed = R.CpuStats();
+            Require(Revealed.DrawListSceneScanned == 0 && Revealed.DrawListRowsPatched == 2 &&
+                        Revealed.DrawListCullVisited == 1 && Revealed.Pass(ESubmitPass::Translucent).Draws == 1 &&
+                        Revealed.RasterFallbackMain.Reasons[GpuRasterBlend] == 1 &&
+                        Revealed.RasterFallbackMain.TopCount == 1 &&
+                        Revealed.RasterFallbackMain.TopMaterials[0].MaterialRow == BlendRow &&
+                        Revealed.RasterFallbackMain.TopMaterials[0].Items == 1,
+                    "showing Blend must restore the cached fallback and its material count once");
+
+            Scene.Renderables()[BlendIndex].Visible = false;
+            Scene.BumpStaticCastersVersion(); // A scene-wide edit gives no complete set of hints.
+            Frames(R,1);
+            Require(R.CpuStats().DrawListSceneScanned >= 256 && R.CpuStats().DrawListRowsPatched == 0 &&
+                        R.CpuStats().Pass(ESubmitPass::Translucent).Draws == 0,
+                    "an unhinted visibility edit must rebuild and remove the hidden draw");
+            Scene.Renderables()[BlendIndex].Visible = true;
+            Scene.BumpStaticCastersVersion(BlendIndex);
+            Frames(R,1);
+            Require(R.CpuStats().DrawListRowsPatched == 1 &&
                         R.CpuStats().Pass(ESubmitPass::Translucent).Draws == 1,
-                    "restoring Blend must republish the cached complement once");
+                    "a rebuild must leave the CPU partition ready for the next sparse edit");
             auto* BlendMat = Scene.Renderables()[BlendIndex].Material;
             BlendMat->Blend = false;
             BlendMat->UpdateConstants();
@@ -1643,6 +1676,18 @@ int wmain(int Argc, wchar_t** Argv) try {
                     "flat source must restore full expansion and match the moved object");
 
             MoveSpatial(Center + Vec3{ 280, 2, 0 }); Frames(R,4);
+            const u32 First = static_cast<u32>(Scene.IndexOfRenderable(SpatialMover));
+            for (u32 Index = First; Index < First + 12; ++Index) {
+                auto& Item = Scene.Renderables()[Index];
+                Require(Item.Mobility == EMobility::Dynamic, "transform burst fixture needs dynamic objects");
+                Item.Transform.Position.Y += 0.25f;
+                Item.RefreshWorldBounds();
+                Scene.BumpTransformsVersion(Index);
+            }
+            Frames(R,1);
+            Require(R.CpuStats().DrawListCacheActive && R.CpuStats().DrawListSceneScanned == 0 &&
+                        R.CpuStats().DrawListRowsPatched == 0,
+                    "a dynamic transform burst must retain the partition even without a complete patch");
             Settings.SetSpatialMainView(true); Frames(R,4);
             Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 1 &&
                         FRendererIdentityTestAccess::MainGeometry(R) == Flat,

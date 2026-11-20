@@ -4,6 +4,8 @@
 #include "Smile/Graphics/Renderer/PassContext.h"
 #include "Smile/Graphics/Scene/GpuRasterFallback.h"
 #include "Smile/Scene/Scene.h"
+#include <algorithm>
+#include <array>
 #include <vector>
 
 namespace Smile {
@@ -11,8 +13,7 @@ namespace Smile {
         struct FKey {
             const FRenderable* Renderables = nullptr;
             const FMaterial* FallbackMaterial = nullptr;
-            u64 Structure = 0, StaticCasters = 0;
-            u64 Instances = 0, Materials = 0, Meshes = 0;
+            u64 Structure = 0, Materials = 0, Meshes = 0;
             u32 MainClasses = 0;
             u32 MaxObjects = 0;
             bool operator==(const FKey&) const = default;
@@ -22,10 +23,48 @@ namespace Smile {
         bool Valid = false;
         std::vector<FDrawItem> All;
         std::vector<FDrawItem> ShadowFallback;
-        std::vector<u32> MainFallbackIndices;
+        std::vector<u32> MainFallbackSceneIndices;
+        std::vector<u32> MainMaterialCounts, ShadowMaterialCounts;
         FGpuRasterFallbackStats MainStats;
         FGpuRasterFallbackStats ShadowStats;
         u32 StaticCasters = 0, DynamicCasters = 0;
+        u64 RasterInputs = 0, StaticCastersVersion = 0;
+        u64 CapturedTransforms = 0, CapturedStaticCasters = 0;
+
+        // Small edits may shift the sorted draw vectors. A burst uses one linear rebuild.
+        std::array<u32, 8> PendingIndices{};
+        u32 PendingCount = 0;
+        bool PendingComplete = true;
+
+        void CaptureEdits(const FScene& Scene) {
+            if (!Valid || !PendingComplete) return;
+            const auto Hints = Scene.DirtyRenderableHints();
+            if (Key.Structure != Scene.StructureVersion() || !Scene.DirtyHintComplete() ||
+                (Hints.empty() && !EditsCapturedThrough(Scene))) {
+                PendingComplete = false;
+                return;
+            }
+            for (u32 Index : Hints) {
+                if (Index >= Scene.Renderables().size()) {
+                    PendingComplete = false;
+                    return;
+                }
+                const auto End = PendingIndices.begin() + PendingCount;
+                if (std::find(PendingIndices.begin(), End, Index) != End) continue;
+                if (PendingCount == PendingIndices.size()) {
+                    PendingComplete = false;
+                    return;
+                }
+                PendingIndices[PendingCount++] = Index;
+            }
+            CapturedTransforms = Scene.TransformsVersion();
+            CapturedStaticCasters = Scene.StaticCastersVersion();
+        }
+
+        bool EditsCapturedThrough(const FScene& Scene) const {
+            return CapturedTransforms == Scene.TransformsVersion() &&
+                   CapturedStaticCasters == Scene.StaticCastersVersion();
+        }
     };
 
     // Estado CPU persistente que descreve a cena observada pelo renderer.

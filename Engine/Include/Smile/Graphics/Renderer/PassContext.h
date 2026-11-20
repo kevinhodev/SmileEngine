@@ -6,6 +6,7 @@
 #include "Smile/Core/Types.h"
 #include "Smile/Math/Math.h"
 #include "Smile/Graphics/Renderer/FrameContext.h"
+#include "Smile/Graphics/Scene/GpuRasterFallback.h"
 #include "Smile/Graphics/GI/IndirectPolicy.h"
 
 // O QUE UMA FASE DE GRAVACAO RECEBE.
@@ -39,8 +40,11 @@ namespace Smile {
         FMaterial*         Mat        = nullptr;
         u32                Slot       = 0; // indice no ObjectCB deste frame em voo
         u32                SceneIndex = 0; // indice em Scene.Renderables()
-        bool               IndirectEligible = false; // mesma imagem publicada usada pela cadeia GPU
-        bool               ShadowIndirectEligible = false; // opaque/two-sided/masked, independent of main view
+        u32                MaterialRow = ~0u;
+        u8                 MainReason = GpuRasterMissingInstance;
+        u8                 ShadowReason = GpuRasterMissingInstance;
+        bool               ShadowCaster = false;
+        bool               DynamicCaster = false;
     };
 
     // O subconjunto que a CAMERA ve: frustum + oclusao HZB aplicados, ordenado front-to-back.
