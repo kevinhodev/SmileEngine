@@ -574,6 +574,7 @@ namespace Smile {
         PrevTransformRows_.clear();
         MetaShadow_.clear();
         ++LayoutInputsVersion_;
+        ++BoundsVersion_;
         BoundsShadow_.clear();
         TransformShadow_.clear();
         PrevTransformShadow_.clear();
@@ -883,6 +884,7 @@ namespace Smile {
         CommitChangedRows<FGpuSceneInstanceTransform>(PrevTransformRows_, PrevTransformChanged_,
                                                       PrevTransformShadow_);
         if (PreparedAltersLayout_) ++LayoutInputsVersion_;
+        if (!BoundsChanged_.empty()) ++BoundsVersion_;
         Dirty_ = false;
 
         for (u32 Slot : MetaChanged_)          DirtyMarks_[Slot] = 0;

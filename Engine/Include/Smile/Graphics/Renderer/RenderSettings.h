@@ -99,6 +99,8 @@ namespace Smile {
         bool GpuIndirectMainViewAvailable() const;
         void SetGpuCulling(bool Use);
         bool GetGpuCulling() const;
+        void SetSpatialMainView(bool Use);
+        bool GetSpatialMainView() const;
         void SetGpuIndirectSun(bool Use);
         bool GetGpuIndirectSun() const;
         void SetGpuIndirectLocal(bool Use);

@@ -1903,16 +1903,48 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > o culling fino ficam fora do tempo da consulta. A escolha inicial de 64 é configurável
 > e provisória. O perfil das cenas reais e o custo completo no frame decidirão sua adoção.
 >
-> **Integração pendente.** O renderer ainda usa o produtor plano. A próxima fatia precisa
-> ligar bounds e generations à mesma publicação da tabela de instâncias. A caixa de
-> mensagens `DirtyRenderableHints` tem um consumidor e é esvaziada por ele, portanto a
-> integração precisa coordenar os avisos antes do consumo ou observar a publicação.
-> O owner indireto ainda aloca até 64 ranges, outro limite a tratar antes de gravar
-> células da cena inteira. O pipeline de fallback precisa cobrir uma recusa de preparação.
-> Seguem pendentes a fiação de frame e seu A/B, atualização incremental de membresia,
-> separação de objetos lógicos/residentes, budgets, backpressure e streaming com fences.
-> A Fase 8 está em implementação. O gate de custo da Fase 7 mantém a decisão registrada
-> em 13/11, com CSM CPU como padrão.
+> A primeira fatia chegou até a expansão em WARP. O passo seguinte precisou alinhar as
+> bounds do índice com a publicação das tabelas e dimensionar os ranges da visão principal.
+> O gate de custo da Fase 7 mantém a decisão registrada em 13/11, com CSM CPU como padrão.
+
+> **2026-11-20 — células ligadas à visão principal.** `SetSpatialMainView` ativa a fonte
+> espacial quando a visão principal indireta e o culling de frustum GPU estão ligados.
+> A preparação consulta a BVH com a projeção do frame e usa as bounds da publicação
+> preparada da tabela de instâncias. A gravação confere a versão publicada e a mesma
+> projeção nos dois passes. Um intervalo sem observar a publicação exige reconstrução.
+> Estrutura e mudanças na versão de static casters ainda podem reconstruir a membresia.
+> Um movimento com dica de transform refaz a célula e seus pais. A alternância de fonte
+> mantém o caminho plano disponível e a lista de IDs sobe somente quando seus valores mudam.
+>
+> A capacidade de ranges da visão principal vem da capacidade de slots e do menor
+> tamanho possível de uma folha. O preparo calcula o prefixo para os spans selecionados.
+> A expansão e o culling fino usam os shaders existentes. A prova no renderer compara
+> depth, normal, G-buffer e velocity com a fonte plana, cobre movimento para dentro do
+> frustum, publicação perdida durante o opt-out e teleporte, e exige redução de candidatos.
+> Release 75/75 e Debug focado 5/5, incluindo a geração da cena do teste.
+>
+> **A/B inicial de frame.** Build isolado `9d5246eb`, RTX 3060 Ti, 1300×730, com HZB
+> ativo. Quatro braços plano → espacial → plano → espacial, 48 frames medidos por braço
+> e câmera repetida no bookmark, com translação e rotação leves. GI e CSM ficaram
+> desativados, com sombras locais no caminho CPU. As 768 amostras foram pareadas
+> aos timestamps do mesmo frame. As 22 verificações de processos registraram
+> somente o benchmark entre os processos monitorados. Dados em `build/p8-main/2026-11-20T16-22-54Z/`.
+>
+> - Bistro, bookmark 1. 1.591 → 1.392 candidatos típicos. A diferença de tempo GPU
+>   entre fontes coube na variação entre os braços planos.
+> - Emerald, bookmark 1. 2.479 → 2.362 candidatos. Os braços espaciais diferiram
+>   1,38 ms entre si no frame GPU. O ganho de tempo ficou inconclusivo.
+> - 1M, vista interna. 1.000.000 → 124.528 candidatos de mediana. Até 261 ranges.
+>   Frame GPU de 48,14 → 39,20 ms e 44,56 → 35,94 ms nos dois pares.
+>   O tempo de parede ficou entre 338 e 345 ms nos quatro braços.
+> - 1M, vista aberta. 1.000.000 de candidatos nos quatro braços, com um range espacial.
+>   Frame GPU de 103,85 → 103,85 ms e 104,00 → 103,99 ms.
+>
+> A configuração espacial é opt-in. A varredura de `BuildDrawLists`, a atualização
+> incremental de membresia e a separação de objetos lógicos, residentes e candidatos
+> seguem abertas. Budgets, backpressure e streaming com fences pertencem às próximas
+> fatias. O contrato do produtor já permite que a visão principal use uma lista residente
+> menor por consulta de câmera, com a lista completa de handles para expansão.
 
 ### Objetivo
 

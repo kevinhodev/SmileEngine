@@ -44,6 +44,11 @@ namespace Smile {
         bool Query(std::span<const Vec4> Planes, std::vector<FInstanceRange>& Ranges,
                    FSpatialQueryStats& Stats) const;
 
+        const FGpuCandidateId* IdentityAtSlot(u32 Slot) const {
+            if (!Built_ || Slot >= SlotToEntry_.size() || SlotToEntry_[Slot] == kInvalid)
+                return nullptr;
+            return &Ids_[SlotToEntry_[Slot]];
+        }
         bool IsBuilt() const { return Built_; }
         u32 CellCount() const { return CellCount_; }
         u32 NodeCount() const { return static_cast<u32>(Nodes_.size()); }

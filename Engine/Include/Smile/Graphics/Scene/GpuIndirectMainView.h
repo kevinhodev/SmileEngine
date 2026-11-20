@@ -74,6 +74,7 @@
 #include "Smile/Graphics/Scene/GpuIndirectLayoutState.h"
 #include "Smile/Graphics/Scene/GpuIndirectRecord.h"
 #include "Smile/Graphics/Scene/GpuSceneCandidates.h"
+#include "Smile/Scene/SpatialCells.h"
 #include "Smile/Graphics/Scene/GpuSceneTables.h"
 #include "Smile/Graphics/Scene/GpuSunPassMask.h"
 #include "Smile/Graphics/Scene/GpuLocalPassMask.h"
@@ -144,7 +145,7 @@ namespace Smile {
         // A lista de candidatos nao coube na capacidade (`FGpuSceneCandidates::IsUsable`). Nunca ha lista
         // parcial: geometria sumindo e o que a regra 6 proibe.
         GpuMainViewCandidatesOverflow = 4,
-        // Mais ranges que `kRangeCapacity`.
+        // Mais ranges que a capacidade do owner.
         GpuMainViewTooManyRanges = 5,
         // Mais saidas da expansao que linhas de `ExpandedSlots`.
         GpuMainViewTooManyOutputs = 6,
@@ -210,6 +211,11 @@ namespace Smile {
         u32 CommandsHighWater = 0;
         u32 CandidateRowsUploaded = 0; // linhas de candidato copiadas na ultima cadeia gravada
         u64 RegionUploads         = 0; // tabelas de regiao copiadas (uma por versao de layout nova)
+        bool SpatialActive = false;
+        u32 SpatialRanges = 0;
+        u32 SpatialNodesVisited = 0;
+        u32 SpatialRefits = 0;
+        u64 SpatialBuilds = 0;
     };
 
     class FGpuIndirectMainView {
@@ -219,9 +225,7 @@ namespace Smile {
         FGpuIndirectMainView() { DescriptorBase_.fill(0xFFFFFFFFu); }
         static constexpr u32 kFrameSlots = FGpuTableStorage::kFrameSlots;
         static_assert(kFrameSlots == 2, "DescriptorBase_ e inicializado para dois frame slots");
-        // Ranges que os buffers comportam. A cena plana emite um; o produtor por celula (Fase 8) e quem
-        // vai precisar de mais, e ai este numero vira capacidade dimensionada.
-        static constexpr u32 kRangeCapacity = 64;
+        static constexpr u32 kSpatialCellSize = 64;
         // `[numthreads(64, 1, 1)]` dos tres shaders por candidato.
         static constexpr u32 kThreadGroupSize = 64;
         static constexpr u32 kMaxOutputs =
@@ -254,7 +258,9 @@ namespace Smile {
         // FrameTicket identifies the direct-queue frame across owners, not the rotating fence
         // slot. Leaving it unspecified disables cross-owner imports, never independent work.
         u32 Prepare(const FScene& Scene, const FGpuMeshTable& Meshes,
-                    ID3D12GraphicsCommandList* CommandList, u64 FrameTicket = ~0ull);
+                    ID3D12GraphicsCommandList* CommandList, u64 FrameTicket = ~0ull,
+                    const FGpuSceneInstanceTable* SpatialInstances = nullptr,
+                    const FGpuMainViewCull* SpatialCull = nullptr);
 
         // FASE 2, depois de `GpuSceneRecordPublication`, com a MESMA lista. Nao aloca nem lanca. Grava a
         // cadeia inteira ou nada. `Passes` sao os consumidores dos draws deste frame (pode ser vazio).
@@ -290,6 +296,12 @@ namespace Smile {
         u64                            LayoutRebuildAttempts() const { return LayoutState_.RebuildAttempts(); }
         std::span<const FGpuPoolViews> PoolViews() const { return PoolViews_; }
         const FGpuSceneCandidates&     Candidates() const { return Candidates_; }
+        std::span<const FGpuCandidateId> SourceIds() const {
+            return SpatialInstances_ ? Spatial_.InstanceIds() : Candidates_.InstanceIds();
+        }
+        std::span<const FInstanceRange> SourceRanges() const {
+            return SpatialInstances_ ? std::span<const FInstanceRange>(SpatialRanges_) : Candidates_.Ranges();
+        }
 
         // Os recursos, para os passes e para leitura de conferencia. Cada um no seu estado de repouso.
         ID3D12Resource* IndirectArgs() const { return IndirectArgs_.Get(); }
@@ -321,6 +333,8 @@ namespace Smile {
         u32 DescriptorCount() const;
 
     private:
+        bool PrepareSpatial(const FGpuSceneInstanceTable& Instances, const FGpuMainViewCull& Cull,
+                            bool MembershipChanged);
         u32 RecordImpl(ID3D12GraphicsCommandList*, u32, FTextureSRVHeap&,
                        const FGpuMaterialTable&, const FGpuMeshTable&,
                        const FGpuSceneInstanceTable&, std::span<const FGpuIndirectPassSignature>,
@@ -399,6 +413,14 @@ namespace Smile {
         u32 ViewsFrameSlot_ = 0;
 
         FGpuSceneCandidates     Candidates_;
+        FSpatialCells Spatial_;
+        std::vector<FInstanceRange> SpatialRanges_;
+        const FGpuSceneInstanceTable* SpatialInstances_ = nullptr;
+        const FGpuSceneInstanceTable* SpatialIndexTable_ = nullptr;
+        u64 SpatialBoundsVersion_ = 0;
+        FGpuMainViewCull SpatialCull_{};
+        FSpatialQueryStats SpatialQuery_{};
+        u32 SpatialRefits_ = 0;
         FGpuIndirectLayoutState LayoutState_;
         std::vector<FGpuPoolViews> PoolViews_;
 

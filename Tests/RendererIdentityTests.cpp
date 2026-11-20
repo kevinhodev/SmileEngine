@@ -385,6 +385,27 @@ namespace Smile {
             if(!Raw||Raw>P.PickIdentities.size())throw std::runtime_error("pending pick must contain a real nonzero hit");
             return P.PickIdentities[Raw-1];
         }
+        static const FGpuMainViewStats& SpatialStats(const Renderer& R) {
+            return R.IndirectMainView.Stats();
+        }
+        static u64 AddSpatialTestCards(Renderer& R, u64 Template, const Vec3& Center) {
+            Drain(R);
+            auto& Scene = R.SceneState->Scene;
+            auto Card = *Scene.FindRenderable(Template);
+            Card.Mobility = EMobility::Dynamic;
+            u64 Mover = 0;
+            for (u32 I = 0; I < 256; ++I) {
+                Card.Transform.Position = Center + Vec3{ 280 + static_cast<f32>(I % 16u) * 7,
+                                                        2, static_cast<f32>(I / 16u) * 7 };
+                Card.RefreshWorldBounds();
+                const u64 Id = Scene.AddRenderable(Card).Id;
+                if (I == 0) Mover = Id;
+            }
+            R.BuildRaytracingScene();
+            R.SetupGIForScene(R.SceneState->BoundsMin, R.SceneState->BoundsMax);
+            R.Settings().NotifySceneStructureChanged();
+            return Mover;
+        }
         static u32 MainSlotOutcome(Renderer& R, FGpuSceneHandle Handle) {
             Drain(R);const auto& C=R.IndirectMainView.Candidates();const auto Ids=C.InstanceIds();
             const auto I=std::find_if(Ids.begin(),Ids.end(),[&](const auto& Id){return Id.Slot==Handle.Slot&&Id.Generation==Handle.Generation;});
@@ -1512,6 +1533,53 @@ int wmain(int Argc, wchar_t** Argv) try {
             MoveCard(1.0f); Frames(R,1);
             Require(FRendererIdentityTestAccess::MainGeometry(R)==ClassicMoving,
                 "moving masked card changed indirect transforms or motion vectors");
+            // The offscreen group makes a silent flat fallback fail this renderer A/B.
+            MoveCard(0);
+            const u64 SpatialMover = FRendererIdentityTestAccess::AddSpatialTestCards(R, Cards.MaskedId, Center);
+            Frames(R,4);
+            const auto Flat = FRendererIdentityTestAccess::MainGeometry(R);
+            const auto& Spatial = FRendererIdentityTestAccess::SpatialStats(R);
+            const u32 FlatOutputs = Spatial.Outputs;
+            Require(FlatOutputs >= 256, "spatial A/B needs an offscreen group in the flat source");
+            Settings.SetSpatialMainView(true); Frames(R,4);
+            Require(Settings.GetSpatialMainView() && Spatial.SpatialActive && Spatial.Outputs < FlatOutputs &&
+                        Spatial.Outputs > 0 && Spatial.SpatialRanges > 0 && Spatial.CandidateRowsUploaded == 0,
+                    "spatial renderer must remove offscreen cells and keep IDs resident");
+            Require(FRendererIdentityTestAccess::MainGeometry(R) == Flat,
+                    "spatial depth/G-buffer/normal/velocity must match the flat source");
+            const u64 Builds = Spatial.SpatialBuilds;
+
+            auto MoveSpatial = [&](Vec3 Position) {
+                const u32 Index = static_cast<u32>(Scene.IndexOfRenderable(SpatialMover));
+                auto& Item = Scene.Renderables()[Index];
+                Item.Transform.Position = Position;
+                Item.RefreshWorldBounds();
+                Scene.BumpTransformsVersion(Index);
+            };
+            MoveSpatial(Center + Vec3{ 0, 5, 0 }); Frames(R,1);
+            Require(Spatial.SpatialRefits == 1 && Spatial.SpatialBuilds == Builds &&
+                        Spatial.CandidateRowsUploaded == 0,
+                    "one dynamic movement must refit the spatial index and retain the GPU IDs");
+            Frames(R,4);
+            const auto MovedSpatial = FRendererIdentityTestAccess::MainGeometry(R);
+            Require(MovedSpatial[0] != Flat[0], "moving a candidate into view must change depth");
+            Settings.SetSpatialMainView(false); Frames(R,4);
+            Require(!Spatial.SpatialActive && Spatial.Outputs == FlatOutputs &&
+                        FRendererIdentityTestAccess::MainGeometry(R) == MovedSpatial,
+                    "flat source must restore full expansion and match the moved object");
+
+            MoveSpatial(Center + Vec3{ 280, 2, 0 }); Frames(R,4);
+            Settings.SetSpatialMainView(true); Frames(R,4);
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 1 &&
+                        FRendererIdentityTestAccess::MainGeometry(R) == Flat,
+                    "reenabling spatial after a missed publication must rebuild from current bounds");
+            R.SetCameraPose(Center + Vec3{ 310, 16, -26 }, -25, 0); Frames(R,4);
+            const auto Teleported = FRendererIdentityTestAccess::MainGeometry(R);
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 1 && Teleported[0] != Flat[0],
+                    "camera teleport must query a different group without rebuilding");
+            Settings.SetSpatialMainView(false); Frames(R,4);
+            Require(FRendererIdentityTestAccess::MainGeometry(R) == Teleported,
+                    "teleported view must match flat depth and G-buffer");
             Settings.SetGpuIndirectMainView(false); Settings.SetGpuCulling(false);
 
             Settings.SetBindlessTransforms(false);

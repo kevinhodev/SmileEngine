@@ -210,6 +210,14 @@ namespace Smile {
         return R.UseGpuCulling && GetGpuIndirectMainView();
     }
 
+    void FRenderSettings::SetSpatialMainView(bool _Use) {
+        R.UseSpatialMainView = _Use;
+    }
+
+    bool FRenderSettings::GetSpatialMainView() const {
+        return R.UseSpatialMainView && GetGpuCulling() && R.UseFrustumCulling;
+    }
+
     void FRenderSettings::SetGpuIndirectSun(bool _Use) {
         if (!_Use) { R.UseGpuIndirectSun = false; return; }
         if (!R.GpuIndirectMainViewReady() || !R.SunShadows.IndirectSignature()) {

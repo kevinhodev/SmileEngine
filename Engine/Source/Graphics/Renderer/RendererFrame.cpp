@@ -856,10 +856,6 @@ namespace Smile {
         // A cadeia indireta tem a mesma divisao em duas fases das tabelas: toda preparacao que
         // pode alocar ou recusar acontece com a lista fechada. Recusa e A/B desligado significam
         // apenas caminho CPU neste frame; nenhuma saida da GPU decide isso.
-        const bool IndirectPrepared =
-            UseGpuIndirectMainView && GpuIndirectMainViewReady() &&
-            IndirectMainView.Prepare(SceneState->Scene, MeshTable,
-                                     Backend->DirectQueue.List(), FrameState->FrameIndex) == GpuMainViewOk;
         const bool SunPrepared = UseGpuIndirectSun && UseSunShadows && Settings().GetGpuIndirectSun() &&
             IndirectSun.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List(), FrameState->FrameIndex) == GpuMainViewOk;
         const bool LocalPrepared = UseGpuIndirectLocal && Settings().GetGpuIndirectLocal() &&
@@ -903,6 +899,19 @@ namespace Smile {
             RasterMainMaterialCounts.assign(MaterialTable.RowCount(), 0u);
             RasterShadowMaterialCounts.assign(MaterialTable.RowCount(), 0u);
         }
+        IUpscaler* ActiveUp = ActiveUpscaler();
+        const FEffectiveIndirectPolicy Policy = ResolveIndirectPolicy();
+        const FFrameModes Modes = ResolveFrameModes(Policy);
+        const FFrameView  Vw = ResolveFrameView(Modes, ActiveUp);
+        const FGpuMainViewCull MainCull{ Vw.ViewProjection, UseFrustumCulling, false,
+            RenderWidth(), RenderHeight(), 0u, 0xFFFFFFFFu };
+        const bool Spatial = UseSpatialMainView && UseGpuCulling && UseFrustumCulling;
+        const bool IndirectPrepared =
+            UseGpuIndirectMainView && GpuIndirectMainViewReady() &&
+            IndirectMainView.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List(),
+                                     FrameState->FrameIndex, Spatial ? &InstanceTable : nullptr,
+                                     Spatial ? &MainCull : nullptr) == GpuMainViewOk;
+
         Backend->DirectQueue.BeginFrame();
         IndirectSun.CollectFrame(Backend->DirectQueue.FrameIndex());
         IndirectLocal.CollectFrame(Backend->DirectQueue.FrameIndex());
@@ -935,10 +944,6 @@ namespace Smile {
         u32 IndirectConsumerReason = GpuIndirectRecordOk;
         ObjectPicker.Tick();
 
-        IUpscaler* ActiveUp = ActiveUpscaler();
-        const FEffectiveIndirectPolicy Policy = ResolveIndirectPolicy();
-        const FFrameModes Modes = ResolveFrameModes(Policy);
-        const FFrameView  Vw = ResolveFrameView(Modes, ActiveUp);
         if (IndirectPrepared) {
             FGpuScope IndirectScope(Backend->DirectProfiler, Backend->DirectQueue.List(),
                                     "GPU main-view stream - depth");
@@ -946,13 +951,11 @@ namespace Smile {
                 {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueOneSided},
                 {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueTwoSided},
                 {PipelineState.IndirectDrawSignature(), GpuPipelineClassMasked}};
-            const FGpuMainViewCull Cull{ Vw.ViewProjection, UseFrustumCulling, false,
-                RenderWidth(), RenderHeight(), 0u, 0xFFFFFFFFu };
             IndirectActive =
                 IndirectMainView.Record(Backend->DirectQueue.List(),
                                         Backend->DirectQueue.FrameIndex(), Backend->SRVHeap,
                                         MaterialTable, MeshTable, InstanceTable, IndirectPasses,
-                                        UseGpuCulling ? &Cull : nullptr) ==
+                                        UseGpuCulling ? &MainCull : nullptr) ==
                 GpuMainViewOk;
             if (IndirectActive) {
                 const FGpuIndirectDrawTargets DrawTargets{PipelineState.IndirectDrawSignature(),
@@ -1202,6 +1205,9 @@ namespace Smile {
         CpuStatsBuilding.GpuIndirectLastDetail     = IndirectConsumerReason != GpuIndirectRecordOk ?
             IndirectConsumerReason : IndirectStats.LastDetail;
         CpuStatsBuilding.GpuIndirectOutputs        = IndirectStats.Outputs;
+        CpuStatsBuilding.SpatialMainViewActive      = IndirectActive && IndirectStats.SpatialActive;
+        CpuStatsBuilding.SpatialMainViewRanges       = CpuStatsBuilding.SpatialMainViewActive
+            ? IndirectStats.SpatialRanges : 0;
         CpuStatsBuilding.GpuIndirectCommands       = IndirectStats.Commands;
         CpuStatsBuilding.GpuIndirectCountersValid  = IndirectGpu.Valid;
         CpuStatsBuilding.GpuIndirectStatus         = IndirectGpu.Status;

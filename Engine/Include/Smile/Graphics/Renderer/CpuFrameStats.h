@@ -247,6 +247,8 @@ namespace Smile {
         u32  GpuIndirectLastReason     = 0;
         u32  GpuIndirectLastDetail     = 0;
         u32  GpuIndirectOutputs        = 0;
+        bool SpatialMainViewActive    = false;
+        u32  SpatialMainViewRanges    = 0;
         u32  GpuIndirectCommands       = 0;
         bool GpuIndirectCountersValid  = false;
         u32  GpuIndirectStatus         = 0;

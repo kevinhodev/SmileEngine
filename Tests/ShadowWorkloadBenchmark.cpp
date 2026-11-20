@@ -66,6 +66,85 @@ namespace {
             "invalid raw GPU scope durations");
         It->GpuSource=P.ResultsFrameIndex(); It->Matched=true;
     }
+    void MeasureSpatialMain(Renderer& R, const std::filesystem::path& Dir,
+                            const Vec3& Base, float Pitch, float Yaw) {
+        auto& Settings = R.Settings();
+        Settings.SetUseSunShadows(false);
+        Settings.SetGpuIndirectLocal(false);
+        Settings.SetUseGI(false);
+        Settings.SetUseReflections(false);
+        Settings.SetUseAO(false);
+        Settings.SetFrustumCulling(true);
+        Settings.SetOcclusionCulling(true);
+        R.GetTimeOfDay().Running = false;
+        struct FSample {
+            u64 SourceFrame;
+            u32 Outputs, Ranges;
+            double WallMs, FrameMs = 0, DepthMs = 0, LateMs = 0;
+            bool Matched = false;
+        };
+        std::ofstream Csv(Dir / "spatial-main.csv");
+        Csv << "arm,step,sourceFrame,outputs,ranges,wallMs,frameGpuMs,depthStreamMs,lateStreamMs\n";
+        Csv << std::setprecision(10);
+        constexpr u32 SampleCount = 48;
+        for (u32 Arm = 0; Arm < 4; ++Arm) {
+            const bool Spatial = (Arm % 2) != 0;
+            Settings.SetSpatialMainView(Spatial);
+            R.SetCameraPose(Base, Pitch, Yaw);
+            for (u32 I = 0; I < 24; ++I) Frame(R);
+            std::vector<FSample> Samples;
+            Samples.reserve(SampleCount);
+            const auto Collect = [&] {
+                const auto& Profiler = R.GetGpuProfiler();
+                auto It = std::find_if(Samples.begin(), Samples.end(), [&](const FSample& Sample) {
+                    return Sample.SourceFrame == Profiler.ResultsFrameIndex();
+                });
+                if (It == Samples.end() || It->Matched) return;
+                u32 Scopes = 0;
+                for (const auto& Scope : Profiler.Results()) {
+                    const std::string_view Name = Scope.Name;
+                    if (Name == "Frame (GPU)") { It->FrameMs = Scope.RawMilliseconds; ++Scopes; }
+                    if (Name == "GPU main-view stream - depth") { It->DepthMs = Scope.RawMilliseconds; ++Scopes; }
+                    if (Name == "GPU culling - late") { It->LateMs = Scope.RawMilliseconds; ++Scopes; }
+                }
+                Require(Scopes == 3 && It->FrameMs > 0, "spatial benchmark missed a GPU scope");
+                It->Matched = true;
+            };
+            for (u32 Step = 0; Step < SampleCount; ++Step) {
+                const float T = static_cast<float>(Step) / 60.0f;
+                R.SetCameraPose(Base + Vec3{ T, 0, 0 }, Pitch, Yaw + 3 * T, false);
+                const auto Start = std::chrono::steady_clock::now();
+                Frame(R);
+                const double Wall = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - Start).count();
+                const auto& Stats = R.CpuStats();
+                Require(Stats.GpuIndirectMainViewActive && Stats.SpatialMainViewActive == Spatial &&
+                            Stats.GpuIndirectCountersValid && Stats.GpuIndirectStatus == 1 &&
+                            Stats.GpuIndirectGpuReason == 0 && Stats.GpuIndirectLastReason == 0,
+                        "spatial benchmark recorded the wrong source or hit a canary");
+                Samples.push_back({ Stats.SourceFrameIndex, Stats.GpuIndirectOutputs,
+                                    Stats.SpatialMainViewRanges, Wall });
+                Collect();
+            }
+            for (u32 I = 0; I < 8 && !Samples.back().Matched; ++I) {
+                Frame(R);
+                Collect();
+            }
+            for (u32 Step = 0; Step < Samples.size(); ++Step) {
+                const auto& Sample = Samples[Step];
+                Require(Sample.Matched && Sample.WallMs < 1000 && Sample.FrameMs < 1000,
+                        "interrupted spatial benchmark sample or missing timestamp");
+                Csv << Arm << ',' << Step << ',' << Sample.SourceFrame << ',' << Sample.Outputs << ','
+                    << Sample.Ranges << ',' << Sample.WallMs << ',' << Sample.FrameMs << ','
+                    << Sample.DepthMs << ',' << Sample.LateMs << '\n';
+            }
+            Csv.flush();
+            std::cout << "Spatial main-view arm " << Arm << " complete\n" << std::flush;
+        }
+        Require(static_cast<bool>(Csv), "failed to write spatial benchmark CSV");
+        std::ofstream Meta(Dir / "spatial-main-build.txt");
+        Meta << SMILE_BUILD_COMMIT << '\n';
+    }
     FFrameCapture::FResult Capture(Renderer& R,const std::filesystem::path& Dir,
                                    const std::string& Label, bool NrdProbe) {
         FCaptureRequest Q; Q.OutputDir=Dir.wstring(); Q.Label=Label;
@@ -92,8 +171,9 @@ int wmain(int Argc,wchar_t** Argv) try {
     Require(Argc==8 || (Argc==9 && (std::wstring_view(Argv[8])==L"--smoke" ||
         std::wstring_view(Argv[8])==L"--cpu-control" || std::wstring_view(Argv[8])==L"--cpu-control-no-cache" ||
         std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi" || std::wstring_view(Argv[8])==L"--cpu-control-no-nrd" ||
-        std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe")),
-        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd]");
+        std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe" ||
+        std::wstring_view(Argv[8])==L"--spatial-main")),
+        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd|--cpu-control-nrd-probe|--spatial-main]");
     const bool Smoke=Argc==9 && std::wstring_view(Argv[8])==L"--smoke";
     const bool NrdProbe=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe";
     const bool NoNrd=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-nrd";
@@ -124,6 +204,12 @@ int wmain(int Argc,wchar_t** Argv) try {
     S.SetUseSunShadows(true);
     Require(S.GetBindlessTransforms() && S.GetGpuIndirectMainView() && S.GetGpuCulling(),
         "benchmark needs bindless and GPU culling support");
+    if (Argc == 9 && std::wstring_view(Argv[8]) == L"--spatial-main") {
+        MeasureSpatialMain(R, Dir, Base, Pitch, Yaw);
+        R.Shutdown();
+        ShutdownLogger();
+        return 0;
+    }
     auto& Scene=R.GetScene();
     // Pick existing nearby props by world size, without moving them into the view or replacing
     // authored content. Dynamic membership is changed once, not invalidated as static per tick.

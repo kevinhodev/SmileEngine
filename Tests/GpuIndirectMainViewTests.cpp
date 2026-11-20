@@ -843,7 +843,7 @@ int main() try {
         // O custo por slot de instancia: candidato (8 B), saida da expansao (4 B) e comando (28 B).
         const u64 Slots = G.View.SlotCapacity(), Lotes = 8u;
         CheckEq(G.View.BatchCapacity(), 8u, "dois pools: oito lotes");
-        const u64 Esperado = Slots * (8u + 4u + 28u) + FGpuIndirectMainView::kRangeCapacity * (8u + 4u) +
+        const u64 Esperado = Slots * (8u + 4u + 28u) + std::max(1ull, Slots / 32u) * (8u + 4u) +
                              Lotes * (12u + 3u * 4u) +
                              (static_cast<u32>(GpuExpandCounterCount) + GpuClassifyOutcomeCount +
                               GpuScatterCounterCount + 2u) * 4u;
@@ -1269,7 +1269,7 @@ int main() try {
         C.Montar(C.Instances.Capacity(), 2);
         D3D12_QUERY_HEAP_DESC Q{}; Q.Type = D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS; Q.Count = 1;
         const u64 Slots = C.View.SlotCapacity(), Batches = C.View.BatchCapacity();
-        const u64 BaseBytes = Slots * (8u + 4u + 28u) + FGpuIndirectMainView::kRangeCapacity * 12u +
+        const u64 BaseBytes = Slots * (8u + 4u + 28u) + 12u +
             Batches * (12u + 3u * 4u) +
             (static_cast<u32>(GpuExpandCounterCount) + GpuClassifyOutcomeCount + GpuScatterCounterCount + 2u) * 4u;
         CheckEq64(C.View.ResidentBytes(), BaseBytes + Slots * 12u + 1060u,
@@ -1493,7 +1493,7 @@ int main() try {
         CheckEq(Counts[0] + Counts[1], 3, "point mask upload survives the second face");
         C.DepthDrawReadback->Unmap(0, nullptr);
         const u64 Slots = C.View.SlotCapacity(), Batches = C.View.BatchCapacity();
-        const u64 BaseBytes = Slots * 40u + FGpuIndirectMainView::kRangeCapacity * 12u + Batches * 24u +
+        const u64 BaseBytes = Slots * 40u + 12u + Batches * 24u +
             (static_cast<u32>(GpuExpandCounterCount) + GpuClassifyOutcomeCount + GpuScatterCounterCount + 2u) * 4u;
         CheckEq64(C.View.ResidentBytes(), BaseBytes + Slots * 12u + 1060u,
             "local footprint includes pristine source, compact slots and face masks");

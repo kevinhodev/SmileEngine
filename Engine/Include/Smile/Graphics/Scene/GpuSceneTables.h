@@ -978,6 +978,12 @@ namespace Smile {
         // vida da tabela.
         u64 LayoutInputsVersion() const { return LayoutInputsVersion_; }
 
+        // Valid between PrepareUpload and RecordUpload for the same list.
+        std::span<const FGpuSceneInstanceBounds> PreparedBounds() const { return BoundsRows_; }
+        std::span<const u32> PreparedBoundsChanges() const { return BoundsChanged_; }
+        u64 PublishedBoundsVersion() const { return BoundsVersion_; }
+        u64 PreparedBoundsVersion() const { return BoundsVersion_ + !BoundsChanged_.empty(); }
+
     private:
         FGpuTableStorage MetaStorage_;
         FGpuTableStorage BoundsStorage_;
@@ -1018,6 +1024,7 @@ namespace Smile {
         u64 PreparedTransformVersion_ = ~0ull;
         u64 PreparedStaticCastersVersion_ = ~0ull;
         u64 LayoutInputsVersion_       = 0;
+        u64 BoundsVersion_             = 0;
         u32 PrepareEpoch_              = 0;
         u32 LiveRows_                  = 0;
         bool NeedsSettle_              = false;
