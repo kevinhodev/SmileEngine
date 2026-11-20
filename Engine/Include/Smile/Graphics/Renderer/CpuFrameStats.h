@@ -155,6 +155,10 @@ namespace Smile {
         // --- Cena (o denominador de tudo acima)
         u32 Renderables      = 0; // total na cena
         u32 DrawItems        = 0; // aceitos no frame (visivel, malha valida, nao so-RT)
+        bool DrawListCacheActive = false;
+        u32 DrawListSceneScanned = 0;
+        u32 DrawListCullVisited  = 0;
+        u64 DrawListCacheReservedBytes = 0;
         u32 VisibleItems     = 0; // itens da lista CPU; no culling GPU, so fallback (+ picking sob demanda)
         u32 OccludedItems    = 0;
         u32 Materials        = 0;
@@ -286,6 +290,8 @@ namespace Smile {
         void ResetFrame() {
             BuildDrawListsMs = CullSortMs = BatchSortMs = ShadowListsMs = SubmitMs = 0.0;
             DrawItems = VisibleItems = OccludedItems = 0;
+            DrawListCacheActive = false;
+            DrawListSceneScanned = DrawListCullVisited = 0;
             ObjectConstantBytes = 0;
             GpuIndirectMainViewActive = false;
             GpuSunCpuListItems = GpuSunFullListBuilds = GpuSunFullListItems = 0;

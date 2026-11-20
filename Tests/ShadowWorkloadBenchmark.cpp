@@ -67,7 +67,7 @@ namespace {
         It->GpuSource=P.ResultsFrameIndex(); It->Matched=true;
     }
     void MeasureSpatialMain(Renderer& R, const std::filesystem::path& Dir,
-                            const Vec3& Base, float Pitch, float Yaw) {
+                            const Vec3& Base, float Pitch, float Yaw, bool CompareCache) {
         auto& Settings = R.Settings();
         Settings.SetUseSunShadows(false);
         Settings.SetGpuIndirectLocal(false);
@@ -78,18 +78,22 @@ namespace {
         Settings.SetOcclusionCulling(true);
         R.GetTimeOfDay().Running = false;
         struct FSample {
-            u64 SourceFrame;
-            u32 Outputs, Ranges;
-            double WallMs, FrameMs = 0, DepthMs = 0, LateMs = 0;
+            u64 SourceFrame, CacheBytes;
+            u32 Outputs, Ranges, Scanned, Visited;
+            double WallMs, BuildMs, CullMs, FrameMs = 0, DepthMs = 0, LateMs = 0;
             bool Matched = false;
         };
-        std::ofstream Csv(Dir / "spatial-main.csv");
-        Csv << "arm,step,sourceFrame,outputs,ranges,wallMs,frameGpuMs,depthStreamMs,lateStreamMs\n";
+        std::ofstream Csv(Dir / (CompareCache ? "draw-list-cache.csv" : "spatial-main.csv"));
+        Csv << "arm,step,sourceFrame,outputs,ranges,scanned,visited,cacheBytes,wallMs,buildMs,cullMs,"
+               "frameGpuMs,depthStreamMs,lateStreamMs\n";
         Csv << std::setprecision(10);
         constexpr u32 SampleCount = 48;
         for (u32 Arm = 0; Arm < 4; ++Arm) {
-            const bool Spatial = (Arm % 2) != 0;
+            const bool Experimental = (Arm % 2) != 0;
+            const bool Spatial = CompareCache || Experimental;
+            const bool Cached = !CompareCache || Experimental;
             Settings.SetSpatialMainView(Spatial);
+            Settings.SetGpuDrawListCache(Cached);
             R.SetCameraPose(Base, Pitch, Yaw);
             for (u32 I = 0; I < 24; ++I) Frame(R);
             std::vector<FSample> Samples;
@@ -122,8 +126,19 @@ namespace {
                             Stats.GpuIndirectCountersValid && Stats.GpuIndirectStatus == 1 &&
                             Stats.GpuIndirectGpuReason == 0 && Stats.GpuIndirectLastReason == 0,
                         "spatial benchmark recorded the wrong source or hit a canary");
-                Samples.push_back({ Stats.SourceFrameIndex, Stats.GpuIndirectOutputs,
-                                    Stats.SpatialMainViewRanges, Wall });
+                Require(Stats.DrawListCacheActive == Cached, "draw-list cache arm fell back");
+                if (Cached)
+                    Require(Stats.DrawListSceneScanned == 0 &&
+                                Stats.DrawListCullVisited == Stats.RasterFallbackMain.Considered -
+                                    Stats.RasterFallbackMain.Reasons[GpuRasterEligible],
+                            "steady cached frame visited the full scene or included GPU-owned items");
+                else
+                    Require(Stats.DrawListSceneScanned == R.GetScene().Renderables().size(),
+                            "uncached arm missed its scene traversal");
+                Samples.push_back({ Stats.SourceFrameIndex, Stats.DrawListCacheReservedBytes,
+                    Stats.GpuIndirectOutputs,
+                    Stats.SpatialMainViewRanges, Stats.DrawListSceneScanned, Stats.DrawListCullVisited,
+                    Wall, Stats.BuildDrawListsMs, Stats.CullSortMs });
                 Collect();
             }
             for (u32 I = 0; I < 8 && !Samples.back().Matched; ++I) {
@@ -135,7 +150,9 @@ namespace {
                 Require(Sample.Matched && Sample.WallMs < 1000 && Sample.FrameMs < 1000,
                         "interrupted spatial benchmark sample or missing timestamp");
                 Csv << Arm << ',' << Step << ',' << Sample.SourceFrame << ',' << Sample.Outputs << ','
-                    << Sample.Ranges << ',' << Sample.WallMs << ',' << Sample.FrameMs << ','
+                    << Sample.Ranges << ',' << Sample.Scanned << ',' << Sample.Visited << ','
+                    << Sample.CacheBytes << ','
+                    << Sample.WallMs << ',' << Sample.BuildMs << ',' << Sample.CullMs << ',' << Sample.FrameMs << ','
                     << Sample.DepthMs << ',' << Sample.LateMs << '\n';
             }
             Csv.flush();
@@ -172,8 +189,9 @@ int wmain(int Argc,wchar_t** Argv) try {
         std::wstring_view(Argv[8])==L"--cpu-control" || std::wstring_view(Argv[8])==L"--cpu-control-no-cache" ||
         std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi" || std::wstring_view(Argv[8])==L"--cpu-control-no-nrd" ||
         std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe" ||
-        std::wstring_view(Argv[8])==L"--spatial-main")),
-        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd|--cpu-control-nrd-probe|--spatial-main]");
+        std::wstring_view(Argv[8])==L"--spatial-main" ||
+        std::wstring_view(Argv[8])==L"--draw-list-cache")),
+        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd|--cpu-control-nrd-probe|--spatial-main|--draw-list-cache]");
     const bool Smoke=Argc==9 && std::wstring_view(Argv[8])==L"--smoke";
     const bool NrdProbe=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe";
     const bool NoNrd=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-nrd";
@@ -204,8 +222,9 @@ int wmain(int Argc,wchar_t** Argv) try {
     S.SetUseSunShadows(true);
     Require(S.GetBindlessTransforms() && S.GetGpuIndirectMainView() && S.GetGpuCulling(),
         "benchmark needs bindless and GPU culling support");
-    if (Argc == 9 && std::wstring_view(Argv[8]) == L"--spatial-main") {
-        MeasureSpatialMain(R, Dir, Base, Pitch, Yaw);
+    const auto Mode = Argc == 9 ? std::wstring_view(Argv[8]) : std::wstring_view{};
+    if (Mode == L"--spatial-main" || Mode == L"--draw-list-cache") {
+        MeasureSpatialMain(R, Dir, Base, Pitch, Yaw, Mode == L"--draw-list-cache");
         R.Shutdown();
         ShutdownLogger();
         return 0;

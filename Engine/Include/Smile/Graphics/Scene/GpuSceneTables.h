@@ -982,6 +982,8 @@ namespace Smile {
         std::span<const FGpuSceneInstanceBounds> PreparedBounds() const { return BoundsRows_; }
         std::span<const u32> PreparedBoundsChanges() const { return BoundsChanged_; }
         u64 PublishedBoundsVersion() const { return BoundsVersion_; }
+        // Tracks published identity, association, visibility and mobility for CPU draw routing.
+        u64 RasterInputsVersion() const { return RasterInputsVersion_; }
         u64 PreparedBoundsVersion() const { return BoundsVersion_ + !BoundsChanged_.empty(); }
 
     private:
@@ -1025,6 +1027,7 @@ namespace Smile {
         u64 PreparedStaticCastersVersion_ = ~0ull;
         u64 LayoutInputsVersion_       = 0;
         u64 BoundsVersion_             = 0;
+        u64 RasterInputsVersion_       = 0;
         u32 PrepareEpoch_              = 0;
         u32 LiveRows_                  = 0;
         bool NeedsSettle_              = false;
@@ -1033,6 +1036,7 @@ namespace Smile {
         bool FitsScene_                = true;
         bool Prepared_                 = false;
         bool PreparedAltersLayout_     = false;
+        bool PreparedAltersRaster_     = false;
         ID3D12GraphicsCommandList* PreparedList_ = nullptr;
 
         u32 LastDirtyRows_       = 0;

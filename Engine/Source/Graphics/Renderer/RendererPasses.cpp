@@ -2298,102 +2298,146 @@ namespace Smile {
                         &Slice, sizeof(Slice));
         }
 
-        auto& AllItems = _Ctx.All;
-        const auto PublishedMaterials = MaterialTable.PublishedRows();
-        const auto PublishedMeshes = MeshTable.PublishedRows();
-        const bool PartitionIndirect = _Ctx.GpuIndirectMainView || _Ctx.GpuIndirectSun || _Ctx.GpuIndirectLocal;
+        auto& Scene = SceneState->Scene;
+        const auto& RList = Scene.Renderables();
+        auto& Cache = SceneState->DrawLists;
+        const bool UseCache = UseGpuDrawListCache && _Ctx.GpuCulling && !MappedObjectCB;
+        CpuStatsBuilding.DrawListCacheActive = UseCache;
+        const bool ShadowIndirect = _Ctx.GpuIndirectSun || _Ctx.GpuIndirectLocal;
+        const bool PartitionIndirect = _Ctx.GpuIndirectMainView || ShadowIndirect;
         auto& MainFallback = CpuStatsBuilding.RasterFallbackMain;
         auto& ShadowFallback = CpuStatsBuilding.RasterFallbackShadows;
-        MainFallback = {}; ShadowFallback = {};
-        MainFallback.Enabled = _Ctx.GpuIndirectMainView;
-        ShadowFallback.Enabled = _Ctx.GpuIndirectSun || _Ctx.GpuIndirectLocal;
+        MainFallback = {};
+        ShadowFallback = {};
+        const u32 MainClasses = IndirectMainView.PipelineClasses();
+        const FDrawListCache::FKey Key{ RList.data(), ActiveMaterial, Scene.StructureVersion(),
+            Scene.StaticCastersVersion(), InstanceTable.RasterInputsVersion(),
+            MaterialTable.LayoutInputsVersion(), MeshTable.LayoutInputsVersion(), MainClasses, MaxObjects };
 
-        u32             SelectedSlot  = kInvalidSlot;
-        const FGpuMesh* SelectedMesh  = nullptr;
-        FMaterial*      SelectedMat   = nullptr;
-        Mat44           SelectedModel = Mat44::Identity();
-        // Hasteado do loop: a selecao virou uma consulta (mesh OU luz), e o loop abaixo roda
-        // por renderavel da cena.
-        const int       SelectedRenderable = GetSelectedObject();
-        {
-            const std::vector<FRenderable>& RList = SceneState->Scene.Renderables();
-            AllItems.reserve(RList.size());
+        auto MaterialFor = [&](const FRenderable& R) {
+            return R.Material && R.Material->IsFinalized() ? R.Material : ActiveMaterial;
+        };
+        auto ReadTransforms = [&](const FRenderable& R, Mat44& Model, Mat44& Previous) {
+            if (!InstanceTable.TransformsFor(R.GpuHandle, Model, Previous)) {
+                Model = R.Transform.Matrix();
+                Previous = Model;
+            }
+        };
+
+        u32 StaticCasters = 0, DynamicCasters = 0;
+        if (!UseCache || !Cache.Valid || Cache.Key != Key) {
+            if (UseCache) Cache.Valid = false;
+            auto& Items = UseCache ? Cache.All : _Ctx.AllScratch;
+            auto& ShadowItems = UseCache ? Cache.ShadowFallback : _Ctx.ShadowFallbackScratch;
+            Items.clear();
+            ShadowItems.clear();
+            Items.reserve(std::min<size_t>(RList.size(), MaxObjects));
+            if (UseCache) Cache.MainFallbackIndices.clear();
+
+            MainFallback.Enabled = UseCache || _Ctx.GpuIndirectMainView;
+            ShadowFallback.Enabled = UseCache || ShadowIndirect;
+            const auto PublishedMaterials = MaterialTable.PublishedRows();
+            const auto PublishedMeshes = MeshTable.PublishedRows();
             const bool WriteOcclusionBounds = !_Ctx.GpuCulling && UseOcclusionCulling && HiZ.ObjectsReady();
-            if (WriteOcclusionBounds) HiZ.BeginFrame(FrameSlot, SceneState->Scene.GpuSlots());
-            for (size_t si = 0; si < RList.size(); ++si) {
-                const FRenderable& R = RList[si];
-                if (!R.Visible || R.RaytracingOnly || !R.Mesh || !R.Mesh->IsValid()) {
-                    continue;
-                }
-                if (WriteOcclusionBounds)
-                    HiZ.WriteCandidate(FrameSlot, R.GpuHandle);
-                if (AllItems.size() >= MaxObjects) break;
-                FMaterial* Mat = (R.Material && R.Material->IsFinalized()) ? R.Material : ActiveMaterial;
-                const u32 Slot = FrameObjectBase + static_cast<u32>(AllItems.size());
-                Mat44 Model = R.Transform.Matrix();
-                // Sem historico DAQUELE objeto, PrevModel = Model: motion vector zero, que e o
-                // desfecho certo para quem acabou de nascer ou cujo slot foi reciclado --
-                // herdar o Model do ocupante anterior produziria um smear vindo do nada.
-                Mat44 PrevModel = Model;
-                InstanceTable.TransformsFor(R.GpuHandle, Model, PrevModel);
-                // Pela funcao compartilhada, e nao por quatro linhas soltas aqui: o espelho HLSL
-                // reproduz exatamente esta composicao, e o teste de paridade compara as duas
-                // saidas. Com uma copia solta neste laco, o teste compararia o espelho com OUTRA
-                // copia — e a que roda no frame poderia divergir das duas.
-                // Com o caminho bindless ligado o buffer nem existe, e este memcpy e TODO o trafego
-                // que a fase persegue: 256 B por item por frame. `objectConstantBytes` mede
-                // exatamente ele.
+            if (WriteOcclusionBounds) HiZ.BeginFrame(FrameSlot, Scene.GpuSlots());
+            for (size_t Index = 0; Index < RList.size(); ++Index) {
+                ++CpuStatsBuilding.DrawListSceneScanned;
+                const FRenderable& R = RList[Index];
+                if (!R.Visible || R.RaytracingOnly || !R.Mesh || !R.Mesh->IsValid()) continue;
+                if (WriteOcclusionBounds) HiZ.WriteCandidate(FrameSlot, R.GpuHandle);
+                if (Items.size() >= MaxObjects) break;
+
+                FMaterial* Mat = MaterialFor(R);
+                const u32 Slot = FrameObjectBase + static_cast<u32>(Items.size());
                 if (MappedObjectCB) {
-                    const ObjectConstants OC =
-                        ComposeObjectTransforms(ViewMatrices, Model, PrevModel);
+                    Mat44 Model, Previous;
+                    ReadTransforms(R, Model, Previous);
+                    const ObjectConstants OC = ComposeObjectTransforms(ViewMatrices, Model, Previous);
                     std::memcpy(MappedObjectCB + static_cast<size_t>(Slot) * sizeof(ObjectConstants),
                                 &OC, sizeof(ObjectConstants));
                 }
-                if (static_cast<int>(si) == SelectedRenderable) {
-                    SelectedSlot = Slot; SelectedMesh = R.Mesh; SelectedMat = Mat;
-                    SelectedModel = Model;
-                }
+
                 bool Eligible = false, ShadowEligible = false;
                 if (PartitionIndirect) {
                     FGpuSceneInstanceMeta Meta{};
                     const bool HasInstance = InstanceTable.MetaFor(R.GpuHandle, Meta);
                     const u32 MainReason = GpuRasterFallbackFor(HasInstance, Meta.MaterialId, Meta.MeshId,
-                        PublishedMaterials, PublishedMeshes, IndirectMainView.PipelineClasses());
-                    const u32 ShadowReason = IndirectMainView.PipelineClasses() == kGpuIndirectRasterClasses ? MainReason :
+                        PublishedMaterials, PublishedMeshes, MainClasses);
+                    const u32 ShadowReason = MainClasses == kGpuIndirectRasterClasses ? MainReason :
                         GpuRasterFallbackFor(HasInstance, Meta.MaterialId, Meta.MeshId,
                             PublishedMaterials, PublishedMeshes, kGpuIndirectRasterClasses);
                     Eligible = MainReason == GpuRasterEligible;
                     ShadowEligible = ShadowReason == GpuRasterEligible;
                     const u32 Row = HasInstance ? Meta.MaterialId : kInvalidSlot;
                     MainFallback.Count(MainReason, Row, RasterMainMaterialCounts);
-                    // Blend is never a shadow caster, so it is not a CPU shadow fallback.
-                    if (!Mat || !Mat->Blend) ShadowFallback.Count(ShadowReason, Row, RasterShadowMaterialCounts);
+                    if (!Mat || !Mat->Blend)
+                        ShadowFallback.Count(ShadowReason, Row, RasterShadowMaterialCounts);
                 }
-                const FDrawItem Item{ &R, Mat, Slot, static_cast<u32>(si), Eligible, ShadowEligible };
-                AllItems.push_back(Item);
-                if ((_Ctx.GpuIndirectSun || _Ctx.GpuIndirectLocal) && (!Mat || !Mat->Blend)) {
-                    if (!ShadowEligible) _Ctx.ShadowCpuFallback.push_back(Item);
-                    else {
-                        if (_Ctx.GpuIndirectLocal) ++_Ctx.LocalIndirectCandidates;
-                        if (_Ctx.GpuIndirectSun) {
-                            if (R.Mobility == EMobility::Dynamic || R.Id == SceneState->DraggingRenderableId)
-                                ++_Ctx.SunIndirectDynamic;
-                            else ++_Ctx.SunIndirectStatic;
-                        }
-                    }
+
+                const FDrawItem Item{ &R, Mat, Slot, static_cast<u32>(Index), Eligible, ShadowEligible };
+                if (UseCache && !Eligible)
+                    Cache.MainFallbackIndices.push_back(static_cast<u32>(Items.size()));
+                Items.push_back(Item);
+                if ((UseCache || ShadowIndirect) && (!Mat || !Mat->Blend)) {
+                    if (!ShadowEligible) ShadowItems.push_back(Item);
+                    else if (R.Mobility == EMobility::Dynamic) ++DynamicCasters;
+                    else ++StaticCasters;
                 }
             }
+            MainFallback.Finish(RasterMainMaterialCounts);
+            ShadowFallback.Finish(RasterShadowMaterialCounts);
+            if (UseCache) {
+                Cache.MainStats = MainFallback;
+                Cache.ShadowStats = ShadowFallback;
+                Cache.StaticCasters = StaticCasters;
+                Cache.DynamicCasters = DynamicCasters;
+                Cache.Key = Key;
+                Cache.Valid = true;
+            }
         }
-        MainFallback.Finish(RasterMainMaterialCounts);
-        ShadowFallback.Finish(RasterShadowMaterialCounts);
-        // A selecao entra no contexto AQUI, no unico laco que ja varre a cena: o contorno a
-        // consome ~1400 linhas abaixo, e recompor la exigiria varrer tudo de novo.
-        _Ctx.Selection = {
-            SelectedSlot, SelectedMesh, SelectedMat, SelectedModel, SelectedRenderable
-        };
 
-        // Fronteira dos dois tempos: acima e preparacao (ObjectConstants, selecao, bounds do
-        // HiZ), abaixo e culling + sort.
+        if (UseCache) {
+            _Ctx.All = Cache.All;
+            _Ctx.ShadowCpuFallback = Cache.ShadowFallback;
+            MainFallback = Cache.MainStats;
+            ShadowFallback = ShadowIndirect ? Cache.ShadowStats : FGpuRasterFallbackStats{};
+            StaticCasters = Cache.StaticCasters;
+            DynamicCasters = Cache.DynamicCasters;
+        } else {
+            _Ctx.All = _Ctx.AllScratch;
+            _Ctx.ShadowCpuFallback = _Ctx.ShadowFallbackScratch;
+        }
+        CpuStatsBuilding.DrawListCacheReservedBytes =
+            (static_cast<u64>(Cache.All.capacity()) + Cache.ShadowFallback.capacity()) * sizeof(FDrawItem) +
+            static_cast<u64>(Cache.MainFallbackIndices.capacity()) * sizeof(u32);
+        const auto AllItems = _Ctx.All;
+        const auto ItemAtSceneIndex = [&](int Index) -> const FDrawItem* {
+            if (Index < 0 || AllItems.empty()) return nullptr;
+            const auto It = std::lower_bound(AllItems.begin(), AllItems.end(), static_cast<u32>(Index),
+                [](const FDrawItem& Item, u32 I) { return Item.SceneIndex < I; });
+            return It != AllItems.end() && It->SceneIndex == static_cast<u32>(Index) ? &*It : nullptr;
+        };
+        if (_Ctx.GpuIndirectLocal) _Ctx.LocalIndirectCandidates = StaticCasters + DynamicCasters;
+        if (_Ctx.GpuIndirectSun) {
+            // Dragging changes CSM mobility independently of the cached partition.
+            const u64 DragId = SceneState->DraggingRenderableId;
+            const auto* Dragged = DragId ? ItemAtSceneIndex(Scene.IndexOfRenderable(DragId)) : nullptr;
+            if (Dragged && Dragged->ShadowIndirectEligible && Dragged->R->Mobility != EMobility::Dynamic &&
+                (!Dragged->Mat || !Dragged->Mat->Blend)) {
+                --StaticCasters;
+                ++DynamicCasters;
+            }
+            _Ctx.SunIndirectStatic = StaticCasters;
+            _Ctx.SunIndirectDynamic = DynamicCasters;
+        }
+
+        const int SelectedRenderable = GetSelectedObject();
+        if (const auto* Selected = ItemAtSceneIndex(SelectedRenderable)) {
+            Mat44 Model, Previous;
+            ReadTransforms(*Selected->R, Model, Previous);
+            _Ctx.Selection = { Selected->Slot, Selected->R->Mesh, Selected->Mat, Model, SelectedRenderable };
+        }
+
         const auto TimerAfterBuild = std::chrono::steady_clock::now();
 
         // O readback foi publicado por handle antes de reutilizar o remap deste frame slot.
@@ -2401,22 +2445,25 @@ namespace Smile {
 
         auto& VisibleScratch = _Ctx.Visible;
         auto& CpuFallback    = _Ctx.CpuFallback;
-        VisibleScratch.reserve(AllItems.size());
-        if (_Ctx.GpuIndirectMainView) CpuFallback.reserve(AllItems.size());
         const bool PickingNeedsCpuList = ObjectPicker.HasPendingRequest();
-        for (const FDrawItem& A : AllItems) {
+        const bool CullOnlyFallback = UseCache && !PickingNeedsCpuList;
+        VisibleScratch.reserve(CullOnlyFallback ? Cache.MainFallbackIndices.size() : AllItems.size());
+        if (_Ctx.GpuIndirectMainView)
+            CpuFallback.reserve(UseCache ? Cache.MainFallbackIndices.size() : AllItems.size());
+        const auto Cull = [&](const FDrawItem& A) {
+            ++CpuStatsBuilding.DrawListCullVisited;
             // The GPU owns supported main-view visibility. Only an actual picking request
             // needs those objects in the CPU list; shadows use AllItems independently.
             const bool GpuObject = _Ctx.GpuCulling && A.IndirectEligible;
-            if (GpuObject && !PickingNeedsCpuList) continue;
-            if (UseFrustumCulling && Vw.AABBOutsideFrustum(A.R->AABBMin, A.R->AABBMax)) continue;
+            if (GpuObject && !PickingNeedsCpuList) return;
+            if (UseFrustumCulling && Vw.AABBOutsideFrustum(A.R->AABBMin, A.R->AABBMax)) return;
             // Objeto selecionado nunca e cullado (gizmo/drag move mais rapido que a
             // latencia do readback e o pop incomodaria bem aqui). Handles sem resultado
             // na captura consumida ficam visiveis, inclusive residencias novas.
             if (!_Ctx.GpuCulling && UseOcclusionCulling && !HiZ.IsVisible(A.R->GpuHandle) &&
                 static_cast<int>(A.SceneIndex) != SelectedRenderable) {
                 ++OccludedCount;
-                continue;
+                return;
             }
             const f32 cx = (A.R->AABBMin.X + A.R->AABBMax.X) * 0.5f - CamPos.X;
             const f32 cy = (A.R->AABBMin.Y + A.R->AABBMax.Y) * 0.5f - CamPos.Y;
@@ -2428,6 +2475,11 @@ namespace Smile {
             if (_Ctx.GpuIndirectMainView &&
                 !(_Ctx.GpuCulling ? GpuObject : A.IndirectEligible))
                 CpuFallback.push_back(Visible);
+        };
+        if (CullOnlyFallback) {
+            for (u32 Index : Cache.MainFallbackIndices) Cull(AllItems[Index]);
+        } else {
+            for (const auto& Item : AllItems) Cull(Item);
         }
         std::sort(VisibleScratch.begin(), VisibleScratch.end(),
                   [](const FVisibleItem& a, const FVisibleItem& b) { return a.Dist < b.Dist; });

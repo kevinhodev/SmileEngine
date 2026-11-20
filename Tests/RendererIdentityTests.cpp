@@ -1450,7 +1450,40 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(FRendererIdentityTestAccess::SunDepth(R)==AlphaSun &&
                 FRendererIdentityTestAccess::LocalDepth(R)==AlphaLocal,
                 "Blend material incorrectly cast a shadow");
+
+            Settings.SetGpuIndirectMainView(true);
+            Settings.SetGpuCulling(true);
+            Frames(R,5);
+            Require(R.CpuStats().DrawListCacheActive && R.CpuStats().DrawListSceneScanned == 0 &&
+                        R.CpuStats().GpuSunStaticCandidates == 3 && R.CpuStats().GpuLocalCandidates == 3,
+                    "cached partition must supply both indirect shadow owners");
+            R.SetDraggingRenderable(Cards.MaskedId);
+            Frames(R,1);
+            Require(R.CpuStats().DrawListSceneScanned == 0 && R.CpuStats().GpuSunStaticCandidates == 2 &&
+                        R.CpuStats().GpuSunDynamicCandidates == 1,
+                    "drag ID must move one caster to the dynamic half without rebuilding the list");
+            R.SetDraggingRenderable(0);
+            const u32 MaskedIndex = static_cast<u32>(Scene.IndexOfRenderable(Cards.MaskedId));
+            Scene.Renderables()[MaskedIndex].Mobility = EMobility::Dynamic;
+            Scene.BumpTransformsVersion(MaskedIndex);
+            Frames(R,1);
+            Require(R.CpuStats().DrawListSceneScanned != 0 && R.CpuStats().GpuSunDynamicCandidates == 1,
+                    "published mobility change must refresh cached CSM counts");
+            Scene.Renderables()[MaskedIndex].Mobility = EMobility::Static;
+            Scene.BumpTransformsVersion(MaskedIndex);
+            Frames(R,5);
+            Require(R.CpuStats().GpuSunStaticCandidates == 3 && R.CpuStats().GpuSunDynamicCandidates == 0 &&
+                        FRendererIdentityTestAccess::SunDepth(R) == AlphaSun &&
+                        FRendererIdentityTestAccess::LocalDepth(R) == AlphaLocal,
+                    "cached shadow owners must preserve masked depth and caster mobility");
             Settings.SetGpuIndirectSun(false); Settings.SetGpuIndirectLocal(false);
+            Frames(R,5);
+            Require(R.CpuStats().DrawListSceneScanned == 0 &&
+                        FRendererIdentityTestAccess::SunDepth(R) == AlphaSun &&
+                        FRendererIdentityTestAccess::LocalDepth(R) == AlphaLocal,
+                    "CPU shadows must receive the full cached caster source");
+            Settings.SetGpuIndirectMainView(false);
+            Settings.SetGpuCulling(false);
 
             Settings.SetUseGI(false); Settings.SetUseReflections(false); Settings.SetUseReSTIRDI(false);
             Settings.SetFrustumCulling(true); Settings.SetOcclusionCulling(true);
@@ -1537,7 +1570,48 @@ int wmain(int Argc, wchar_t** Argv) try {
             MoveCard(0);
             const u64 SpatialMover = FRendererIdentityTestAccess::AddSpatialTestCards(R, Cards.MaskedId, Center);
             Frames(R,4);
+            Settings.SetGpuDrawListCache(false); Frames(R,4);
+            Require(!R.CpuStats().DrawListCacheActive && R.CpuStats().DrawListSceneScanned >= 256,
+                    "uncached control must scan the real scene");
             const auto Flat = FRendererIdentityTestAccess::MainGeometry(R);
+            Settings.SetGpuDrawListCache(true); Frames(R,4);
+            const auto& Cached = R.CpuStats();
+            Require(Cached.DrawListCacheActive && Cached.DrawListSceneScanned == 0 &&
+                        Cached.DrawListCullVisited == 1 &&
+                        Cached.RasterFallbackMain.Reasons[GpuRasterBlend] == 1 &&
+                        Cached.Pass(ESubmitPass::Translucent).Draws == 1,
+                    "steady draw-list cache must visit only the real Blend complement");
+            Require(FRendererIdentityTestAccess::MainGeometry(R) == Flat,
+                    "cached CPU partition must match uncached depth/G-buffer/normal/velocity");
+
+            const u32 BlendIndex = static_cast<u32>(Scene.IndexOfRenderable(Cards.BlendId));
+            Scene.Renderables()[BlendIndex].Visible = false;
+            Scene.BumpStaticCastersVersion(BlendIndex);
+            Frames(R,1);
+            Require(R.CpuStats().DrawListSceneScanned >= 256 && R.CpuStats().DrawListCullVisited == 0 &&
+                        R.CpuStats().Pass(ESubmitPass::Translucent).Draws == 0,
+                    "hiding the Blend exception must invalidate and empty the cached complement");
+            Scene.Renderables()[BlendIndex].Visible = true;
+            Scene.BumpStaticCastersVersion(BlendIndex);
+            Frames(R,4);
+            Require(R.CpuStats().DrawListSceneScanned == 0 && R.CpuStats().DrawListCullVisited == 1 &&
+                        R.CpuStats().Pass(ESubmitPass::Translucent).Draws == 1,
+                    "restoring Blend must republish the cached complement once");
+            auto* BlendMat = Scene.Renderables()[BlendIndex].Material;
+            BlendMat->Blend = false;
+            BlendMat->UpdateConstants();
+            Settings.NotifyMaterialRTStateChanged();
+            Frames(R,1);
+            Require(R.CpuStats().DrawListSceneScanned >= 256 && R.CpuStats().DrawListCullVisited == 0 &&
+                        R.CpuStats().Pass(ESubmitPass::Translucent).Draws == 0,
+                    "published material class change must invalidate the cached CPU partition");
+            BlendMat->Blend = true;
+            BlendMat->UpdateConstants();
+            Settings.NotifyMaterialRTStateChanged();
+            Frames(R,4);
+            Require(R.CpuStats().DrawListSceneScanned == 0 && R.CpuStats().DrawListCullVisited == 1 &&
+                        FRendererIdentityTestAccess::MainGeometry(R) == Flat,
+                    "restored material must return to the cached Blend complement");
             const auto& Spatial = FRendererIdentityTestAccess::SpatialStats(R);
             const u32 FlatOutputs = Spatial.Outputs;
             Require(FlatOutputs >= 256, "spatial A/B needs an offscreen group in the flat source");
@@ -1558,7 +1632,7 @@ int wmain(int Argc, wchar_t** Argv) try {
             };
             MoveSpatial(Center + Vec3{ 0, 5, 0 }); Frames(R,1);
             Require(Spatial.SpatialRefits == 1 && Spatial.SpatialBuilds == Builds &&
-                        Spatial.CandidateRowsUploaded == 0,
+                        Spatial.CandidateRowsUploaded == 0 && R.CpuStats().DrawListSceneScanned == 0,
                     "one dynamic movement must refit the spatial index and retain the GPU IDs");
             Frames(R,4);
             const auto MovedSpatial = FRendererIdentityTestAccess::MainGeometry(R);

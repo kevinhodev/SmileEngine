@@ -101,6 +101,7 @@ namespace Smile {
         bool GetGpuCulling() const;
         void SetSpatialMainView(bool Use);
         bool GetSpatialMainView() const;
+        void SetGpuDrawListCache(bool Use); // A/B against per-frame CPU assembly
         void SetGpuIndirectSun(bool Use);
         bool GetGpuIndirectSun() const;
         void SetGpuIndirectLocal(bool Use);

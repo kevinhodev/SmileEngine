@@ -1,6 +1,7 @@
 #pragma once
 
 #include <d3d12.h>
+#include <span>
 #include <vector>
 #include "Smile/Core/Types.h"
 #include "Smile/Math/Math.h"
@@ -52,9 +53,7 @@ namespace Smile {
         u32                SceneIndex = 0;
     };
 
-    // A malha selecionada no editor, resolvida durante a montagem das listas (e o mesmo laco que
-    // ja percorre a cena). Viaja junta porque o contorno de selecao a consome ~1450 linhas depois,
-    // no fim do frame, e recomputar exigiria varrer a cena outra vez.
+    // The selected mesh and its current published transform, for the post-process outline.
     struct FSelectionDraw {
         static constexpr u32 kNoSlot = 0xFFFFFFFFu;
         u32             Slot       = kNoSlot;
@@ -75,10 +74,8 @@ namespace Smile {
     // Montado uma vez por frame e passado a cada fase. Os ponteiros para o estado resolvido sao
     // nao-donos e apontam para locais do RenderFrame, que sobrevivem a fase inteira.
     //
-    // As LISTAS ficam por valor: elas nascem no meio do frame (a montagem depende do readback de
-    // oclusao gravado ha kFramesInFlight frames), entao o contexto e preenchido em duas etapas —
-    // primeiro o binding, depois as listas. Isto e honesto em vez de fingir que tudo esta pronto
-    // no topo: as fases que rodam antes da montagem (agua, ceu, DDGI) nao tocam nas listas.
+    // BuildDrawLists attaches the raster lists after binding. Full and shadow lists borrow
+    // either the scene cache or this frame's scratch. Camera-sorted items are frame-owned.
     struct FPassContext {
         // --- Gravacao ------------------------------------------------------------------
         ID3D12GraphicsCommandList* Cmd      = nullptr;
@@ -128,15 +125,16 @@ namespace Smile {
         u64 AsyncGIFence = 0;
 
         // --- Listas de draw (2a etapa: BuildDrawLists) ------------------------------------
-        std::vector<FDrawItem>    All;         // sem cull de camera
+        std::span<const FDrawItem> All;        // sem cull de camera
+        std::vector<FDrawItem>    AllScratch;  // source for the classic path
         std::vector<FVisibleItem> Visible;     // frustum + HZB, front-to-back
         // Quando o main view indireto esta ativo, contem somente o complemento que a GPU nao
         // emite. E montada junto do culling: os passes CPU ficam proporcionais as excecoes, sem
         // uma segunda varredura sobre todos os visiveis apenas para descobrir o que devem pular.
         std::vector<FVisibleItem> CpuFallback;
-        // Complemento do CSM, particionado no laco que ja produz All. Uma recusa CPU da cadeia
-        // pede a lista completa sob demanda; o caminho normal so percorre as excecoes.
-        std::vector<FDrawItem> ShadowCpuFallback;
+        // Shadow complement. A rejected indirect chain can still consume All.
+        std::span<const FDrawItem> ShadowCpuFallback;
+        std::vector<FDrawItem> ShadowFallbackScratch;
         u32 SunIndirectStatic = 0, SunIndirectDynamic = 0;
         u32 LocalIndirectCandidates = 0;
         FSelectionDraw            Selection;

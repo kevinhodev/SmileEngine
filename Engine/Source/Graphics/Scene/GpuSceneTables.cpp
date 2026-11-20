@@ -536,6 +536,8 @@ namespace Smile {
 
         MetaShadow_.clear();
         ++LayoutInputsVersion_;
+        ++BoundsVersion_;
+        ++RasterInputsVersion_;
         BoundsShadow_.clear();
         TransformShadow_.clear();
         PrevTransformShadow_.clear();
@@ -575,6 +577,7 @@ namespace Smile {
         MetaShadow_.clear();
         ++LayoutInputsVersion_;
         ++BoundsVersion_;
+        ++RasterInputsVersion_;
         BoundsShadow_.clear();
         TransformShadow_.clear();
         PrevTransformShadow_.clear();
@@ -803,6 +806,7 @@ namespace Smile {
         TransformChanged_.clear();
         PrevTransformChanged_.clear();
         PreparedAltersLayout_ = false;
+        PreparedAltersRaster_ = false;
         if (Dirty_) {
             // O conjunto tocado e o mesmo para as quatro colunas — quem escreve uma linha escreve as
             // quatro —, entao o custo do diff e |tocados| x 4, e nao a capacidade da tabela x 4.
@@ -841,10 +845,13 @@ namespace Smile {
             for (u32 Slot : MetaChanged_) {
                 const FGpuSceneInstanceMeta Antes =
                     Slot < MetaShadow_.size() ? MetaShadow_[Slot] : FGpuSceneInstanceMeta{};
-                if (GpuInstanceMetaAltersLayout(Antes, MetaRows_[Slot])) {
-                    PreparedAltersLayout_ = true;
-                    break;
-                }
+                const auto& New = MetaRows_[Slot];
+                const bool LayoutChanged = GpuInstanceMetaAltersLayout(Antes, New);
+                PreparedAltersLayout_ |= LayoutChanged;
+                constexpr u32 kRasterFlags = GpuSceneInstanceVisible | GpuSceneInstanceDynamic;
+                PreparedAltersRaster_ |= LayoutChanged || Antes.Generation != New.Generation ||
+                    ((Antes.Flags ^ New.Flags) & kRasterFlags) != 0;
+                if (PreparedAltersLayout_ && PreparedAltersRaster_) break;
             }
         }
         Prepared_     = true;
@@ -885,6 +892,7 @@ namespace Smile {
                                                       PrevTransformShadow_);
         if (PreparedAltersLayout_) ++LayoutInputsVersion_;
         if (!BoundsChanged_.empty()) ++BoundsVersion_;
+        if (PreparedAltersRaster_) ++RasterInputsVersion_;
         Dirty_ = false;
 
         for (u32 Slot : MetaChanged_)          DirtyMarks_[Slot] = 0;

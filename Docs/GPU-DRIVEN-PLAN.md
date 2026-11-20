@@ -1940,11 +1940,53 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > - 1M, vista aberta. 1.000.000 de candidatos nos quatro braços, com um range espacial.
 >   Frame GPU de 103,85 → 103,85 ms e 104,00 → 103,99 ms.
 >
-> A configuração espacial é opt-in. A varredura de `BuildDrawLists`, a atualização
-> incremental de membresia e a separação de objetos lógicos, residentes e candidatos
-> seguem abertas. Budgets, backpressure e streaming com fences pertencem às próximas
-> fatias. O contrato do produtor já permite que a visão principal use uma lista residente
-> menor por consulta de câmera, com a lista completa de handles para expansão.
+
+> A configuração espacial é opt-in. O produtor entrega ao culling GPU apenas os spans
+> da consulta de câmera, sobre a lista persistente de handles residentes.
+>
+> **2026-11-20 — partição de draw em cache.** Com culling GPU efetivo e sem ObjectCB,
+> o renderer guarda a partição das instâncias e visita apenas o complemento CPU no
+> culling da visão principal. As chaves incluem estrutura, visibilidade, versões
+> publicadas das tabelas, classe de pipeline e o endereço da lista da cena. A tabela
+> de instâncias publica uma versão de raster para associação, identidade, visibilidade
+> e mobilidade. Atualizar só transform e bounds preserva a partição.
+>
+> Picking sob demanda percorre a lista completa. Seleção e caster em arraste são
+> encontrados por índice. CSM, sombras locais e chuva continuam consultando as listas
+> completas ou seus complementos conforme o passe. Os itens carregam os renderáveis
+> atuais para leitura de bounds. O caminho com ObjectCB ainda escreve suas matrizes.
+>
+> O teste do renderer compara depth, G-buffer, normal e velocity com e sem cache.
+> Ocultar, revelar e reclassificar um Blend altera o complemento. O teste confere
+> o CSM e os mapas locais, incluindo a troca de metade no arraste, a publicação
+> de mobilidade e o consumo da lista completa pela sombra CPU.
+> Build Release completo e CTest 75/75.
+>
+> O modo de benchmark `--draw-list-cache` mantém a fonte espacial nos quatro braços
+> e alterna apenas o cache. Build isolado `257a351c`, RTX 3060 Ti, resolução 1300×730,
+> 48 amostras por braço após 24 frames de aquecimento. O primeiro ensaio cobriu Bistro,
+> Emerald e duas vistas de 1M. Os candidatos e ranges coincidem em cada passo dos
+> quatro braços de cada vista. Na Bistro, o culling CPU visitou 49 exceções. Na Emerald
+> e nas vistas sintéticas, visitou zero. Um build externo apareceu na vista aberta.
+> A coleta inteira ficou marcada com tempos inelegíveis em
+> `build/p8-draw-cache/2026-11-20T16-48-11Z/`.
+>
+> A repetição da vista interna de 1M, em
+> `build/p8-draw-cache-confirmation/2026-11-20T16-51-09Z/`, completou 192 frames
+> pareados, sem concorrência detectada nas amostras de processos. De um milhão de
+> renderáveis varridos e visitados na CPU, ambos os contadores caem a zero nos frames
+> com cache. A mediana de `BuildDrawLists` passa de **18,34 → 0,0008 ms** e
+> **18,10 → 0,0008 ms**. O tempo de parede passa de **207,88 → 182,21 ms** e
+> **205,62 → 182,84 ms**. A duração do frame GPU medida sobe de 35,68 → 42,19 ms
+> e 27,27 → 45,10 ms, com dispersão entre repetições e sem alteração no conjunto
+> enviado ao culling. O resultado mede a economia de CPU e parede nessa vista.
+> O cache reserva **32.000.000 bytes** de listas CPU nesse cenário.
+>
+> O cache acompanha o modo de culling GPU e tem controle para A/B.
+> Alterações de membresia ainda reconstroem a partição. Os consumidores CPU de
+> sombra e chuva podem percorrer todos os casters, e o restante do tempo no frame
+> sintético ainda é alto. Atualização incremental de membresia, distinção de
+> mundo lógico e residente, budgets, backpressure e streaming com fences seguem abertos.
 
 ### Objetivo
 
