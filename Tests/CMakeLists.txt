@@ -334,6 +334,15 @@ set_tests_properties(Smile.GpuIndirectMainView PROPERTIES
     TIMEOUT 240
 )
 
+# Spatial resident index (Phase 8), including the independent 1M CPU oracle.
+add_executable(SmileSpatialCellTests SpatialCellTests.cpp)
+target_compile_features(SmileSpatialCellTests PRIVATE cxx_std_20)
+target_link_libraries(SmileSpatialCellTests PRIVATE SmileEngine)
+set_target_properties(SmileSpatialCellTests PROPERTIES
+    AUTOMOC OFF AUTOUIC OFF AUTORCC OFF FOLDER "Tests")
+add_test(NAME Smile.SpatialCells COMMAND SmileSpatialCellTests)
+set_tests_properties(Smile.SpatialCells PROPERTIES LABELS "scene;gpu-driven;cpu" TIMEOUT 180)
+
 # Lista de candidatos e ranges (Fase 4). A logica e CPU pura; o device WARP existe so porque um
 # FGpuMesh valido precisa apontar para um pool D3D12 de verdade.
 add_executable(SmileGpuSceneCandidateTests

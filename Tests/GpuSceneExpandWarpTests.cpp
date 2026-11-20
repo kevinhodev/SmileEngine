@@ -29,6 +29,7 @@
 
 #include "Smile/Graphics/Scene/GpuSceneCandidates.h"
 #include "Smile/Graphics/Scene/GpuSceneTables.h"
+#include "Smile/Scene/SpatialCells.h"
 
 namespace wrl = Microsoft::WRL;
 using namespace Smile;
@@ -404,6 +405,44 @@ int main() try {
               "range unico e ranges sinteticos produzem a mesma lista expandida na GPU");
         CheckEq(Muitos.Counters[GpuExpandCounterExpanded], Capacidade,
                 "e a mesma contagem de expandidos");
+    }
+
+    // Actual spatial producer -> unchanged production expansion shader.
+    // Query across nonadjacent cells so the fixture cannot pass with one flat range.
+    {
+        std::vector<FSpatialInstance> Instances;
+        for (u32 I = 0; I < Ids.size(); ++I) {
+            const Vec3 P{ static_cast<float>(I * 4), static_cast<float>((I % 2) * 10), 0 };
+            Instances.push_back({ Ids[I], P - Vec3(0.5f), P + Vec3(0.5f) });
+        }
+        FSpatialCells Cells;
+        Check(Cells.Build(Instances, static_cast<u32>(Meta.size()), 1), "spatial fixture builds");
+        const Vec4 Planes[] = { { 0, 1, 0, -5 }, { 0, -1, 0, 15 } };
+        std::vector<FInstanceRange> Ranges;
+        FSpatialQueryStats Stats;
+        Check(Cells.Query(Planes, Ranges, Stats), "spatial query succeeds");
+        Check(Ranges.size() > 1, "spatial fixture selects multiple disjoint spans");
+        auto Result = Sonda.Executar(Ranges, Cells.InstanceIds(), Meta, Stats.Candidates);
+        std::sort(Result.Slots.begin(), Result.Slots.end());
+        const std::vector<u32> Expected{ 2, 3, 5 };
+        Check(Result.Slots == Expected, "GPU expands the spatially selected identities exactly once");
+        CheckEq(Result.Counters[GpuExpandCounterExpanded], 3u, "spatial query expands three residents");
+        CheckEq(Result.Counters[GpuExpandCounterInvalidSlot], 0u, "spatial handles match published generations");
+
+        auto Recycled = Meta;
+        ++Recycled[3].Generation;
+        Result = Sonda.Executar(Ranges, Cells.InstanceIds(), Recycled, Stats.Candidates);
+        CheckEq(Result.Counters[GpuExpandCounterInvalidSlot], 1u,
+                "unchanged shader rejects a recycled slot from an old spatial snapshot");
+        CheckEq(Result.Counters[GpuExpandCounterExpanded], 2u, "other spatial residents still expand");
+
+        Instances[1].Minimum.Y = Instances[1].Maximum.Y = 0;
+        FSpatialUpdateStats Update;
+        Check(Cells.Update(Instances[1], Update), "spatial cell refits before the next expansion");
+        Check(Cells.Query(Planes, Ranges, Stats), "query after spatial movement succeeds");
+        Result = Sonda.Executar(Ranges, Cells.InstanceIds(), Meta, Stats.Candidates);
+        std::sort(Result.Slots.begin(), Result.Slots.end());
+        Check(Result.Slots == std::vector<u32>({ 3, 5 }), "GPU consumes refitted spatial spans");
     }
 
     // --- slot invalido e linha vazia -------------------------------------------------------------

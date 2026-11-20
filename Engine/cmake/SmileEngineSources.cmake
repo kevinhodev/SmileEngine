@@ -89,9 +89,11 @@ smile_engine_group("Scene"
     Include/Smile/Scene/Scene.h
     Include/Smile/Scene/SlotKeyedHistory.h
     Include/Smile/Scene/SceneLoader.h
+    Include/Smile/Scene/SpatialCells.h
     Source/Scene/GpuSceneHandle.cpp
     Source/Scene/Scene.cpp
     Source/Scene/SceneLoader.cpp
+    Source/Scene/SpatialCells.cpp
 )
 
 smile_graphics_domain(Renderer

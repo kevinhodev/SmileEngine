@@ -1867,6 +1867,53 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 
 ## Fase 8 — World cells, streaming e promoção do núcleo
 
+> **2026-11-20 — primeira fatia implementada.** `FSpatialCells`, em
+> `Engine/Include/Smile/Scene/SpatialCells.h`, particiona candidatos residentes em células
+> sob uma BVH balanceada por mediana. Cada célula endereça um span persistente de
+> `{Slot, Generation}`. O build recebe a capacidade do pool de slots e recusa identidades
+> inválidas ou dois ocupantes do mesmo slot. Uma falha invalida o índice para consultas.
+> Bounds desconhecidas entram conservadoramente, e consultas com planos não finitos
+> selecionam todo o conjunto residente. Os planos usam o semiespaço `dot(n, p) + w >= 0`.
+>
+> Mover um residente refaz a caixa da célula e dos pais, preservando a lista de identidades.
+> A conferência exige o handle completo. Remoção, nascimento e reuso alteram a membresia
+> por rebuild explícito nesta fatia. Depois do rebuild, o handle antigo é recusado.
+> A consulta visita os nós da BVH e emite spans, com união dos adjacentes. Células que
+> cruzam o limite da consulta entram inteiras para o culling fino do consumidor.
+>
+> **Prova no consumidor.** `Smile.GpuSceneExpandWarp` recebe vários spans reais do índice
+> e executa `ExpandInstanceRanges.cs.hlsl` de produção. Confere os slots selecionados
+> exatamente uma vez, refit e recusa de uma generation reciclada. O shader conserva a ABI.
+> `Smile.SpatialCells` cobre consultas oblíquas por um oráculo independente de oito cantos,
+> contato com planos, coordenadas extremas, teleport, bounds desconhecidas, falha de build
+> e cobertura contra varredura de 1M de AABBs. Um movimento nessa escala examina até o
+> tamanho da célula e menos de 32 nós. Release completo 75/75, Debug focado 2/2.
+> Cinco mutações restauradas ficaram vermelhas, cada qual no caso esperado, ao ignorar
+> generation, omitir o refit dos pais, descartar bounds desconhecidas, ignorar os planos
+> e expor o estado de um build recusado. Logs em `build/phase8-spatial-negatives.log`,
+> `build/phase8-release-tests.log` e `build/phase8-debug-tests.log`.
+>
+> **Escala sintética.** O executável `SmileSpatialCellTests --benchmark` compara células
+> de até 16, 64 e 256 residentes em 1M de caixas distribuídas num grid 3D. Nas mesmas
+> 12 consultas, o oráculo encontra 1.773 interseções. As células emitem, respectivamente,
+> 4.540, 8.608 e 17.578 candidatos. Com 64, são 1.056 visitas de nós no total e
+> 49.966.320 bytes de capacidade dos vetores de CPU, sem overhead do allocator.
+> Build de 332,887 ms, consultas aos spans de 0,0687 ms e varreduras de AABBs de 14,8661 ms,
+> na execução registrada em `build/phase8-spatial-benchmark.log`. A expansão dos spans e
+> o culling fino ficam fora do tempo da consulta. A escolha inicial de 64 é configurável
+> e provisória. O perfil das cenas reais e o custo completo no frame decidirão sua adoção.
+>
+> **Integração pendente.** O renderer ainda usa o produtor plano. A próxima fatia precisa
+> ligar bounds e generations à mesma publicação da tabela de instâncias. A caixa de
+> mensagens `DirtyRenderableHints` tem um consumidor e é esvaziada por ele, portanto a
+> integração precisa coordenar os avisos antes do consumo ou observar a publicação.
+> O owner indireto ainda aloca até 64 ranges, outro limite a tratar antes de gravar
+> células da cena inteira. O pipeline de fallback precisa cobrir uma recusa de preparação.
+> Seguem pendentes a fiação de frame e seu A/B, atualização incremental de membresia,
+> separação de objetos lógicos/residentes, budgets, backpressure e streaming com fences.
+> A Fase 8 está em implementação. O gate de custo da Fase 7 mantém a decisão registrada
+> em 13/11, com CSM CPU como padrão.
+
 ### Objetivo
 
 Trocar o produtor de range plano por broad phase espacial/streaming sem alterar o consumidor GPU e
