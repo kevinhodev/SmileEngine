@@ -310,6 +310,10 @@ namespace Smile {
             R.Backend->DirectQueue.Flush();
             R.Backend->ComputeQueue.WaitIdle();
         }
+        static void CollectCompletedSceneSlots(Renderer& R) {
+            Drain(R);
+            R.GetScene().GpuSlots().Collect(R.CompletedFenceSet());
+        }
         static void CheckDevice(Renderer& R) {
             if (FAILED(R.Backend->Device.Native()->GetDeviceRemovedReason()))
                 throw std::runtime_error("device removed during identity integration");
@@ -1786,6 +1790,61 @@ int wmain(int Argc, wchar_t** Argv) try {
             Settings.SetSpatialMainView(false); Frames(R,4);
             Require(FRendererIdentityTestAccess::MainGeometry(R) == Teleported,
                     "teleported view must match flat depth and G-buffer");
+
+            Settings.SetSpatialMainView(true);
+            Frames(R,4);
+            const u64 BeforeChurn = Spatial.SpatialBuilds;
+            const u64 Added = R.DuplicateRenderable(SpatialMover);
+            Require(Added != 0, "resident append fixture failed to duplicate a renderable");
+            const auto Retired = Scene.FindRenderable(Added)->GpuHandle;
+            const auto HasSpatialHandle = [&](FGpuSceneHandle Handle) {
+                const auto Ids = FRendererIdentityTestAccess::SpatialSourceIds(R);
+                return std::find(Ids.begin(), Ids.end(), FGpuCandidateId{ Handle.Slot, Handle.Generation }) != Ids.end();
+            };
+            Frames(R,1);
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == BeforeChurn &&
+                        Spatial.SpatialResidentsAdded == 1 && Spatial.CandidateRowsCompared == 1 &&
+                        Spatial.CandidateRowsUploaded == 1 && HasSpatialHandle(Retired) &&
+                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "new resident must append one candidate row and reach the GPU without a rebuild");
+            Require(R.RemoveRenderable(Added), "resident eviction fixture failed");
+            FRendererIdentityTestAccess::Drain(R);
+            Frames(R,1);
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == BeforeChurn &&
+                        Spatial.SpatialResidentsRemoved == 1 && Spatial.CandidateRowsCompared <= 3 &&
+                        Spatial.CandidateRowsUploaded > 0 && !HasSpatialHandle(Retired) &&
+                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "removing a resident must erase its handle from the GPU source");
+            const u64 ReusedResident = R.DuplicateRenderable(SpatialMover);
+            Require(ReusedResident != 0, "resident recycle fixture failed to duplicate a renderable");
+            const auto Replacement = Scene.FindRenderable(ReusedResident)->GpuHandle;
+            Require(Replacement.Slot == Retired.Slot && Replacement.Generation != Retired.Generation,
+                    "resident recycle fixture must exercise the original slot with a new generation");
+            Frames(R,1);
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == BeforeChurn &&
+                        Spatial.SpatialResidentsAdded == 1 && Spatial.CandidateRowsCompared <= 2 &&
+                        HasSpatialHandle(Replacement) && !HasSpatialHandle(Retired) &&
+                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "recycled slot must publish only the new generation without rebuilding");
+            Require(R.RemoveRenderable(ReusedResident), "resident recycle fixture failed to remove replacement");
+            FRendererIdentityTestAccess::CollectCompletedSceneSlots(R);
+            const u64 BatchedResident = R.DuplicateRenderable(SpatialMover);
+            Require(BatchedResident != 0, "resident batch fixture failed to duplicate a renderable");
+            const auto BatchedHandle = Scene.FindRenderable(BatchedResident)->GpuHandle;
+            Require(BatchedHandle.Slot == Replacement.Slot && BatchedHandle.Generation != Replacement.Generation,
+                    "the batch must replace a generation in one publication");
+            Frames(R,1);
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == BeforeChurn &&
+                        Spatial.SpatialResidentsRemoved == 1 && Spatial.SpatialResidentsAdded == 1 &&
+                        Spatial.CandidateRowsCompared == 1 && Spatial.CandidateRowsUploaded == 1 &&
+                        HasSpatialHandle(BatchedHandle) && !HasSpatialHandle(Replacement) &&
+                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "the old generation must retire before its replacement is admitted in the same publication");
+            Require(R.RemoveRenderable(BatchedResident), "resident batch fixture failed to clean up");
+            Frames(R,4);
+            Require(FRendererIdentityTestAccess::MainGeometry(R) == Teleported,
+                    "resident churn must leave the surviving image intact");
+            Settings.SetSpatialMainView(false);
             Settings.SetGpuIndirectMainView(false); Settings.SetGpuCulling(false);
 
             Settings.SetBindlessTransforms(false);

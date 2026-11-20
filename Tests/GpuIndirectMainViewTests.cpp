@@ -843,7 +843,9 @@ int main() try {
         // O custo por slot de instancia: candidato (8 B), saida da expansao (4 B) e comando (28 B).
         const u64 Slots = G.View.SlotCapacity(), Lotes = 8u;
         CheckEq(G.View.BatchCapacity(), 8u, "dois pools: oito lotes");
-        const u64 Esperado = Slots * (8u + 4u + 28u) + std::max(1ull, Slots / 32u) * (8u + 4u) +
+        // Partial leaves in the original and appended trees can require separate ranges.
+        const u64 Ranges = (Slots + 31u) / 32u + 1u;
+        const u64 Esperado = Slots * (8u + 4u + 28u) + Ranges * (8u + 4u) +
                              Lotes * (12u + 3u * 4u) +
                              (static_cast<u32>(GpuExpandCounterCount) + GpuClassifyOutcomeCount +
                               GpuScatterCounterCount + 2u) * 4u;

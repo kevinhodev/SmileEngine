@@ -181,6 +181,76 @@ namespace {
         Require(Select(Cells, {}).empty(), "the tree must accept a frame with zero active candidates");
     }
 
+    void TestResidentChurn() {
+        std::vector<FSpatialInstance> Instances{
+            {{0, 2}, Vec3(0), Vec3(1)},
+            {{1, 3}, Vec3(2), Vec3(3)},
+            {{2, 4}, Vec3(4), Vec3(5), false},
+            {{3, 5}, Vec3(6), Vec3(7), false},
+        };
+        FSpatialCells Cells;
+        Require(Cells.Build(Instances, 16, 4), "churn fixture build failed");
+        const auto Old = Cells.InstanceIds().front();
+        FSpatialUpdateStats Stats;
+        Require(Cells.Remove(Old, Stats) && Stats.ChangedIdCount == 3 &&
+                    Stats.InstancesExamined == 1 && Stats.NodesRefitted == 1,
+                "removing before the active and resident tails must compact both prefixes");
+        Require(!Cells.IdentityAtSlot(Old.Slot) && !Cells.Remove(Old, Stats),
+                "retired handles must stop resolving immediately");
+        const auto Selected = Select(Cells, {});
+        Require(Selected.size() == 1 && Selected[0] != Old.Slot,
+                "query must drop the retired slot while preserving the survivor");
+        auto Replacement = Instances[Old.Slot];
+        ++Replacement.Identity.Generation;
+        Replacement.Minimum = Vec3(100);
+        Replacement.Maximum = Vec3(101);
+        Require(Cells.Insert(Replacement, Stats) && Stats.ChangedIdCount == 2 &&
+                    Cells.InstanceIds().size() == Instances.size() && Cells.CellCount() == 1,
+                "recycled slot must use the vacancy and make room in front of dormant rows");
+        Require(*Cells.IdentityAtSlot(Old.Slot) == Replacement.Identity &&
+                    !Cells.Remove(Old, Stats) && !Cells.Insert(Replacement, Stats),
+                "stale removal or duplicate insertion could replace a live generation");
+        const auto Far = Select(Cells, PlanesFor(Vec3(99), Vec3(102)));
+        Require(std::binary_search(Far.begin(), Far.end(), Old.Slot),
+                "the replacement must appear at its own bounds");
+
+        // Grow from both an empty index and a pre-existing median tree.
+        constexpr u32 Capacity = 128;
+        for (u32 Initial : { 0u, 5u }) {
+            std::vector<FSpatialInstance> Input;
+            for (u32 Slot = 0; Slot < Capacity; ++Slot) {
+                const Vec3 P{ static_cast<float>(Slot * 8u), 0, 0 };
+                Input.push_back({ {Slot, 1}, P, P + Vec3(1) });
+            }
+            Require(Cells.Build(std::span(Input).first(Initial), Capacity, 4), "initial growth build failed");
+            const u64 Reserved = Cells.MemoryBytes();
+            for (u32 Slot = Initial; Slot < Capacity; ++Slot) {
+                Require(Cells.Insert(Input[Slot], Stats) && Stats.ChangedIdCount == 1 &&
+                            Stats.InstancesExamined <= 4 && Stats.NodesRefitted <= 8,
+                        "append must touch a bounded cell and a balanced ancestor chain");
+                Require(Cells.MemoryBytes() == Reserved, "an append must fit the reserved slot budget");
+            }
+            const auto Tail = Select(Cells, PlanesFor({1016, 0, 0}, {1017, 1, 1}));
+            Require(Select(Cells, {}).size() == Capacity && !Tail.empty() && Tail.back() == 127u,
+                    "appended roots must emit all handles once and be searchable by bounds");
+            auto Outside = Input.back();
+            Outside.Identity.Slot = Capacity;
+            Require(!Cells.Insert(Outside, Stats), "append beyond slot budget must refuse");
+            for (const auto& Instance : Input)
+                Require(Cells.Remove(Instance.Identity, Stats), "removing an appended handle failed");
+            Require(Select(Cells, {}).empty(), "evicting the last resident must leave the query empty");
+            const u32 Leaves = Cells.CellCount();
+            std::reverse(Input.begin(), Input.end());
+            for (auto& Instance : Input) {
+                ++Instance.Identity.Generation;
+                Require(Cells.Insert(Instance, Stats), "re-admitting into vacant cells failed");
+            }
+            Require(Cells.CellCount() == Leaves && Select(Cells, {}).size() == Capacity &&
+                        Cells.MemoryBytes() == Reserved,
+                    "vacancies must absorb a whole burst of replacements without adding leaves");
+        }
+    }
+
     void TestConservativeAndFailurePaths() {
         auto Instances = Fixture();
         Instances[2].Minimum.X = std::numeric_limits<float>::quiet_NaN();
@@ -317,13 +387,31 @@ namespace {
                         Select(Cells, PlanesFor(Vec3(999), Vec3(1002))) == AfterMove,
                     "revealing a member must restore the same query in a 1M tree");
 
+            const u64 Reserved = Cells.MemoryBytes();
+            Require(Cells.Remove(Moved.Identity, Update) && Update.ChangedIdCount <= 2 &&
+                        Update.InstancesExamined < Size && Update.NodesRefitted < 32 &&
+                        !Cells.IdentityAtSlot(Moved.Identity.Slot),
+                    "eviction in 1M must release the handle with a bounded leaf update");
+            const u32 EvictedMembers = Update.InstancesExamined;
+            const u32 EvictedNodes = Update.NodesRefitted;
+            auto Reused = Moved;
+            ++Reused.Identity.Generation;
+            Require(Cells.Insert(Reused, Update) && Update.ChangedIdCount == 1 &&
+                        *Cells.IdentityAtSlot(Reused.Identity.Slot) == Reused.Identity &&
+                        Cells.MemoryBytes() == Reserved && !Cells.Remove(Moved.Identity, Update),
+                    "recycling at full capacity must reuse the vacancy and reject the old generation");
+            Require(Select(Cells, PlanesFor(Vec3(999), Vec3(1002))) == AfterMove,
+                    "recycling must restore the exact same spatial selection");
+
             std::cout << "cellSize=" << Size << " buildMs="
                       << std::chrono::duration<double, std::milli>(Built - Start).count()
                       << " query12Ms=" << QueryMs << " flat12Ms=" << FlatMs
                       << " visitedNodes=" << Nodes << " emitted=" << Candidates << " exact=" << Exact
                       << " hostBytes=" << Cells.MemoryBytes()
                       << " hideIdsChanged=" << HiddenRows << " hideMembersExamined=" << HiddenMembers
-                      << " hideNodesRefitted=" << HiddenNodes << '\n';
+                      << " hideNodesRefitted=" << HiddenNodes
+                      << " evictMembersExamined=" << EvictedMembers
+                      << " evictNodesRefitted=" << EvictedNodes << '\n';
         }
     }
 }
@@ -332,6 +420,7 @@ int main(int Argc, char** Argv) try {
     TestMembershipAndQueries();
     TestRefitAndReuse();
     TestDormantResidents();
+    TestResidentChurn();
     TestConservativeAndFailurePaths();
     TestObliquePlanes();
     TestOracleAndScale(Argc == 2 && std::string_view(Argv[1]) == "--benchmark");

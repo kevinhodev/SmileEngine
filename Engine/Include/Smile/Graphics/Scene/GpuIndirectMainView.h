@@ -217,6 +217,8 @@ namespace Smile {
         u32 SpatialNodesVisited = 0;
         u32 SpatialRefits = 0;
         u32 SpatialMembershipEdits = 0;
+        u32 SpatialResidentsAdded = 0;
+        u32 SpatialResidentsRemoved = 0;
         u64 SpatialBuilds = 0;
     };
 
@@ -336,8 +338,7 @@ namespace Smile {
         u32 DescriptorCount() const;
 
     private:
-        bool PrepareSpatial(const FScene& Scene, const FGpuSceneInstanceTable& Instances,
-                            const FGpuMainViewCull& Cull);
+        bool PrepareSpatial(const FGpuSceneInstanceTable& Instances, const FGpuMainViewCull& Cull);
         u32 RecordImpl(ID3D12GraphicsCommandList*, u32, FTextureSRVHeap&,
                        const FGpuMaterialTable&, const FGpuMeshTable&,
                        const FGpuSceneInstanceTable&, std::span<const FGpuIndirectPassSignature>,
@@ -420,7 +421,6 @@ namespace Smile {
         std::vector<FInstanceRange> SpatialRanges_;
         const FGpuSceneInstanceTable* SpatialInstances_ = nullptr;
         const FGpuSceneInstanceTable* SpatialIndexTable_ = nullptr;
-        u64 SpatialStructureVersion_ = 0;
         u64 SpatialBoundsVersion_ = 0;
         u64 SpatialRasterVersion_ = 0;
         std::vector<u32> SpatialDirtyIds_;
@@ -428,6 +428,8 @@ namespace Smile {
         FSpatialQueryStats SpatialQuery_{};
         u32 SpatialRefits_ = 0;
         u32 SpatialMembershipEdits_ = 0;
+        u32 SpatialResidentsAdded_ = 0;
+        u32 SpatialResidentsRemoved_ = 0;
         FGpuIndirectLayoutState LayoutState_;
         std::vector<FGpuPoolViews> PoolViews_;
 

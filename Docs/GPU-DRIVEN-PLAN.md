@@ -2031,8 +2031,34 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > a leitura dos dois pares de slot e generation na GPU.
 > Release completo 75/75, Debug focado 5/5.
 >
-> Inclusão e remoção de residentes ainda reconstroem o índice. Mundo lógico
-> e residente, budgets, backpressure e streaming com fences seguem abertos.
+> **2026-11-20 — entrada e saída de residentes na visão principal.** O índice
+> consome a troca de generation no diff preparado da tabela canônica. Retira
+> todos os ocupantes antigos antes de admitir os novos, inclusive no mesmo
+> slot e na mesma publicação. A retirada compacta os prefixos ativo e
+> residente da folha e desocupa até três linhas. Vacâncias são reutilizadas
+> pela menor expansão de bounds ao descer a árvore.
+>
+> Se todas as posições estiverem ocupadas, os novos IDs vão para folhas
+> anexadas em ordem de chegada. Raízes de mesma altura são agrupadas para
+> limitar a profundidade. As faixas da árvore inicial preservam os endereços.
+> IDs, entradas e nós reservam espaço para o teto de slots no build, evitando
+> realocação do índice em rajadas de admissões dentro desse teto. A cópia de
+> candidatos continua restrita às linhas trocadas. O buffer de faixas admite
+> folhas parciais da árvore inicial e das anexadas.
+>
+> Na CPU, a retirada em 1M examinou 60 residentes de uma folha, recalculou 15
+> nós e o reuso da vaga manteve a reserva de 54.294.040 B. No renderer, a
+> leitura do buffer GPU confirmou inclusão, retirada, reuso após a fence e
+> geração substituída em uma publicação só. Os sobreviventes preservaram a
+> imagem e a contagem de builds espaciais ficou constante. Omitir a retirada
+> da geração antiga derruba o caso de substituição na mesma publicação.
+> Release completo 75/75, Debug focado 5/5.
+>
+> Crescimento além do teto e publicações perdidas ainda podem refazer o
+> índice. Esta etapa limita o custo do índice espacial. Edições estruturais
+> ainda podem deslocar a lista da cena, varrer a tabela canônica e atualizar
+> os consumidores de RT. Mundo lógico e residente, budgets, backpressure e
+> streaming de páginas com fences seguem abertos.
 
 ### Objetivo
 

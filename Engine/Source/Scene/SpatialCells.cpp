@@ -47,6 +47,8 @@ namespace Smile {
     void FSpatialCells::RefitParent(FNode& Node) const {
         const auto& Left = Nodes_[Node.Left];
         const auto& Right = Nodes_[Node.Right];
+        Node.Count = Left.Count + Right.Count;
+        Node.ResidentCount = Left.ResidentCount + Right.ResidentCount;
         Node.ActiveCount = Left.ActiveCount + Right.ActiveCount;
         if (!Left.ActiveCount) Node.Bounds = Right.Bounds;
         else if (!Right.ActiveCount) Node.Bounds = Left.Bounds;
@@ -55,7 +57,7 @@ namespace Smile {
 
     u32 FSpatialCells::BuildNode(u32 First, u32 Count, u32 Parent, u32 CellSize) {
         const u32 Index = static_cast<u32>(Nodes_.size());
-        Nodes_.push_back({ {}, First, Count, 0, Parent });
+        Nodes_.push_back({ {}, First, Count, 0, Count, Parent });
         if (Count <= CellSize) {
             auto& Leaf = Nodes_[Index];
             const auto Begin = Entries_.begin() + First;
@@ -99,11 +101,12 @@ namespace Smile {
                              u32 InstancesPerCell) {
         Built_ = false;
         if (!InstancesPerCell || Instances.size() > SlotCapacity ||
-            Instances.size() > std::numeric_limits<u32>::max() / 2u) return false;
+            SlotCapacity > std::numeric_limits<u32>::max() / 2u) return false;
 
         FSpatialCells Prepared;
+        Prepared.CellSize_ = InstancesPerCell;
         Prepared.SlotToEntry_.assign(SlotCapacity, kInvalid);
-        Prepared.Entries_.reserve(Instances.size());
+        Prepared.Entries_.reserve(SlotCapacity);
         for (const auto& Instance : Instances) {
             const auto Id = Instance.Identity;
             if (!Id.Generation || Id.Slot >= SlotCapacity || Prepared.SlotToEntry_[Id.Slot] != kInvalid)
@@ -111,8 +114,16 @@ namespace Smile {
             Prepared.SlotToEntry_[Id.Slot] = static_cast<u32>(Prepared.Entries_.size());
             Prepared.Entries_.push_back({ Instance });
         }
-        if (!Instances.empty()) Prepared.BuildNode(0, static_cast<u32>(Instances.size()), kInvalid, InstancesPerCell);
-        Prepared.Ids_.reserve(Instances.size());
+        if (!Instances.empty()) {
+            Prepared.BuildNode(0, static_cast<u32>(Instances.size()), kInvalid, InstancesPerCell);
+            Prepared.HasInitialRoot_ = true;
+        }
+        // Reserve the entire slot budget up front. Each added leaf can contribute at
+        // most one internal node amortized; even bursts can update without reallocating.
+        const size_t Spare = SlotCapacity - Instances.size();
+        const size_t ExtraLeaves = Spare / InstancesPerCell + (Spare % InstancesPerCell != 0);
+        Prepared.Nodes_.reserve(Prepared.Nodes_.size() + 2 * ExtraLeaves);
+        Prepared.Ids_.reserve(SlotCapacity);
         for (u32 I = 0; I < Prepared.Entries_.size(); ++I) {
             const auto Id = Prepared.Entries_[I].Instance.Identity;
             Prepared.Ids_.push_back(Id);
@@ -152,6 +163,12 @@ namespace Smile {
                 Stats.ChangedIdCount = 2;
             }
         }
+        RefitLeaf(Index, Stats);
+        return true;
+    }
+
+    void FSpatialCells::RefitLeaf(u32 Index, FSpatialUpdateStats& Stats) {
+        auto& Leaf = Nodes_[Index];
         Stats.InstancesExamined = Leaf.ActiveCount;
         Leaf.Bounds = CellBounds(Leaf);
         ++Stats.NodesRefitted;
@@ -160,6 +177,111 @@ namespace Smile {
             RefitParent(Nodes_[Index]);
             ++Stats.NodesRefitted;
         }
+    }
+
+    void FSpatialCells::WriteEntry(u32 Index, const FEntry& Entry, FSpatialUpdateStats& Stats) {
+        Entries_[Index] = Entry;
+        const auto Id = Entry.Instance.Identity;
+        Ids_[Index] = Id;
+        if (Id.Generation) SlotToEntry_[Id.Slot] = Index;
+        Stats.ChangedIdRows[Stats.ChangedIdCount++] = Index;
+    }
+
+    u32 FSpatialCells::FindVacancy(const FSpatialInstance& Instance) const {
+        const auto Incoming = BoundsOf(Instance);
+        const auto Growth = [&](u32 Index) {
+            const auto& Node = Nodes_[Index];
+            if (Node.ResidentCount == Node.Count) return std::numeric_limits<double>::infinity();
+            if (!Node.ActiveCount || !Node.Bounds.Known || !Incoming.Known) return 0.0;
+            const auto& Box = Node.Bounds;
+            const auto Merged = Union(Box, Incoming);
+            // Prefer a vacant leaf whose active bounds expand the least.
+            const auto Extent = [](const FBounds& B) {
+                return static_cast<double>(B.Maximum.X) - B.Minimum.X +
+                       static_cast<double>(B.Maximum.Y) - B.Minimum.Y +
+                       static_cast<double>(B.Maximum.Z) - B.Minimum.Z;
+            };
+            return Extent(Merged) - Extent(Box);
+        };
+        u32 Index = kInvalid;
+        double Cost = std::numeric_limits<double>::infinity();
+        const auto Consider = [&](u32 Root) {
+            const double Next = Growth(Root);
+            if (Next < Cost) { Index = Root; Cost = Next; }
+        };
+        if (HasInitialRoot_) Consider(0);
+        for (u32 I = 0; I < AppendedRootCount_; ++I) Consider(AppendedRoots_[I].Node);
+        if (Index == kInvalid) return kInvalid;
+        while (Nodes_[Index].Left != kInvalid) {
+            const auto& Node = Nodes_[Index];
+            Index = Growth(Node.Left) <= Growth(Node.Right) ? Node.Left : Node.Right;
+        }
+        return Index;
+    }
+
+    u32 FSpatialCells::AppendRow() noexcept {
+        if (Ids_.size() == SlotToEntry_.size()) return kInvalid;
+        if (TailLeaf_ == kInvalid || Nodes_[TailLeaf_].Count == CellSize_) {
+            // Binary-counter roots keep appended leaves balanced. They stay in row order
+            // and never cause the original median tree's rows to move.
+            TailLeaf_ = static_cast<u32>(Nodes_.size());
+            Nodes_.push_back({ {}, static_cast<u32>(Ids_.size()) });
+            ++CellCount_;
+            FAppendedRoot New{ TailLeaf_, 0 };
+            while (AppendedRootCount_ && AppendedRoots_[AppendedRootCount_ - 1].Level == New.Level) {
+                const u32 Left = AppendedRoots_[--AppendedRootCount_].Node;
+                const u32 Parent = static_cast<u32>(Nodes_.size());
+                Nodes_.push_back({ {}, Nodes_[Left].First, 0, 0, 0, kInvalid, Left, New.Node });
+                Nodes_[Left].Parent = Parent;
+                Nodes_[New.Node].Parent = Parent;
+                New = { Parent, New.Level + 1 };
+            }
+            AppendedRoots_[AppendedRootCount_++] = New;
+        }
+        Entries_.emplace_back();
+        Ids_.emplace_back();
+        ++Nodes_[TailLeaf_].Count;
+        return TailLeaf_;
+    }
+
+    bool FSpatialCells::Insert(const FSpatialInstance& Instance, FSpatialUpdateStats& Stats) noexcept {
+        Stats = {};
+        const auto Id = Instance.Identity;
+        if (!Built_ || !Id.Generation || Id.Slot >= SlotToEntry_.size() || SlotToEntry_[Id.Slot] != kInvalid)
+            return false;
+
+        u32 Index = FindVacancy(Instance);
+        if (Index == kInvalid) Index = AppendRow();
+        if (Index == kInvalid) return false;
+        auto& Leaf = Nodes_[Index];
+        const u32 End = Leaf.First + Leaf.ResidentCount++;
+        const u32 Entry = Instance.Active ? Leaf.First + Leaf.ActiveCount++ : End;
+        if (Entry != End) WriteEntry(End, Entries_[Entry], Stats);
+        WriteEntry(Entry, { Instance, Index }, Stats);
+        Stats.MembershipChanged = Instance.Active;
+        RefitLeaf(Index, Stats);
+        return true;
+    }
+
+    bool FSpatialCells::Remove(FGpuCandidateId Id, FSpatialUpdateStats& Stats) noexcept {
+        Stats = {};
+        const auto* Current = IdentityAtSlot(Id.Slot);
+        if (!Current || *Current != Id) return false;
+
+        u32 Entry = SlotToEntry_[Id.Slot];
+        const u32 Index = Entries_[Entry].Cell;
+        auto& Leaf = Nodes_[Index];
+        Stats.MembershipChanged = Entries_[Entry].Instance.Active;
+        if (Stats.MembershipChanged) {
+            const u32 ActiveEnd = Leaf.First + --Leaf.ActiveCount;
+            if (Entry != ActiveEnd) WriteEntry(Entry, Entries_[ActiveEnd], Stats);
+            Entry = ActiveEnd;
+        }
+        const u32 End = Leaf.First + --Leaf.ResidentCount;
+        if (Entry != End) WriteEntry(Entry, Entries_[End], Stats);
+        WriteEntry(End, {}, Stats);
+        SlotToEntry_[Id.Slot] = kInvalid;
+        RefitLeaf(Index, Stats);
         return true;
     }
 
@@ -218,7 +340,9 @@ namespace Smile {
             }
         }
         Ranges.reserve(CellCount_);
-        if (!Nodes_.empty()) Visit(0, Planes, Ranges, Stats);
+        if (HasInitialRoot_) Visit(0, Planes, Ranges, Stats);
+        for (u32 I = 0; I < AppendedRootCount_; ++I)
+            Visit(AppendedRoots_[I].Node, Planes, Ranges, Stats);
         return true;
     }
 

@@ -227,9 +227,9 @@ namespace Smile {
                                 Resources_ == EResources::Sun ? kSunLabels : kMainLabels;
             CandidateStorage_.Create(_Device, _SRVHeap, sizeof(FGpuCandidateId), Slots,
                                      Names.Candidates);
-            // Median splits leave at least half a cell in each leaf, except for a single root.
+            // The median tree and appended tree can each have a partial leaf.
             const u32 RangeCapacity = Resources_ == EResources::MainView
-                ? std::max(1u, Slots / (kSpatialCellSize / 2)) : 1u;
+                ? (Slots - 1u) / (kSpatialCellSize / 2) + 2u : 1u;
             RangeStorage_.Create(_Device, _SRVHeap, sizeof(FInstanceRange), RangeCapacity, Names.Ranges);
             BaseStorage_.Create(_Device, _SRVHeap, sizeof(u32), RangeCapacity, Names.RangeBases);
             RegionStorage_.Create(_Device, _SRVHeap, sizeof(FGpuIndirectRegion), LinhasDeLote,
@@ -484,7 +484,7 @@ namespace Smile {
         return _Reason;
     }
 
-    bool FGpuIndirectMainView::PrepareSpatial(const FScene& Scene, const FGpuSceneInstanceTable& Instances,
+    bool FGpuIndirectMainView::PrepareSpatial(const FGpuSceneInstanceTable& Instances,
                                              const FGpuMainViewCull& Cull) {
         const auto Bounds = Instances.PreparedBounds();
         const auto Meta = Instances.PreparedMeta();
@@ -506,11 +506,10 @@ namespace Smile {
         };
         try {
             if (!Spatial_.IsBuilt() || SpatialIndexTable_ != &Instances ||
-                SpatialStructureVersion_ != Scene.StructureVersion() ||
                 SpatialBoundsVersion_ != Instances.PublishedBoundsVersion() ||
                 SpatialRasterVersion_ != Instances.RasterInputsVersion()) {
-                // The prepared diffs cover only the next publication. Rebuild after a
-                // structural edit or if the index missed a publication while disabled.
+                // The prepared diffs cover only the next publication. Rebuild if
+                // the index missed one, for example while the spatial source was disabled.
                 const auto Residents = Instances.PreparedLiveSlots();
                 if (Residents.size() > SlotCapacity_) return false;
                 std::vector<FSpatialInstance> Input;
@@ -522,29 +521,53 @@ namespace Smile {
                 if (!Spatial_.Build(Input, SlotCapacity_, kSpatialCellSize)) return false;
                 ++Stats_.SpatialBuilds;
                 SpatialIndexTable_ = &Instances;
-                SpatialStructureVersion_ = Scene.StructureVersion();
             } else {
                 const auto BoundsChanged = Instances.PreparedBoundsChanges();
+                const auto MetaChanged = Instances.PreparedMetaChanges();
                 const auto Published = Instances.PublishedMeta();
-                const auto Update = [&](u32 Slot) {
-                    FSpatialUpdateStats Stats;
-                    if (!Spatial_.Update(MakeInstance(Slot), Stats)) return false;
+                const auto Before = [&](u32 Slot) {
+                    return Slot < Published.size() ? Published[Slot] : FGpuSceneInstanceMeta{};
+                };
+                const auto Track = [&](const FSpatialUpdateStats& Stats) {
                     SpatialRefits_ += Stats.NodesRefitted != 0;
                     SpatialMembershipEdits_ += Stats.MembershipChanged;
                     if (!CandidateFullDiffPending_)
                         SpatialDirtyIds_.insert(SpatialDirtyIds_.end(), Stats.ChangedIdRows.begin(),
                                                Stats.ChangedIdRows.begin() + Stats.ChangedIdCount);
+                };
+                const auto Update = [&](u32 Slot) {
+                    FSpatialUpdateStats Stats;
+                    if (!Spatial_.Update(MakeInstance(Slot), Stats)) return false;
+                    Track(Stats);
                     return true;
                 };
-                for (u32 Slot : BoundsChanged)
-                    if (!Update(Slot)) return false;
-                for (u32 Slot : Instances.PreparedMetaChanges()) {
-                    const auto Before = Slot < Published.size() ? Published[Slot] : FGpuSceneInstanceMeta{};
+                // Free all withdrawn residents before admitting new ones. A publication
+                // can retire and replace the same slot, or move a full index between slots.
+                for (u32 Slot : MetaChanged) {
+                    const u32 Generation = Before(Slot).Generation;
+                    if (!Generation || Generation == Meta[Slot].Generation) continue;
+                    FSpatialUpdateStats Stats;
+                    if (!Spatial_.Remove({ Slot, Generation }, Stats)) return false;
+                    ++SpatialResidentsRemoved_;
+                    Track(Stats);
+                }
+                for (u32 Slot : MetaChanged) {
                     const auto& After = Meta[Slot];
-                    if (Before.Generation == After.Generation &&
-                        ((Before.Flags ^ After.Flags) & kMembershipFlags) == 0u) continue;
-                    if (!std::binary_search(BoundsChanged.begin(), BoundsChanged.end(), Slot) && !Update(Slot))
+                    if (!After.Generation) continue;
+                    const auto Previous = Before(Slot);
+                    if (Previous.Generation != After.Generation) {
+                        FSpatialUpdateStats Stats;
+                        if (!Spatial_.Insert(MakeInstance(Slot), Stats)) return false;
+                        ++SpatialResidentsAdded_;
+                        Track(Stats);
+                    } else if (((Previous.Flags ^ After.Flags) & kMembershipFlags) != 0u &&
+                               !std::binary_search(BoundsChanged.begin(), BoundsChanged.end(), Slot) && !Update(Slot)) {
                         return false;
+                    }
+                }
+                for (u32 Slot : BoundsChanged) {
+                    const u32 Generation = Meta[Slot].Generation;
+                    if (Generation && Before(Slot).Generation == Generation && !Update(Slot)) return false;
                 }
             }
             SpatialBoundsVersion_ = Instances.PreparedBoundsVersion();
@@ -592,12 +615,14 @@ namespace Smile {
         SpatialInstances_ = nullptr;
         SpatialRefits_ = 0;
         SpatialMembershipEdits_ = 0;
+        SpatialResidentsAdded_ = 0;
+        SpatialResidentsRemoved_ = 0;
         Stats_.CandidateRowsCompared = 0;
         Stats_.CandidateRowsUploaded = 0;
         if (Resources_ == EResources::MainView && _SpatialInstances && _SpatialCull &&
             _SpatialCull->Frustum && !_SpatialCull->PlaneCount && _SpatialCull->Width &&
             _SpatialCull->Height && _SpatialInstances->IsPreparedFor(_CommandList)) {
-            if (PrepareSpatial(_Scene, *_SpatialInstances, *_SpatialCull) &&
+            if (PrepareSpatial(*_SpatialInstances, *_SpatialCull) &&
                 SpatialRanges_.size() <= RangeStorage_.Capacity())
                 SpatialInstances_ = _SpatialInstances;
             else
@@ -632,10 +657,10 @@ namespace Smile {
         // Os diffs dos tres buffers que sobem com a lista, sem avancar shadow nenhum — o commit e da
         // gravacao, depois da copia gravada. A reserva e daqui, para o commit nao alocar.
         const auto Ids = SourceIds();
+        CandidateShadow_.reserve(SpatialInstances_ ? SlotCapacity_ : Ids.size());
         if (CandidateFullDiffPending_) {
             FindChangedRows<FGpuCandidateId>(Ids, CandidateShadow_, CandidateChanged_);
             Stats_.CandidateRowsCompared = static_cast<u32>(Ids.size());
-            CandidateShadow_.reserve(Ids.size());
         } else if (SpatialInstances_ && !SpatialDirtyIds_.empty()) {
             std::sort(SpatialDirtyIds_.begin(), SpatialDirtyIds_.end());
             SpatialDirtyIds_.erase(std::unique(SpatialDirtyIds_.begin(), SpatialDirtyIds_.end()),
@@ -1254,6 +1279,8 @@ namespace Smile {
         Stats_.SpatialNodesVisited = Stats_.SpatialActive ? SpatialQuery_.NodesVisited : 0;
         Stats_.SpatialRefits = Stats_.SpatialActive ? SpatialRefits_ : 0;
         Stats_.SpatialMembershipEdits = Stats_.SpatialActive ? SpatialMembershipEdits_ : 0;
+        Stats_.SpatialResidentsAdded = Stats_.SpatialActive ? SpatialResidentsAdded_ : 0;
+        Stats_.SpatialResidentsRemoved = Stats_.SpatialActive ? SpatialResidentsRemoved_ : 0;
         Stats_.OutputsHighWater  = std::max(Stats_.OutputsHighWater, Saidas);
         Stats_.Commands          = Layout.TotalCommands();
         Stats_.CommandsHighWater = std::max(Stats_.CommandsHighWater, Layout.TotalCommands());

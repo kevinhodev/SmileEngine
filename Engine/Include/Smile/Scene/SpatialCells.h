@@ -27,7 +27,7 @@ namespace Smile {
         u32 InstancesExamined = 0;
         u32 NodesRefitted = 0;
         bool MembershipChanged = false;
-        std::array<u32, 2> ChangedIdRows{};
+        std::array<u32, 3> ChangedIdRows{};
         u32 ChangedIdCount = 0;
     };
 
@@ -35,7 +35,8 @@ namespace Smile {
     // Every node addresses a span of arbitrary handles in InstanceIds(), using the
     // existing expansion ABI. A query may keep an entire boundary cell conservatively.
     // Build assigns each resident a cell. Update refits bounds and packs active handles
-    // at the front of that cell's span. The storage for inactive residents stays reserved.
+    // at the front of that cell's span. Dormant residents and vacancies follow.
+    // Insert reuses vacant rows or grows the appended cells within SlotCapacity.
     class FSpatialCells {
     public:
         // SlotCapacity is the resident slot pool capacity, not the number of objects.
@@ -43,6 +44,8 @@ namespace Smile {
         bool Build(std::span<const FSpatialInstance> Instances, u32 SlotCapacity,
                    u32 InstancesPerCell = 64);
         bool Update(const FSpatialInstance& Instance, FSpatialUpdateStats& Stats);
+        bool Insert(const FSpatialInstance& Instance, FSpatialUpdateStats& Stats) noexcept;
+        bool Remove(FGpuCandidateId Identity, FSpatialUpdateStats& Stats) noexcept;
 
         // Plane convention: inside when dot(xyz, position) + w >= 0.
         // Empty or nonfinite plane sets select all active residents.
@@ -75,6 +78,7 @@ namespace Smile {
             u32 First = 0;
             u32 Count = 0;
             u32 ActiveCount = 0;
+            u32 ResidentCount = 0;
             u32 Parent = kInvalid;
             u32 Left = kInvalid;
             u32 Right = kInvalid;
@@ -84,12 +88,21 @@ namespace Smile {
             u32 Cell = kInvalid;
         };
 
+        struct FAppendedRoot {
+            u32 Node = kInvalid;
+            u32 Level = 0;
+        };
+
         static FBounds BoundsOf(const FSpatialInstance& Instance);
         static FBounds Union(const FBounds& A, const FBounds& B);
         static u32 Classify(const FBounds& Bounds, std::span<const Vec4> Planes);
         u32 BuildNode(u32 First, u32 Count, u32 Parent, u32 CellSize);
         FBounds CellBounds(const FNode& Node) const;
         void RefitParent(FNode& Node) const;
+        void RefitLeaf(u32 Index, FSpatialUpdateStats& Stats);
+        u32 FindVacancy(const FSpatialInstance& Instance) const;
+        u32 AppendRow() noexcept;
+        void WriteEntry(u32 Index, const FEntry& Entry, FSpatialUpdateStats& Stats);
         void Visit(u32 Node, std::span<const Vec4> Planes,
                    std::vector<FInstanceRange>& Ranges, FSpatialQueryStats& Stats) const;
 
@@ -97,7 +110,12 @@ namespace Smile {
         std::vector<FGpuCandidateId> Ids_;
         std::vector<u32> SlotToEntry_;
         std::vector<FNode> Nodes_;
+        std::array<FAppendedRoot, 32> AppendedRoots_{};
+        u32 AppendedRootCount_ = 0;
+        u32 TailLeaf_ = kInvalid;
+        u32 CellSize_ = 0;
         u32 CellCount_ = 0;
+        bool HasInitialRoot_ = false;
         bool Built_ = false;
     };
 }
