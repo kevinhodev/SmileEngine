@@ -695,6 +695,7 @@ namespace Smile {
             if (R.RaytracingOnly) Flags |= GpuSceneInstanceRaytracingOnly;
             if (R.Mobility == EMobility::Dynamic) Flags |= GpuSceneInstanceDynamic;
             if (TransformChanged) Flags |= GpuSceneInstanceTransformChanged;
+            if (R.Mesh && R.Mesh->IsValid()) Flags |= GpuSceneInstanceRasterGeometry;
             const FMaterial* PublishedMaterial =
                 _FallbackMaterial && (!R.Material || !R.Material->IsFinalized())
                     ? _FallbackMaterial : R.Material;
@@ -848,7 +849,8 @@ namespace Smile {
                 const auto& New = MetaRows_[Slot];
                 const bool LayoutChanged = GpuInstanceMetaAltersLayout(Antes, New);
                 PreparedAltersLayout_ |= LayoutChanged;
-                constexpr u32 kRasterFlags = GpuSceneInstanceVisible | GpuSceneInstanceDynamic;
+                constexpr u32 kRasterFlags = GpuSceneInstanceVisible | GpuSceneInstanceDynamic |
+                                             GpuSceneInstanceRasterGeometry;
                 PreparedAltersRaster_ |= LayoutChanged || Antes.Generation != New.Generation ||
                     ((Antes.Flags ^ New.Flags) & kRasterFlags) != 0;
                 if (PreparedAltersLayout_ && PreparedAltersRaster_) break;

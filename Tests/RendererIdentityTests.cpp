@@ -227,7 +227,7 @@ namespace Smile {
         static std::vector<u32> ReadBufferWords(Renderer& R, ID3D12Resource* Resource,
                                                D3D12_RESOURCE_STATES State) {
             Drain(R);const auto Bytes=Resource->GetDesc().Width;
-            auto Hr=[](HRESULT H){if(FAILED(H))throw std::runtime_error("DDGI reset readback failed");};
+            auto Hr=[](HRESULT H){if(FAILED(H))throw std::runtime_error("GPU buffer readback failed");};
             auto Readback=GpuResources::CreateReadbackBuffer(R.Backend->Device.Native(),Bytes);
             Microsoft::WRL::ComPtr<ID3D12CommandAllocator> A;
             Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> L;
@@ -389,6 +389,19 @@ namespace Smile {
             auto& Scene = R.SceneState->Scene;
             R.SceneState->DrawLists.CaptureEdits(Scene);
             R.InstanceTable.PrepareFrame(Scene, R.MeshTable, R.MaterialTable, R.ActiveMaterial);
+        }
+        static std::span<const FGpuCandidateId> SpatialSourceIds(const Renderer& R) {
+            return R.IndirectMainView.SourceIds();
+        }
+        static bool SpatialCandidateBufferMatches(Renderer& R) {
+            const auto Ids = SpatialSourceIds(R);
+            const auto Words = ReadBufferWords(R, R.IndirectMainView.CandidateResource(),
+                                               FGpuTableStorage::kShaderReadState);
+            if (Ids.size() > Words.size() / 2) return false;
+            for (size_t Row = 0; Row < Ids.size(); ++Row)
+                if (Words[Row * 2] != Ids[Row].Slot || Words[Row * 2 + 1] != Ids[Row].Generation)
+                    return false;
+            return true;
         }
         static const FGpuMainViewStats& SpatialStats(const Renderer& R) {
             return R.IndirectMainView.Stats();
@@ -1670,11 +1683,85 @@ int wmain(int Argc, wchar_t** Argv) try {
             Frames(R,4);
             const auto MovedSpatial = FRendererIdentityTestAccess::MainGeometry(R);
             Require(MovedSpatial[0] != Flat[0], "moving a candidate into view must change depth");
+            const u32 MoverIndex = static_cast<u32>(Scene.IndexOfRenderable(SpatialMover));
+            const auto SetMoverVisible = [&](bool Visible) {
+                Scene.Renderables()[MoverIndex].Visible = Visible;
+                Scene.BumpStaticCastersVersion(MoverIndex);
+                Frames(R,1);
+                Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds &&
+                            Spatial.SpatialMembershipEdits == 1 && Spatial.SpatialRefits == 1 &&
+                            Spatial.CandidateRowsCompared <= 2 &&
+                            Spatial.CandidateRowsUploaded == Spatial.CandidateRowsCompared,
+                        "visibility edit must only compare and upload rows swapped within the cell");
+                Frames(R,3);
+                Require(Spatial.CandidateRowsCompared == 0 && Spatial.CandidateRowsUploaded == 0,
+                        "the edited candidate rows must only be copied once");
+            };
+            SetMoverVisible(false);
+            Require(FRendererIdentityTestAccess::MainGeometry(R) == Flat,
+                    "hiding a resident must remove its depth and G-buffer without rebuilding");
+            SetMoverVisible(true);
+            Require(FRendererIdentityTestAccess::MainGeometry(R) == MovedSpatial,
+                    "revealing a resident must restore its exact geometry");
+
+            // The BVH can put a wholly dormant terrain leaf first. Find a real swap
+            // by comparing the CPU rows, independently of the upload counter.
+            Require(FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "pre-edit spatial handles must match their GPU buffer");
+            bool TestedSwap = false;
+            for (u32 Index = 0; Index < Scene.Renderables().size(); ++Index) {
+                auto& Candidate = Scene.Renderables()[Index];
+                if (!Candidate.Visible || Candidate.RaytracingOnly || !Candidate.Mesh ||
+                    !Candidate.Mesh->IsValid()) continue;
+                const auto BeforeIds = FRendererIdentityTestAccess::SpatialSourceIds(R);
+                const std::vector<FGpuCandidateId> OldIds(BeforeIds.begin(), BeforeIds.end());
+                Candidate.Visible = false;
+                Scene.BumpStaticCastersVersion(Index);
+                Frames(R,1);
+                const auto AfterIds = FRendererIdentityTestAccess::SpatialSourceIds(R);
+                Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds &&
+                            Spatial.SpatialMembershipEdits == 1 && AfterIds.size() == OldIds.size(),
+                        "a visibility edit must preserve the spatial storage and update membership");
+                u32 Changed = 0;
+                for (size_t Row = 0; Row < OldIds.size(); ++Row)
+                    Changed += OldIds[Row] != AfterIds[Row];
+                Require((Changed == 0 || Changed == 2) && Spatial.CandidateRowsCompared == Changed &&
+                            Spatial.CandidateRowsUploaded == Changed,
+                        "a local swap must compare and upload exactly the changed candidate rows");
+                if (Changed != 0) {
+                    Require(FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                            "both swapped slot/generation pairs must reach the GPU");
+                    TestedSwap = true;
+                }
+                Candidate.Visible = true;
+                Scene.BumpStaticCastersVersion(Index);
+                Frames(R,1);
+                if (TestedSwap) break;
+            }
+            Require(TestedSwap, "the fixture must exercise a non-tail visibility edit");
+            Frames(R,3);
+            Require(FRendererIdentityTestAccess::MainGeometry(R) == MovedSpatial,
+                    "reactivating a swapped member must restore the view");
+
             Settings.SetSpatialMainView(false); Frames(R,4);
             Require(!Spatial.SpatialActive && Spatial.Outputs == FlatOutputs &&
                         FRendererIdentityTestAccess::MainGeometry(R) == MovedSpatial,
                     "flat source must restore full expansion and match the moved object");
 
+            // Change membership while opted out with no bounds change. The next spatial
+            // preparation has to notice the missed raster publication by itself.
+            Scene.Renderables()[MoverIndex].Visible = false;
+            Scene.BumpStaticCastersVersion(MoverIndex);
+            Frames(R,4);
+            Require(FRendererIdentityTestAccess::MainGeometry(R) == Flat,
+                    "flat control must remove the hidden resident");
+            Settings.SetSpatialMainView(true); Frames(R,4);
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 1 &&
+                        FRendererIdentityTestAccess::MainGeometry(R) == Flat,
+                    "reenabling spatial after a membership-only publication must rebuild once");
+            Settings.SetSpatialMainView(false); Frames(R,1);
+            Scene.Renderables()[MoverIndex].Visible = true;
+            Scene.BumpStaticCastersVersion(MoverIndex);
             MoveSpatial(Center + Vec3{ 280, 2, 0 }); Frames(R,4);
             const u32 First = static_cast<u32>(Scene.IndexOfRenderable(SpatialMover));
             for (u32 Index = First; Index < First + 12; ++Index) {
@@ -1689,12 +1776,12 @@ int wmain(int Argc, wchar_t** Argv) try {
                         R.CpuStats().DrawListRowsPatched == 0,
                     "a dynamic transform burst must retain the partition even without a complete patch");
             Settings.SetSpatialMainView(true); Frames(R,4);
-            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 1 &&
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 2 &&
                         FRendererIdentityTestAccess::MainGeometry(R) == Flat,
                     "reenabling spatial after a missed publication must rebuild from current bounds");
             R.SetCameraPose(Center + Vec3{ 310, 16, -26 }, -25, 0); Frames(R,4);
             const auto Teleported = FRendererIdentityTestAccess::MainGeometry(R);
-            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 1 && Teleported[0] != Flat[0],
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 2 && Teleported[0] != Flat[0],
                     "camera teleport must query a different group without rebuilding");
             Settings.SetSpatialMainView(false); Frames(R,4);
             Require(FRendererIdentityTestAccess::MainGeometry(R) == Teleported,

@@ -2004,10 +2004,35 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > material, visibilidade sem dica, preparo interrompido e mobilidade no CSM.
 > Build Release completo e CTest 75/75.
 >
-> Essa mudança só alcança a partição de submissão CPU. A membresia dos
-> candidatos espaciais ainda é reconstruída quando a fonte global muda.
-> Mundo lógico e residente, budgets, backpressure e streaming com fences seguem
-> abertos.
+> **2026-11-20 — membros ativos por célula na visão principal.** O índice usa
+> os slots vivos e as linhas preparadas da tabela canônica. Visibilidade,
+> geometria raster válida e exclusão de objetos só-RT determinam a membresia
+> ativa. As folhas reservam espaço para residentes inativos e publicam um
+> prefixo compacto de handles ativos. Ocultar ou ativar pode trocar duas linhas
+> dentro da folha, preservando as demais células. Os ancestrais refazem as
+> bounds com os membros ativos. Uma subárvore inteira só sai como faixa única
+> quando todos os seus residentes estão ativos e dentro da consulta.
+>
+> A visão espacial deixa a lista plana ociosa. Em edições, as comparações e as
+> cópias de IDs se limitam às linhas trocadas desde a última gravação aceita.
+> Trocar de fonte, alterar a estrutura ou perder uma publicação de bounds ou
+> raster pode exigir reconstrução. O caminho plano volta com a cena atual
+> quando a fonte espacial é desligada ou recusada. O contrato de ranges e os
+> shaders de culling continuam os mesmos.
+>
+> Com 1M no teste de CPU, ocultar um residente examinou 60 membros da folha,
+> recalculou 15 nós e trocou dois IDs com o limite de 64 por célula. O índice
+> reservou 54.130.180 B em vetores de CPU. As 12 consultas sem edições
+> preservaram os 8.608 candidatos do ensaio anterior.
+> No renderer, ocultar e revelar restaura a paridade de depth, G-buffer,
+> normal e velocity. O teste lê os dois IDs trocados do buffer GPU e cobre
+> uma publicação de visibilidade enquanto a fonte espacial está desligada.
+> Omitir apenas a cópia incremental deixa os contadores verdes e reprova
+> a leitura dos dois pares de slot e generation na GPU.
+> Release completo 75/75, Debug focado 5/5.
+>
+> Inclusão e remoção de residentes ainda reconstroem o índice. Mundo lógico
+> e residente, budgets, backpressure e streaming com fences seguem abertos.
 
 ### Objetivo
 

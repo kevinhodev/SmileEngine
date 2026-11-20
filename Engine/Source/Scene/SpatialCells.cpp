@@ -37,17 +37,32 @@ namespace Smile {
     }
 
     FSpatialCells::FBounds FSpatialCells::CellBounds(const FNode& Node) const {
+        if (!Node.ActiveCount) return {};
         FBounds Bounds = BoundsOf(Entries_[Node.First].Instance);
-        for (u32 I = 1; I < Node.Count; ++I)
+        for (u32 I = 1; I < Node.ActiveCount; ++I)
             Bounds = Union(Bounds, BoundsOf(Entries_[Node.First + I].Instance));
         return Bounds;
     }
 
+    void FSpatialCells::RefitParent(FNode& Node) const {
+        const auto& Left = Nodes_[Node.Left];
+        const auto& Right = Nodes_[Node.Right];
+        Node.ActiveCount = Left.ActiveCount + Right.ActiveCount;
+        if (!Left.ActiveCount) Node.Bounds = Right.Bounds;
+        else if (!Right.ActiveCount) Node.Bounds = Left.Bounds;
+        else Node.Bounds = Union(Left.Bounds, Right.Bounds);
+    }
+
     u32 FSpatialCells::BuildNode(u32 First, u32 Count, u32 Parent, u32 CellSize) {
         const u32 Index = static_cast<u32>(Nodes_.size());
-        Nodes_.push_back({ {}, First, Count, Parent });
+        Nodes_.push_back({ {}, First, Count, 0, Parent });
         if (Count <= CellSize) {
-            Nodes_[Index].Bounds = CellBounds(Nodes_[Index]);
+            auto& Leaf = Nodes_[Index];
+            const auto Begin = Entries_.begin() + First;
+            const auto ActiveEnd = std::partition(Begin, Begin + Count,
+                [](const FEntry& Entry) { return Entry.Instance.Active; });
+            Leaf.ActiveCount = static_cast<u32>(ActiveEnd - Begin);
+            Leaf.Bounds = CellBounds(Leaf);
             for (u32 I = First; I < First + Count; ++I) Entries_[I].Cell = Index;
             ++CellCount_;
             return Index;
@@ -76,7 +91,7 @@ namespace Smile {
         const u32 Right = BuildNode(Middle, First + Count - Middle, Index, CellSize);
         Nodes_[Index].Left = Left;
         Nodes_[Index].Right = Right;
-        Nodes_[Index].Bounds = Union(Nodes_[Left].Bounds, Nodes_[Right].Bounds);
+        RefitParent(Nodes_[Index]);
         return Index;
     }
 
@@ -114,15 +129,35 @@ namespace Smile {
         if (!Built_ || !Id.Generation || Id.Slot >= SlotToEntry_.size()) return false;
         const u32 Entry = SlotToEntry_[Id.Slot];
         if (Entry == kInvalid || Entries_[Entry].Instance.Identity != Id) return false;
-        Entries_[Entry].Instance = Instance;
-        u32 Index = Entries_[Entry].Cell;
-        Stats.InstancesExamined = Nodes_[Index].Count;
-        Nodes_[Index].Bounds = CellBounds(Nodes_[Index]);
+        auto& Row = Entries_[Entry];
+        const bool WasActive = Row.Instance.Active;
+        Row.Instance = Instance;
+        if (!Instance.Active && !WasActive) return true;
+
+        u32 Index = Row.Cell;
+        auto& Leaf = Nodes_[Index];
+        Stats.MembershipChanged = Instance.Active != WasActive;
+        if (Stats.MembershipChanged) {
+            // Removal swaps with the last active row. Insertion swaps with the first dormant
+            // row. A leaf never grows, so no other leaf's span or address changes.
+            if (WasActive) --Leaf.ActiveCount;
+            const u32 Boundary = Leaf.First + Leaf.ActiveCount;
+            if (!WasActive) ++Leaf.ActiveCount;
+            if (Boundary != Entry) {
+                std::swap(Entries_[Entry], Entries_[Boundary]);
+                std::swap(Ids_[Entry], Ids_[Boundary]);
+                SlotToEntry_[Ids_[Entry].Slot] = Entry;
+                SlotToEntry_[Ids_[Boundary].Slot] = Boundary;
+                Stats.ChangedIdRows = { Entry, Boundary };
+                Stats.ChangedIdCount = 2;
+            }
+        }
+        Stats.InstancesExamined = Leaf.ActiveCount;
+        Leaf.Bounds = CellBounds(Leaf);
         ++Stats.NodesRefitted;
         while (Nodes_[Index].Parent != kInvalid) {
             Index = Nodes_[Index].Parent;
-            const auto& Node = Nodes_[Index];
-            Nodes_[Index].Bounds = Union(Nodes_[Node.Left].Bounds, Nodes_[Node.Right].Bounds);
+            RefitParent(Nodes_[Index]);
             ++Stats.NodesRefitted;
         }
         return true;
@@ -152,15 +187,18 @@ namespace Smile {
                              std::vector<FInstanceRange>& Ranges, FSpatialQueryStats& Stats) const {
         const auto& Node = Nodes_[Index];
         ++Stats.NodesVisited;
+        if (!Node.ActiveCount) return;
         const u32 Classification = Classify(Node.Bounds, Planes);
         if (!Classification) return;
         if (Node.Left == kInvalid) ++Stats.CellsVisited;
-        if (Classification == 2 || Node.Left == kInvalid) {
+        // A fully active internal node is contiguous. With dormant rows, only the
+        // leaves guarantee packed spans, so descend even if the parent is fully inside.
+        if (Node.Left == kInvalid || (Classification == 2 && Node.ActiveCount == Node.Count)) {
             if (!Ranges.empty() && Ranges.back().FirstCandidate + Ranges.back().CandidateCount == Node.First)
-                Ranges.back().CandidateCount += Node.Count;
+                Ranges.back().CandidateCount += Node.ActiveCount;
             else
-                Ranges.push_back({ Node.First, Node.Count });
-            Stats.Candidates += Node.Count;
+                Ranges.push_back({ Node.First, Node.ActiveCount });
+            Stats.Candidates += Node.ActiveCount;
             return;
         }
         Visit(Node.Left, Planes, Ranges, Stats);

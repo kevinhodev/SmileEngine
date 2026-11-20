@@ -209,12 +209,14 @@ namespace Smile {
         u32 OutputsHighWater  = 0;
         u32 Commands          = 0; // `TotalCommands` do layout da ultima cadeia gravada
         u32 CommandsHighWater = 0;
-        u32 CandidateRowsUploaded = 0; // linhas de candidato copiadas na ultima cadeia gravada
+        u32 CandidateRowsCompared = 0;
+        u32 CandidateRowsUploaded = 0; // candidate rows copied across the prepared frame's chains
         u64 RegionUploads         = 0; // tabelas de regiao copiadas (uma por versao de layout nova)
         bool SpatialActive = false;
         u32 SpatialRanges = 0;
         u32 SpatialNodesVisited = 0;
         u32 SpatialRefits = 0;
+        u32 SpatialMembershipEdits = 0;
         u64 SpatialBuilds = 0;
     };
 
@@ -309,6 +311,7 @@ namespace Smile {
         ID3D12Resource* BatchCounts() const { return BatchCounts_.Get(); }
         ID3D12Resource* BatchCursors() const { return BatchCursors_.Get(); }
         ID3D12Resource* ExpandedSlots() const { return ExpandedSlots_.Get(); }
+        ID3D12Resource* CandidateResource() const { return CandidateStorage_.Resource(); }
         ID3D12Resource* ExpandCounters() const { return ExpandCounters_.Get(); }
         ID3D12Resource* ClassifyCounters() const { return ClassifyCounters_.Get(); }
         ID3D12Resource* ScatterCounters() const { return ScatterCounters_.Get(); }
@@ -333,8 +336,8 @@ namespace Smile {
         u32 DescriptorCount() const;
 
     private:
-        bool PrepareSpatial(const FGpuSceneInstanceTable& Instances, const FGpuMainViewCull& Cull,
-                            bool MembershipChanged);
+        bool PrepareSpatial(const FScene& Scene, const FGpuSceneInstanceTable& Instances,
+                            const FGpuMainViewCull& Cull);
         u32 RecordImpl(ID3D12GraphicsCommandList*, u32, FTextureSRVHeap&,
                        const FGpuMaterialTable&, const FGpuMeshTable&,
                        const FGpuSceneInstanceTable&, std::span<const FGpuIndirectPassSignature>,
@@ -417,10 +420,14 @@ namespace Smile {
         std::vector<FInstanceRange> SpatialRanges_;
         const FGpuSceneInstanceTable* SpatialInstances_ = nullptr;
         const FGpuSceneInstanceTable* SpatialIndexTable_ = nullptr;
+        u64 SpatialStructureVersion_ = 0;
         u64 SpatialBoundsVersion_ = 0;
+        u64 SpatialRasterVersion_ = 0;
+        std::vector<u32> SpatialDirtyIds_;
         FGpuMainViewCull SpatialCull_{};
         FSpatialQueryStats SpatialQuery_{};
         u32 SpatialRefits_ = 0;
+        u32 SpatialMembershipEdits_ = 0;
         FGpuIndirectLayoutState LayoutState_;
         std::vector<FGpuPoolViews> PoolViews_;
 
@@ -443,7 +450,7 @@ namespace Smile {
         u32  UploadedRegionsVersion_ = 0; // versao do layout cuja tabela o DEFAULT tem (0 = nenhuma)
         u32  PreparedOutputs_       = 0;
         u32  PreparedPools_         = 0;
-        bool CandidatesPending_     = false;
+        bool CandidateFullDiffPending_     = false;
         bool Built_                 = false;
         bool Prepared_              = false;
         ID3D12GraphicsCommandList* PreparedList_ = nullptr;

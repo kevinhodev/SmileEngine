@@ -398,7 +398,7 @@ namespace Smile {
 
         // O conteudo dos buffers novos e indefinido: a primeira preparacao sobe a lista inteira e a tabela
         // de regioes da primeira versao.
-        CandidatesPending_      = true;
+        CandidateFullDiffPending_      = true;
         UploadedRegionsVersion_ = 0;
         Built_                  = true;
     }
@@ -454,6 +454,7 @@ namespace Smile {
         // layout NAO: ela vive pela vida do objeto, para nenhuma tabela antiga coincidir com um layout novo.
         Spatial_ = {};
         SpatialRanges_ = {};
+        SpatialDirtyIds_ = {};
         SpatialInstances_ = nullptr;
         SpatialIndexTable_ = nullptr;
         Candidates_.Reset();
@@ -473,7 +474,7 @@ namespace Smile {
         UploadedRegionsVersion_ = 0;
         PreparedOutputs_        = 0;
         PreparedPools_          = 0;
-        CandidatesPending_      = false;
+        CandidateFullDiffPending_      = false;
     }
 
     u32 FGpuIndirectMainView::Refuse(u32 _Reason, u32 _Detail) noexcept {
@@ -483,48 +484,71 @@ namespace Smile {
         return _Reason;
     }
 
-    bool FGpuIndirectMainView::PrepareSpatial(const FGpuSceneInstanceTable& Instances,
-                                             const FGpuMainViewCull& Cull, bool MembershipChanged) {
+    bool FGpuIndirectMainView::PrepareSpatial(const FScene& Scene, const FGpuSceneInstanceTable& Instances,
+                                             const FGpuMainViewCull& Cull) {
         const auto Bounds = Instances.PreparedBounds();
-        const auto MakeInstance = [&](FGpuCandidateId Id) {
-            const auto& Row = Bounds[Id.Slot];
+        const auto Meta = Instances.PreparedMeta();
+        constexpr u32 kActiveFlags = GpuSceneInstanceVisible | GpuSceneInstanceRasterGeometry;
+        constexpr u32 kMembershipFlags = kActiveFlags | GpuSceneInstanceRaytracingOnly;
+        const auto MakeInstance = [&](u32 Slot) {
+            const auto& Row = Bounds[Slot];
+            const auto& MetaRow = Meta[Slot];
             const Vec3 Center = Row.Center.XYZ();
             const Vec3 Extent = Row.Extent.XYZ();
+            const bool Active = (MetaRow.Flags & kMembershipFlags) == kActiveFlags;
+            const FGpuCandidateId Id{ Slot, MetaRow.Generation };
             if (Extent.X < 0 || Extent.Y < 0 || Extent.Z < 0 ||
                 (Extent.X == 0 && Extent.Y == 0 && Extent.Z == 0)) {
                 // The fine culler keeps degenerate bounds.
-                return FSpatialInstance{ Id, Vec3(std::numeric_limits<float>::quiet_NaN()), {} };
+                return FSpatialInstance{ Id, Vec3(std::numeric_limits<float>::quiet_NaN()), {}, Active };
             }
-            return FSpatialInstance{ Id, Center - Extent, Center + Extent };
+            return FSpatialInstance{ Id, Center - Extent, Center + Extent, Active };
         };
         try {
-            if (MembershipChanged || !Spatial_.IsBuilt() || SpatialIndexTable_ != &Instances ||
-                SpatialBoundsVersion_ != Instances.PublishedBoundsVersion()) {
-                // The current diff only describes changes since the last publication. A missed
-                // publication (for example, while disabled) requires a fresh snapshot.
+            if (!Spatial_.IsBuilt() || SpatialIndexTable_ != &Instances ||
+                SpatialStructureVersion_ != Scene.StructureVersion() ||
+                SpatialBoundsVersion_ != Instances.PublishedBoundsVersion() ||
+                SpatialRasterVersion_ != Instances.RasterInputsVersion()) {
+                // The prepared diffs cover only the next publication. Rebuild after a
+                // structural edit or if the index missed a publication while disabled.
+                const auto Residents = Instances.PreparedLiveSlots();
+                if (Residents.size() > SlotCapacity_) return false;
                 std::vector<FSpatialInstance> Input;
-                Input.reserve(Candidates_.InstanceIds().size());
-                for (const auto& Id : Candidates_.InstanceIds()) {
-                    if (Id.Slot >= Bounds.size()) return false;
-                    Input.push_back(MakeInstance(Id));
-                }
-                CandidatesPending_ = true;
+                Input.reserve(Residents.size());
+                for (u32 Slot : Residents)
+                    Input.push_back(MakeInstance(Slot));
+                CandidateFullDiffPending_ = true;
+                SpatialDirtyIds_.clear();
                 if (!Spatial_.Build(Input, SlotCapacity_, kSpatialCellSize)) return false;
                 ++Stats_.SpatialBuilds;
                 SpatialIndexTable_ = &Instances;
+                SpatialStructureVersion_ = Scene.StructureVersion();
             } else {
-                for (u32 Slot : Instances.PreparedBoundsChanges()) {
-                    const auto* Id = Spatial_.IdentityAtSlot(Slot);
-                    if (!Id) continue; // hidden and RT-only rows can also change
+                const auto BoundsChanged = Instances.PreparedBoundsChanges();
+                const auto Published = Instances.PublishedMeta();
+                const auto Update = [&](u32 Slot) {
                     FSpatialUpdateStats Stats;
-                    if (!Spatial_.Update(MakeInstance(*Id), Stats)) {
-                        SpatialIndexTable_ = nullptr;
+                    if (!Spatial_.Update(MakeInstance(Slot), Stats)) return false;
+                    SpatialRefits_ += Stats.NodesRefitted != 0;
+                    SpatialMembershipEdits_ += Stats.MembershipChanged;
+                    if (!CandidateFullDiffPending_)
+                        SpatialDirtyIds_.insert(SpatialDirtyIds_.end(), Stats.ChangedIdRows.begin(),
+                                               Stats.ChangedIdRows.begin() + Stats.ChangedIdCount);
+                    return true;
+                };
+                for (u32 Slot : BoundsChanged)
+                    if (!Update(Slot)) return false;
+                for (u32 Slot : Instances.PreparedMetaChanges()) {
+                    const auto Before = Slot < Published.size() ? Published[Slot] : FGpuSceneInstanceMeta{};
+                    const auto& After = Meta[Slot];
+                    if (Before.Generation == After.Generation &&
+                        ((Before.Flags ^ After.Flags) & kMembershipFlags) == 0u) continue;
+                    if (!std::binary_search(BoundsChanged.begin(), BoundsChanged.end(), Slot) && !Update(Slot))
                         return false;
-                    }
-                    ++SpatialRefits_;
                 }
             }
             SpatialBoundsVersion_ = Instances.PreparedBoundsVersion();
+            SpatialRasterVersion_ = Instances.PreparedRasterInputsVersion();
             SpatialCull_ = Cull;
 
             // Clip inequalities for the same jittered VP used by depth and late culling.
@@ -564,25 +588,34 @@ namespace Smile {
         LocalMasksReady_ = false;
         if (!_CommandList) return Refuse(GpuMainViewNoCommandList);
 
-        // A lista so e remontada quando a MEMBRESIA pode ter mudado. Remontada, sobe — e continua
-        // pendente ate uma cadeia gravar a copia.
         const bool WasSpatial = SpatialInstances_ != nullptr;
         SpatialInstances_ = nullptr;
         SpatialRefits_ = 0;
-        const bool MembershipChanged = Candidates_.RefreshIfStale(_Scene);
-        if (MembershipChanged) {
-            CandidatesPending_ = true;
-            SpatialIndexTable_ = nullptr;
-        }
-        if (!Candidates_.IsUsable()) return Refuse(GpuMainViewCandidatesOverflow);
-
+        SpatialMembershipEdits_ = 0;
+        Stats_.CandidateRowsCompared = 0;
+        Stats_.CandidateRowsUploaded = 0;
         if (Resources_ == EResources::MainView && _SpatialInstances && _SpatialCull &&
             _SpatialCull->Frustum && !_SpatialCull->PlaneCount && _SpatialCull->Width &&
-            _SpatialCull->Height && _SpatialInstances->IsPreparedFor(_CommandList) &&
-            PrepareSpatial(*_SpatialInstances, *_SpatialCull, MembershipChanged) &&
-            SpatialRanges_.size() <= RangeStorage_.Capacity())
-            SpatialInstances_ = _SpatialInstances;
-        if (WasSpatial != (SpatialInstances_ != nullptr)) CandidatesPending_ = true;
+            _SpatialCull->Height && _SpatialInstances->IsPreparedFor(_CommandList)) {
+            if (PrepareSpatial(_Scene, *_SpatialInstances, *_SpatialCull) &&
+                SpatialRanges_.size() <= RangeStorage_.Capacity())
+                SpatialInstances_ = _SpatialInstances;
+            else
+                SpatialIndexTable_ = nullptr;
+        }
+        if (!SpatialInstances_) {
+            // The flat producer is idle while the spatial one owns this view.
+            // Rebuild it on the first flat frame, including if spatial preparation failed.
+            if (WasSpatial) {
+                Candidates_.Rebuild(_Scene);
+                CandidateFullDiffPending_ = true;
+            } else if (Candidates_.RefreshIfStale(_Scene)) {
+                CandidateFullDiffPending_ = true;
+            }
+            if (!Candidates_.IsUsable()) return Refuse(GpuMainViewCandidatesOverflow);
+        } else if (!WasSpatial) {
+            CandidateFullDiffPending_ = true;
+        }
 
         const auto Ranges = SourceRanges();
         if (Ranges.size() > RangeStorage_.Capacity()) return Refuse(GpuMainViewTooManyRanges);
@@ -599,9 +632,16 @@ namespace Smile {
         // Os diffs dos tres buffers que sobem com a lista, sem avancar shadow nenhum — o commit e da
         // gravacao, depois da copia gravada. A reserva e daqui, para o commit nao alocar.
         const auto Ids = SourceIds();
-        if (CandidatesPending_) {
+        if (CandidateFullDiffPending_) {
             FindChangedRows<FGpuCandidateId>(Ids, CandidateShadow_, CandidateChanged_);
+            Stats_.CandidateRowsCompared = static_cast<u32>(Ids.size());
             CandidateShadow_.reserve(Ids.size());
+        } else if (SpatialInstances_ && !SpatialDirtyIds_.empty()) {
+            std::sort(SpatialDirtyIds_.begin(), SpatialDirtyIds_.end());
+            SpatialDirtyIds_.erase(std::unique(SpatialDirtyIds_.begin(), SpatialDirtyIds_.end()),
+                                   SpatialDirtyIds_.end());
+            FindChangedRowsAt<FGpuCandidateId>(Ids, SpatialDirtyIds_, CandidateShadow_, CandidateChanged_,
+                                               Stats_.CandidateRowsCompared);
         } else {
             CandidateChanged_.clear();
         }
@@ -711,6 +751,7 @@ namespace Smile {
         if (!Preparada) return Refuse(GpuMainViewNotPrepared);
         if (SpatialInstances_ && (SpatialInstances_ != &_Instances ||
             SpatialBoundsVersion_ != _Instances.PublishedBoundsVersion() ||
+            SpatialRasterVersion_ != _Instances.RasterInputsVersion() ||
             !_Cull || !_Cull->Frustum || _Cull->Width != SpatialCull_.Width ||
             _Cull->Height != SpatialCull_.Height ||
             std::memcmp(&_Cull->ViewProjection, &SpatialCull_.ViewProjection, sizeof(Mat44)) != 0))
@@ -843,12 +884,12 @@ namespace Smile {
         // Os uploads. O shadow so anda depois da copia gravada; uma cadeia recusada deixa tudo pendente.
         const auto Ids = SourceIds();
         const auto Ranges = SourceRanges();
-        Stats_.CandidateRowsUploaded = 0;
-        if (CandidatesPending_) {
+        if (CandidateFullDiffPending_ || (SpatialInstances_ && !SpatialDirtyIds_.empty())) {
             CandidateStorage_.RecordUpload(_CommandList, Slot, Ids.data(), CandidateChanged_);
             CommitChangedRows<FGpuCandidateId>(Ids, CandidateChanged_, CandidateShadow_);
-            Stats_.CandidateRowsUploaded = static_cast<u32>(CandidateChanged_.size());
-            CandidatesPending_           = false;
+            Stats_.CandidateRowsUploaded += static_cast<u32>(CandidateChanged_.size());
+            CandidateFullDiffPending_ = false;
+            SpatialDirtyIds_.clear();
         }
         RangeStorage_.RecordUpload(_CommandList, Slot, Ranges.data(), RangeChanged_);
         BaseStorage_.RecordUpload(_CommandList, Slot, BaseRows_.data(), BaseChanged_);
@@ -1212,6 +1253,7 @@ namespace Smile {
         Stats_.SpatialRanges = Stats_.SpatialActive ? static_cast<u32>(Ranges.size()) : 0;
         Stats_.SpatialNodesVisited = Stats_.SpatialActive ? SpatialQuery_.NodesVisited : 0;
         Stats_.SpatialRefits = Stats_.SpatialActive ? SpatialRefits_ : 0;
+        Stats_.SpatialMembershipEdits = Stats_.SpatialActive ? SpatialMembershipEdits_ : 0;
         Stats_.OutputsHighWater  = std::max(Stats_.OutputsHighWater, Saidas);
         Stats_.Commands          = Layout.TotalCommands();
         Stats_.CommandsHighWater = std::max(Stats_.CommandsHighWater, Layout.TotalCommands());

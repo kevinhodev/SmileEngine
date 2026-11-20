@@ -337,6 +337,8 @@ namespace Smile {
         // Current e Previous ainda divergem. O bit habilita o caminho temporal caro somente
         // enquanto o objeto realmente se move; o assentamento o limpa junto de Previous.
         GpuSceneInstanceTransformChanged = 1u << 3,
+        // The spatial source uses the same mesh validity test as the flat candidate list.
+        GpuSceneInstanceRasterGeometry   = 1u << 4,
     };
 
     struct FGpuSceneInstanceMeta {
@@ -979,11 +981,15 @@ namespace Smile {
         u64 LayoutInputsVersion() const { return LayoutInputsVersion_; }
 
         // Valid between PrepareUpload and RecordUpload for the same list.
+        std::span<const FGpuSceneInstanceMeta> PreparedMeta() const { return MetaRows_; }
+        std::span<const u32> PreparedMetaChanges() const { return MetaChanged_; }
+        std::span<const u32> PreparedLiveSlots() const { return LiveSlots_; }
         std::span<const FGpuSceneInstanceBounds> PreparedBounds() const { return BoundsRows_; }
         std::span<const u32> PreparedBoundsChanges() const { return BoundsChanged_; }
         u64 PublishedBoundsVersion() const { return BoundsVersion_; }
         // Tracks published identity, association, visibility and mobility for CPU draw routing.
         u64 RasterInputsVersion() const { return RasterInputsVersion_; }
+        u64 PreparedRasterInputsVersion() const { return RasterInputsVersion_ + PreparedAltersRaster_; }
         u64 PreparedBoundsVersion() const { return BoundsVersion_ + !BoundsChanged_.empty(); }
 
     private:

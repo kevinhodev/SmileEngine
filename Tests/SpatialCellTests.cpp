@@ -126,6 +126,61 @@ namespace {
         Require(Cells.InstanceIds().size() == Instances.size(), "removed resident must leave membership");
     }
 
+    void TestDormantResidents() {
+        std::vector<FSpatialInstance> Instances{
+            {{0, 1}, Vec3(0), Vec3(1)},
+            {{1, 1}, Vec3(2), Vec3(3)},
+            {{2, 1}, Vec3(10), Vec3(11), false},
+            {{3, 1}, Vec3(12), Vec3(13), false},
+        };
+        FSpatialCells Cells;
+        Require(Cells.Build(Instances, 4, 2), "dormant fixture build failed");
+        Require(Select(Cells, {}) == std::vector<u32>{ 0, 1 }, "a wholly dormant leaf must emit nothing");
+
+        const u32 Hidden = Cells.InstanceIds().front().Slot;
+        const u32 Survivor = Cells.InstanceIds()[1].Slot;
+        const auto Dormant = Cells.InstanceIds()[3];
+        FSpatialUpdateStats Stats;
+        Instances[Hidden].Active = false;
+        Require(Cells.Update(Instances[Hidden], Stats) && Stats.MembershipChanged &&
+                    Stats.ChangedIdCount == 2 && Stats.InstancesExamined == 1 && Stats.NodesRefitted == 2,
+                "hiding a non-tail resident must compact exactly its leaf");
+        Require(Cells.InstanceIds()[0].Slot == Survivor && Cells.InstanceIds()[1].Slot == Hidden &&
+                    Cells.IdentityAtSlot(Hidden)->Slot == Hidden && Cells.IdentityAtSlot(Survivor)->Slot == Survivor,
+                "swap must update both handles and reverse lookups");
+        Require(Select(Cells, {}) == std::vector<u32>{ Survivor }, "inside parent emitted the dormant hole");
+
+        auto Stale = Instances[Hidden];
+        ++Stale.Identity.Generation;
+        Stale.Active = true;
+        Require(!Cells.Update(Stale, Stats) && Select(Cells, {}) == std::vector<u32>{ Survivor },
+                "recycled generation must not wake the previous occupant");
+        Instances[Hidden].Minimum = { 90, 0, 0 };
+        Instances[Hidden].Maximum = { 91, 1, 1 };
+        const auto NewPosition = PlanesFor({ 89, -1, -1 }, { 92, 2, 2 });
+        Require(Cells.Update(Instances[Hidden], Stats) && Stats.NodesRefitted == 0 &&
+                    Select(Cells, NewPosition).empty(),
+                "movement of a dormant resident must not expand active bounds");
+        Instances[Hidden].Active = true;
+        Require(Cells.Update(Instances[Hidden], Stats) && Stats.MembershipChanged &&
+                    Stats.ChangedIdCount == 0,
+                "reactivating at the boundary must reuse its existing row");
+        Require(Select(Cells, NewPosition) == std::vector<u32>{ 0, 1 },
+                "reactivation must refit to the dormant resident's latest position");
+
+        Instances[Dormant.Slot].Active = true;
+        Require(Cells.Update(Instances[Dormant.Slot], Stats) && Stats.ChangedIdCount == 2 &&
+                    Cells.InstanceIds()[2] == Dormant,
+                "waking a resident in an empty leaf must put it at the start of its own span");
+        Require(Select(Cells, PlanesFor(Vec3(9), Vec3(14))) == std::vector<u32>{ Dormant.Slot },
+                "empty leaf activation did not propagate bounds or selected range");
+        for (auto& Instance : Instances) {
+            Instance.Active = false;
+            Require(Cells.Update(Instance, Stats), "failed to deactivate resident");
+        }
+        Require(Select(Cells, {}).empty(), "the tree must accept a frame with zero active candidates");
+    }
+
     void TestConservativeAndFailurePaths() {
         auto Instances = Fixture();
         Instances[2].Minimum.X = std::numeric_limits<float>::quiet_NaN();
@@ -248,11 +303,27 @@ namespace {
             const auto AfterMove = Select(Cells, PlanesFor(Vec3(999), Vec3(1002)));
             Require(std::binary_search(AfterMove.begin(), AfterMove.end(), Moved.Identity.Slot),
                     "scale refit must make the moved resident reachable at its new position");
+            Moved.Active = false;
+            Require(Cells.Update(Moved, Update) && Update.MembershipChanged &&
+                        Update.InstancesExamined < Size && Update.NodesRefitted < 32 && Update.ChangedIdCount <= 2,
+                    "hiding one of 1M must only refit one leaf and change at most two ID rows");
+            const auto Hidden = Select(Cells, PlanesFor(Vec3(999), Vec3(1002)));
+            Require(Hidden.empty(), "hiding the sole distant resident must remove the distant bounds");
+            const u32 HiddenRows = Update.ChangedIdCount;
+            const u32 HiddenMembers = Update.InstancesExamined;
+            const u32 HiddenNodes = Update.NodesRefitted;
+            Moved.Active = true;
+            Require(Cells.Update(Moved, Update) && Update.MembershipChanged &&
+                        Select(Cells, PlanesFor(Vec3(999), Vec3(1002))) == AfterMove,
+                    "revealing a member must restore the same query in a 1M tree");
+
             std::cout << "cellSize=" << Size << " buildMs="
                       << std::chrono::duration<double, std::milli>(Built - Start).count()
                       << " query12Ms=" << QueryMs << " flat12Ms=" << FlatMs
                       << " visitedNodes=" << Nodes << " emitted=" << Candidates << " exact=" << Exact
-                      << " hostBytes=" << Cells.MemoryBytes() << '\n';
+                      << " hostBytes=" << Cells.MemoryBytes()
+                      << " hideIdsChanged=" << HiddenRows << " hideMembersExamined=" << HiddenMembers
+                      << " hideNodesRefitted=" << HiddenNodes << '\n';
         }
     }
 }
@@ -260,6 +331,7 @@ namespace {
 int main(int Argc, char** Argv) try {
     TestMembershipAndQueries();
     TestRefitAndReuse();
+    TestDormantResidents();
     TestConservativeAndFailurePaths();
     TestObliquePlanes();
     TestOracleAndScale(Argc == 2 && std::string_view(Argv[1]) == "--benchmark");

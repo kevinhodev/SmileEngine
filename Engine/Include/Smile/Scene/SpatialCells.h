@@ -4,6 +4,7 @@
 #include "Smile/Math/Vec3.h"
 #include "Smile/Math/Vec4.h"
 
+#include <array>
 #include <span>
 #include <vector>
 
@@ -12,6 +13,7 @@ namespace Smile {
         FGpuCandidateId Identity;
         Vec3 Minimum;
         Vec3 Maximum;
+        bool Active = true;
     };
 
     struct FSpatialQueryStats {
@@ -24,12 +26,16 @@ namespace Smile {
     struct FSpatialUpdateStats {
         u32 InstancesExamined = 0;
         u32 NodesRefitted = 0;
+        bool MembershipChanged = false;
+        std::array<u32, 2> ChangedIdRows{};
+        u32 ChangedIdCount = 0;
     };
 
     // Resident candidates partitioned into bounded cells under a balanced BVH.
     // Every node addresses a span of arbitrary handles in InstanceIds(), using the
     // existing expansion ABI. A query may keep an entire boundary cell conservatively.
-    // Build owns membership. Update changes bounds only for an exact resident identity.
+    // Build assigns each resident a cell. Update refits bounds and packs active handles
+    // at the front of that cell's span. The storage for inactive residents stays reserved.
     class FSpatialCells {
     public:
         // SlotCapacity is the resident slot pool capacity, not the number of objects.
@@ -39,7 +45,7 @@ namespace Smile {
         bool Update(const FSpatialInstance& Instance, FSpatialUpdateStats& Stats);
 
         // Plane convention: inside when dot(xyz, position) + w >= 0.
-        // An empty set selects all residents. Nonfinite planes select all conservatively.
+        // Empty or nonfinite plane sets select all active residents.
         // Reuse Ranges across queries to reuse its allocation. No per-instance scan occurs.
         bool Query(std::span<const Vec4> Planes, std::vector<FInstanceRange>& Ranges,
                    FSpatialQueryStats& Stats) const;
@@ -68,6 +74,7 @@ namespace Smile {
             FBounds Bounds;
             u32 First = 0;
             u32 Count = 0;
+            u32 ActiveCount = 0;
             u32 Parent = kInvalid;
             u32 Left = kInvalid;
             u32 Right = kInvalid;
@@ -82,6 +89,7 @@ namespace Smile {
         static u32 Classify(const FBounds& Bounds, std::span<const Vec4> Planes);
         u32 BuildNode(u32 First, u32 Count, u32 Parent, u32 CellSize);
         FBounds CellBounds(const FNode& Node) const;
+        void RefitParent(FNode& Node) const;
         void Visit(u32 Node, std::span<const Vec4> Planes,
                    std::vector<FInstanceRange>& Ranges, FSpatialQueryStats& Stats) const;
 
