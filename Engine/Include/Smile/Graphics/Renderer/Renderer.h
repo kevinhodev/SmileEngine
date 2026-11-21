@@ -77,6 +77,7 @@ namespace Smile {
     struct CameraInput;
     struct FSceneImportResult;
     class FScene;
+    enum class EInstancePageResult : u8;
     class FRenderBackend;
     struct FRendererSceneState;
     struct FRendererFrameState;
@@ -333,6 +334,10 @@ namespace Smile {
         // aposentado so volta a Free quando o concluido alcanca o exigido nas DUAS.
         FGpuFenceSet CompletedFenceSet() const;
         u64  DuplicateRenderable(u64 Id);
+        // Instance pages share already loaded resources. Like other structural
+        // editor operations, these run at a submission boundary.
+        EInstancePageResult AdmitInstancePage(u64 Page);
+        EInstancePageResult EvictInstancePage(u64 Page);
 
         // Invalida apenas a regiao afetada do DDGI. Em mudancas espaciais, informe os bounds
         // antigo e novo; mudancas de energia tambem exigem MarkSceneContentDirty().

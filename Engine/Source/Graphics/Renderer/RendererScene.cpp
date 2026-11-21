@@ -739,6 +739,24 @@ namespace Smile {
         return NewId;
     }
 
+    EInstancePageResult Renderer::AdmitInstancePage(u64 Page) {
+        if (!Initialized) return EInstancePageResult::SceneUnavailable;
+        FInstancePageChange Change;
+        const auto Result = SceneState->Scene.AdmitInstancePage(Page, Change);
+        if (Result == EInstancePageResult::Applied)
+            OnSceneStructureChanged(&Change.Minimum, &Change.Maximum);
+        return Result;
+    }
+
+    EInstancePageResult Renderer::EvictInstancePage(u64 Page) {
+        if (!Initialized) return EInstancePageResult::SceneUnavailable;
+        FInstancePageChange Change;
+        const auto Result = SceneState->Scene.EvictInstancePage(Page, CurrentFenceSet(), Change);
+        if (Result == EInstancePageResult::Applied)
+            OnSceneStructureChanged(&Change.Minimum, &Change.Maximum);
+        return Result;
+    }
+
     void Renderer::NotifyGIRegionChanged(const Vec3& _Min, const Vec3& _Max,
                                          EGIRegionChange _Change) {
         DDGI.InvalidateRegion(_Min, _Max, _Change);

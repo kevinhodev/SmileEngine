@@ -135,6 +135,7 @@ namespace Smile {
 
         // Ver EMobility. Consumido pelo CSM; persistido no .smap quando difere do default.
         EMobility   Mobility = EMobility::Static;
+        bool        FromInstancePage = false; // lifecycle belongs to the page
 
         // Caixa em espaco do OBJETO, como o cozido v7 a grava. E a fonte: nao muda quando o
         // objeto se move.
@@ -159,6 +160,71 @@ namespace Smile {
         void RefreshWorldBounds();
     };
 
+    // Logical pages refer to an authored prototype with shared resources. The
+    // transform ordinal is stable across evictions, whereas resident IDs are not.
+    struct FInstancePageBudget {
+        u32 Pages = 0;
+        u32 Instances = 0;
+    };
+
+    struct FInstancePageStats {
+        u64 LogicalPages = 0;
+        u64 LogicalInstances = 0;
+        u32 ResidentPages = 0;
+        u32 ResidentInstances = 0;
+        u32 RetiringPages = 0;
+        u32 RetiringInstances = 0;
+        u64 BudgetRefusals = 0;
+        u64 FenceRefusals = 0;
+        u64 Evictions = 0;
+        u32 LastCollectVisits = 0;
+        FInstancePageBudget Budget;
+    };
+
+    enum class EInstancePageResult : u8 {
+        Applied, Unchanged, UnknownPage, MissingPrototype, OverBudget,
+        WaitingForFences, SceneCapacity, InvalidResident, SceneUnavailable
+    };
+
+    struct FInstancePageChange {
+        Vec3 Minimum;
+        Vec3 Maximum;
+    };
+
+    class FScene;
+    class FSceneInstancePages {
+    public:
+        bool Register(u64 Page, u64 Prototype, std::vector<FTransform> Transforms);
+        bool SetBudget(FInstancePageBudget Budget);
+        FInstancePageStats Stats() const { return Stats_; }
+        std::span<const u64> ResidentIds(u64 Page) const;
+        void Collect(const FGpuFenceSet& Completed) noexcept;
+
+    private:
+        friend class FScene;
+        enum class EState : u8 { Logical, Resident, Retiring };
+        struct FPage {
+            u64 Prototype = 0;
+            std::vector<FTransform> Transforms;
+            std::vector<u64> Residents;
+            FGpuFenceSet Required;
+            EState State = EState::Logical;
+        };
+
+        void Reset() noexcept {
+            Pages_.clear();
+            Retiring_.clear();
+            Stats_ = {};
+        }
+        EInstancePageResult Admit(FScene& Scene, u64 Page, FInstancePageChange& Change);
+        EInstancePageResult Evict(FScene& Scene, u64 Page, const FGpuFenceSet& Required,
+                                  FInstancePageChange& Change);
+
+        std::unordered_map<u64, FPage> Pages_;
+        std::vector<u64> Retiring_;
+        FInstancePageStats Stats_;
+    };
+
     class FScene {
     public:
         FGpuMesh* AddMesh(ID3D12Device* Device, const FMesh& Mesh);
@@ -168,6 +234,10 @@ namespace Smile {
 
         // Entra na lista com um Id novo (o Id que vier no argumento e ignorado, como no AddLight).
         FRenderable& AddRenderable(const FRenderable& Renderable);
+        FSceneInstancePages& InstancePages() { return InstancePages_; }
+        const FSceneInstancePages& InstancePages() const { return InstancePages_; }
+        EInstancePageResult AdmitInstancePage(u64 Page, FInstancePageChange& Change);
+        EInstancePageResult EvictInstancePage(u64 Page, const FGpuFenceSet& Required, FInstancePageChange& Change);
 
         // Mutacao da ESTRUTURA da lista. Diferente de mexer num CAMPO de um renderavel que ja
         // existe: o indice de todos os que vem depois anda, e o indice e endereco de GPU (ver
@@ -304,6 +374,11 @@ namespace Smile {
         const FGpuSceneSlots& GpuSlots() const { return GpuSlots_; }
 
     private:
+        friend class FSceneInstancePages;
+        bool AppendPageRenderables(std::span<FRenderable> Batch, std::span<u64> Ids);
+        bool RemovePageRenderables(std::span<const u64> Ids, const FGpuFenceSet& Required,
+                                   FInstancePageChange& Change);
+        void MarkRenderableStructureChanged();
         void RebuildRenderableIndex();
 
         // Teto da caixa de correio. Acima dele a dica deixa de valer a pena: varrer a cena uma vez
@@ -340,5 +415,6 @@ namespace Smile {
         u64                                    NextObjectId_      = 0;
         // NAO e resetado no Clear, pela mesma razao do NextObjectId_. Ver o comentario la.
         FGpuSceneSlots                         GpuSlots_;
+        FSceneInstancePages                    InstancePages_;
     };
 }

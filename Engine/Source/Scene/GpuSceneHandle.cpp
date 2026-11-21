@@ -1,5 +1,6 @@
 #include "Smile/Scene/GpuSceneHandle.h"
 
+#include <algorithm>
 #include <limits>
 
 namespace Smile {
@@ -31,6 +32,21 @@ namespace Smile {
         ++LiveCount_;
 
         return FGpuSceneHandle{ Slot, Entry.Generation };
+    }
+
+    bool FGpuSceneSlots::ReserveAllocations(u32 Count) {
+        const size_t Fresh = Count > FreeList.size() ? Count - FreeList.size() : 0;
+        if (Slots.size() + Fresh > MaxSlots) return false;
+        const size_t Needed = Slots.size() + Fresh;
+        if (Needed > Slots.capacity())
+            Slots.reserve(std::min<size_t>(MaxSlots, std::max(Needed, Slots.capacity() * 2)));
+        return true;
+    }
+
+    void FGpuSceneSlots::ReserveRetirements(u32 Count) {
+        const size_t Needed = RetiredList.size() + Count;
+        if (Needed > RetiredList.capacity())
+            RetiredList.reserve(std::max(Needed, RetiredList.capacity() * 2));
     }
 
     void FGpuSceneSlots::Retire(FGpuSceneHandle _Handle, const FGpuFenceSet& _Required) {

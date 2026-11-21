@@ -1,0 +1,249 @@
+#include "Smile/Scene/Scene.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#ifdef _MSC_VER
+#include <crtdbg.h>
+#endif
+#include <iostream>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+    int SuccessfulAllocationsBeforeFailure = -1;
+
+    struct FFailAllocation {
+        explicit FFailAllocation(int Count) { SuccessfulAllocationsBeforeFailure = Count; }
+        ~FFailAllocation() { SuccessfulAllocationsBeforeFailure = -1; }
+    };
+}
+
+void* operator new(std::size_t Bytes) {
+    if (SuccessfulAllocationsBeforeFailure >= 0 && SuccessfulAllocationsBeforeFailure-- == 0)
+        throw std::bad_alloc{};
+    if (void* Pointer = std::malloc(Bytes ? Bytes : 1)) return Pointer;
+    throw std::bad_alloc{};
+}
+void operator delete(void* Pointer) noexcept { std::free(Pointer); }
+void operator delete(void* Pointer, std::size_t) noexcept { std::free(Pointer); }
+
+namespace Smile {
+    struct FGpuSceneSlotsTestAccess {
+        static void Limit(FGpuSceneSlots& Slots, u32 Capacity) { Slots.MaxSlots = Capacity; }
+    };
+}
+
+namespace {
+    using namespace Smile;
+    using E = EInstancePageResult;
+
+    void Require(bool Condition, const char* Message) {
+        if (!Condition) throw std::runtime_error(Message);
+    }
+
+    FTransform At(float X) {
+        FTransform Transform;
+        Transform.Position.X = X;
+        return Transform;
+    }
+
+    void TestLifecycle() {
+        FScene Scene;
+        FRenderable Template;
+        Template.LocalAABBMin = Vec3(-1);
+        Template.LocalAABBMax = Vec3(1);
+        Template.RefreshWorldBounds();
+        const u64 Prototype = Scene.AddRenderable(Template).Id;
+        auto& Pages = Scene.InstancePages();
+        FInstancePageChange Change{};
+        const u64 BeforeRegister = Scene.StructureVersion();
+        Require(Pages.Register(10, Prototype, {At(4), At(8)}) &&
+                    Pages.Register(20, Prototype, {At(12), At(16)}) &&
+                    Pages.Register(30, 123456, {At(0)}), "valid logical pages refused");
+        Require(!Pages.Register(0, Prototype, {At(0)}) && !Pages.Register(10, Prototype, {At(0)}) &&
+                    !Pages.Register(40, Prototype, {}) &&
+                    !Pages.Register(40, Prototype, {At(std::numeric_limits<float>::quiet_NaN())}),
+                "malformed or duplicate logical pages accepted");
+        Require(Pages.Stats().LogicalPages == 3 && Pages.Stats().LogicalInstances == 5 &&
+                    Scene.StructureVersion() == BeforeRegister && Scene.GpuSlots().LiveCount() == 1,
+                "registration must only create logical data");
+        Require(Scene.AdmitInstancePage(999, Change) == E::UnknownPage &&
+                    Scene.AdmitInstancePage(10, Change) == E::OverBudget,
+                "admission must distinguish absent pages and a closed budget");
+        Require(Pages.SetBudget({4, 1}) && Scene.AdmitInstancePage(10, Change) == E::OverBudget &&
+                    Scene.AdmitInstancePage(30, Change) == E::MissingPrototype,
+                "instance limit and missing prototype must refuse independently");
+        Require(Pages.SetBudget({1, 4}) && Scene.AdmitInstancePage(10, Change) == E::Applied &&
+                    Scene.AdmitInstancePage(20, Change) == E::OverBudget,
+                "the page limit must reject even when another instance batch fits");
+        Require(Change.Minimum.X == 3 && Change.Maximum.X == 9 && Scene.Renderables().size() == 3 &&
+                    Scene.StructureVersion() == BeforeRegister + 1,
+                "admission must publish the complete page and its union bounds once");
+        const auto Ids = Pages.ResidentIds(10);
+        Require(Ids.size() == 2, "resident IDs must match the logical page ordinals");
+        const u64 OldId = Ids[0];
+        const u64 OtherId = Ids[1];
+        const auto OldHandle = Scene.FindRenderable(OldId)->GpuHandle;
+        Require(Scene.FindRenderable(OldId)->Transform.Position.X == 4 &&
+                    Scene.FindRenderable(OtherId)->Transform.Position.X == 8 &&
+                    Scene.FindRenderable(OldId)->FromInstancePage &&
+                    Scene.FindRenderable(OldId)->CookedIndex == -1 &&
+                    !Scene.RemoveRenderable(OldId, {}) && !Scene.DuplicateRenderable(OldId),
+                "managed page instances must remain owned by the page");
+        Require(Scene.AdmitInstancePage(10, Change) == E::Unchanged && !Pages.SetBudget({0, 0}),
+                "budget must not shrink below already charged pages");
+
+        const u64 Following = Scene.AddRenderable(Template).Id;
+        const FGpuFenceSet Required{ 5, 7 };
+        Require(Scene.EvictInstancePage(10, Required, Change) == E::Applied &&
+                    Scene.EvictInstancePage(10, Required, Change) == E::Unchanged &&
+                    !Scene.FindRenderable(OldId) && Scene.IndexOfRenderable(Following) == 1,
+                "eviction must remove only page objects and preserve survivor order");
+        Require(Pages.Stats().ResidentInstances == 0 && Pages.Stats().RetiringInstances == 2 &&
+                    Pages.Stats().Evictions == 1 && Scene.GpuSlots().RetiredCount() == 2,
+                "eviction must charge the retiring slots and retire their handles");
+
+        Require(Scene.AdmitInstancePage(10, Change) == E::WaitingForFences &&
+                    Scene.AdmitInstancePage(20, Change) == E::WaitingForFences &&
+                    !Pages.SetBudget({1, 1}),
+                "retiring page credit must prevent reuse and budget shrink");
+        const FGpuFenceSet Partial[]{{5, 6}, {4, 7}};
+        for (const auto& Completed : Partial) {
+            Scene.GpuSlots().Collect(Completed);
+            Pages.Collect(Completed);
+            Require(Pages.Stats().RetiringPages == 1 && Pages.Stats().LastCollectVisits == 1 &&
+                        Scene.AdmitInstancePage(20, Change) == E::WaitingForFences,
+                    "one completed queue alone must not return page credit");
+        }
+        Require(Pages.Stats().BudgetRefusals == 3 && Pages.Stats().FenceRefusals == 4,
+                "pressure diagnostics must distinguish configured limits and pending fences");
+        Scene.GpuSlots().Collect(Required);
+        Pages.Collect(Required);
+        Require(Pages.Stats().RetiringPages == 0 && Scene.AdmitInstancePage(10, Change) == E::Applied,
+                "both fences must return the page credit");
+        Require(Scene.FindRenderable(Pages.ResidentIds(10)[0])->Transform.Position.X == 4 &&
+                    Scene.FindRenderable(Pages.ResidentIds(10)[1])->Transform.Position.X == 8 &&
+                    Scene.ResolveCapturedIdentity(OldHandle, OldId) == -1,
+                "logical ordinals must survive eviction while old resident identities expire");
+        Scene.GpuSlots().ReserveRetirements(Scene.GpuSlots().LiveCount());
+        {
+            const FFailAllocation Failure(0);
+            Scene.Clear(Required);
+        }
+        Require(Scene.Renderables().empty() && Pages.Stats().LogicalPages == 0 &&
+                    Pages.Stats().ResidentPages == 0 && Pages.Stats().RetiringPages == 0,
+                "scene replacement must clear the page catalogue");
+    }
+
+#if !defined(_ITERATOR_DEBUG_LEVEL) || _ITERATOR_DEBUG_LEVEL == 0
+    // MSVC's checked iterators allocate proxies even inside noexcept string moves.
+    // The allocation sweep targets fallible preparation in the shipping STL.
+    void TestAllocationFailures(bool Evict) {
+        for (int Allocation = 0; Allocation < 32; ++Allocation) {
+            FScene Scene;
+            FRenderable Template;
+            Template.Name.assign(96, 'P');
+            const u64 Prototype = Scene.AddRenderable(Template).Id;
+            auto& Pages = Scene.InstancePages();
+            FInstancePageChange Change{};
+            Require(Pages.SetBudget({1, 2}) && Pages.Register(1, Prototype, {At(1), At(2)}),
+                    "allocation failure fixture could not register a page");
+            if (Evict) Require(Scene.AdmitInstancePage(1, Change) == E::Applied, "eviction fixture must be resident");
+            const auto Before = Scene.StructureVersion();
+            const auto Mutate = [&] {
+                return Evict ? Scene.EvictInstancePage(1, {5, 7}, Change) : Scene.AdmitInstancePage(1, Change);
+            };
+            try {
+                E Result;
+                {
+                    const FFailAllocation Failure(Allocation);
+                    Result = Mutate();
+                }
+                Require(Result == E::Applied && Allocation > 0,
+                        "success must follow at least one exercised allocation failure");
+                std::cout << (Evict ? "eviction" : "admission") << " allocation failures exercised: " << Allocation << std::endl;
+                return;
+            } catch (const std::bad_alloc&) {
+                const u32 Residents = Evict ? 2 : 0;
+                Require(Scene.StructureVersion() == Before && Scene.GpuSlots().LiveCount() == 1 + Residents &&
+                            Scene.GpuSlots().RetiredCount() == 0 && Scene.Renderables().size() == 1 + Residents &&
+                            Pages.Stats().ResidentInstances == Residents && Pages.Stats().RetiringInstances == 0 &&
+                            Pages.ResidentIds(1).size() == Residents && Scene.FindRenderable(Prototype),
+                        "allocation failure must leave the whole scene and page ledger intact");
+                if (!Evict)
+                    Require(Scene.IndexOfRenderable(Prototype + 1) == -1 && Scene.IndexOfRenderable(Prototype + 2) == -1,
+                            "a failed admission must remove prepared entries from the renderable index");
+                for (u64 Id : Pages.ResidentIds(1))
+                    Require(Scene.FindRenderable(Id) && Scene.GpuSlots().IsAlive(Scene.FindRenderable(Id)->GpuHandle),
+                            "failed eviction must preserve all resident IDs");
+                Require(Mutate() == E::Applied, "retry after allocation failure must publish the whole page");
+            }
+        }
+        Require(false, "allocation failure loop never reached a complete publication");
+    }
+
+#endif
+
+    void TestCapacityAndScale() {
+        FScene Scene;
+        const u64 Prototype = Scene.AddRenderable({}).Id;
+        auto& Pages = Scene.InstancePages();
+        constexpr u32 PageCount = 1024, InstancesPerPage = 2048;
+        const std::vector<FTransform> Transforms(InstancesPerPage);
+        for (u32 Page = 1; Page <= PageCount; ++Page)
+            Require(Pages.Register(Page, Prototype, Transforms), "scale registration failed");
+        Require(Pages.Stats().LogicalInstances == static_cast<u64>(PageCount) * InstancesPerPage &&
+                    Scene.GpuSlots().Capacity() == 1, "logical scale must not grow the GPU slot pool");
+        Pages.Collect({});
+        Require(Pages.Stats().LastCollectVisits == 0, "coasting must not visit logical pages");
+
+        FInstancePageChange Change{};
+        Require(Pages.SetBudget({1, InstancesPerPage}), "scale budget refused");
+        FGpuSceneSlotsTestAccess::Limit(Scene.GpuSlots(), InstancesPerPage);
+        const u64 Before = Scene.StructureVersion();
+        Require(Scene.AdmitInstancePage(PageCount, Change) == E::SceneCapacity &&
+                    Scene.StructureVersion() == Before && Scene.GpuSlots().LiveCount() == 1 &&
+                    Pages.Stats().ResidentInstances == 0 && Pages.ResidentIds(PageCount).empty(),
+                "slot exhaustion must refuse the whole page before publishing any resident");
+        FGpuSceneSlotsTestAccess::Limit(Scene.GpuSlots(), InstancesPerPage + 1);
+        Require(Scene.AdmitInstancePage(PageCount, Change) == E::Applied &&
+                    Pages.Stats().ResidentInstances == InstancesPerPage,
+                "exact slot capacity must admit the full page");
+        Require(Scene.EvictInstancePage(PageCount, {1, 1}, Change) == E::Applied,
+                "scale eviction failed");
+        Pages.Collect({1, 0});
+        Require(Pages.Stats().LastCollectVisits == 1 && Pages.Stats().RetiringInstances == InstancesPerPage,
+                "one pending ticket must visit one page even with millions of logical instances");
+    }
+}
+
+int main() try {
+#ifdef _MSC_VER
+    // CI and local test runs must log crashes without pausing for a CRT dialog.
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+#endif
+    std::set_terminate([] {
+        if (const auto Error = std::current_exception()) {
+            try { std::rethrow_exception(Error); }
+            catch (const std::exception& E) { std::fprintf(stderr, "terminate: %s\n", E.what()); }
+            catch (...) {}
+        }
+        std::_Exit(1);
+    });
+    TestLifecycle();
+#if !defined(_ITERATOR_DEBUG_LEVEL) || _ITERATOR_DEBUG_LEVEL == 0
+    TestAllocationFailures(false);
+    TestAllocationFailures(true);
+#endif
+    TestCapacityAndScale();
+    std::cout << "Smile.SceneInstancePages passed\n";
+    return 0;
+} catch (const std::exception& Error) {
+    std::cerr << "FAIL: " << Error.what() << '\n';
+    return 1;
+}

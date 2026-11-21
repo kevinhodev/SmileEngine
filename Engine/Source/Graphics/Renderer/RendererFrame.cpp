@@ -747,12 +747,14 @@ namespace Smile {
         //
         // Fica aqui, e nao pendurado no dreno do OnSceneStructureChanged, porque a propria Fase 1
         // vai remover aquele dreno: uma coleta que dependesse dele morreria junto.
-        SceneState->Scene.GpuSlots().Collect(CompletedFenceSet());
+        const FGpuFenceSet Completed = CompletedFenceSet();
+        SceneState->Scene.GpuSlots().Collect(Completed);
+        SceneState->Scene.InstancePages().Collect(Completed);
 
         // Mesma coleta, outro recurso: ranges de DESCRITOR aposentados quando o editor rotaciona
         // a tabela de texturas de um material (Fase 3). Anda junto de proposito — as duas usam a
         // mesma fronteira de fence, e separa-las daria duas chances de uma parar de rodar.
-        Backend->SRVHeap.CollectRetired(CompletedFenceSet());
+        Backend->SRVHeap.CollectRetired(Completed);
 
         // Terceira do mesmo grupo: o ObjectCB aposentado FORA de um dreno (Fase 4). Mesma
         // fronteira de fence, mesma razao de andar junto.

@@ -1844,6 +1844,45 @@ int wmain(int Argc, wchar_t** Argv) try {
             Frames(R,4);
             Require(FRendererIdentityTestAccess::MainGeometry(R) == Teleported,
                     "resident churn must leave the surviving image intact");
+
+            auto& Pages = Scene.InstancePages();
+            using PageResult = EInstancePageResult;
+            const u32 BeforePage = Scene.GpuSlots().LiveCount();
+            const auto PrototypeTransform = Scene.FindRenderable(SpatialMover)->Transform;
+            Require(Pages.SetBudget({1, 1}) && Pages.Register(31, SpatialMover, {PrototypeTransform}) &&
+                        Pages.Register(32, SpatialMover, {PrototypeTransform}) &&
+                        Scene.GpuSlots().LiveCount() == BeforePage,
+                    "registering a logical page must not claim a GPU slot");
+            Require(R.AdmitInstancePage(31) == PageResult::Applied &&
+                        R.AdmitInstancePage(32) == PageResult::OverBudget && Pages.ResidentIds(32).empty(),
+                    "renderer admission must obey the page and instance limits");
+            const u64 PageObject = Pages.ResidentIds(31).front();
+            const auto PageHandle = Scene.FindRenderable(PageObject)->GpuHandle;
+            Frames(R,1);
+            Require(Spatial.SpatialActive && Spatial.SpatialBuilds == BeforeChurn &&
+                        Spatial.SpatialResidentsAdded == 1 && HasSpatialHandle(PageHandle) &&
+                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "a logical page must enter the actual GPU candidate source after admission");
+            Require(!R.RemoveRenderable(PageObject) && R.EvictInstancePage(31) == PageResult::Applied &&
+                        Pages.Stats().RetiringInstances == 1 &&
+                        R.AdmitInstancePage(32) == PageResult::WaitingForFences,
+                    "managed instance eviction must hold its budget until frame collection");
+            FRendererIdentityTestAccess::Drain(R);
+            Frames(R,1);
+            Require(Pages.Stats().RetiringInstances == 0 && !HasSpatialHandle(PageHandle) &&
+                        R.AdmitInstancePage(32) == PageResult::Applied,
+                    "frame collection must return the page credit and allow the waiting admission");
+            const auto NextPageHandle = Scene.FindRenderable(Pages.ResidentIds(32).front())->GpuHandle;
+            Require(NextPageHandle.Slot == PageHandle.Slot && NextPageHandle.Generation != PageHandle.Generation,
+                    "the admitted page must get a fresh generation when using the freed slot");
+            Frames(R,1);
+            Require(HasSpatialHandle(NextPageHandle) && !HasSpatialHandle(PageHandle) &&
+                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "late GPU readers must only see the new page's generation after recycling");
+            Require(R.EvictInstancePage(32) == PageResult::Applied, "fixture must evict its final page");
+            Frames(R,4);
+            Require(FRendererIdentityTestAccess::MainGeometry(R) == Teleported,
+                    "evicting the managed page must restore the surviving image");
             Settings.SetSpatialMainView(false);
             Settings.SetGpuIndirectMainView(false); Settings.SetGpuCulling(false);
 

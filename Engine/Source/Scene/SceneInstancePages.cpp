@@ -1,0 +1,227 @@
+#include "Smile/Scene/Scene.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <type_traits>
+#include <utility>
+
+namespace Smile {
+    namespace {
+        bool Finite(const Vec3& V) {
+            return std::isfinite(V.X) && std::isfinite(V.Y) && std::isfinite(V.Z);
+        }
+
+        void Include(FInstancePageChange& Bounds, const FRenderable& R) {
+            Bounds.Minimum = { std::min(Bounds.Minimum.X, R.AABBMin.X),
+                               std::min(Bounds.Minimum.Y, R.AABBMin.Y),
+                               std::min(Bounds.Minimum.Z, R.AABBMin.Z) };
+            Bounds.Maximum = { std::max(Bounds.Maximum.X, R.AABBMax.X),
+                               std::max(Bounds.Maximum.Y, R.AABBMax.Y),
+                               std::max(Bounds.Maximum.Z, R.AABBMax.Z) };
+        }
+    }
+
+    bool FSceneInstancePages::Register(u64 Page, u64 Prototype, std::vector<FTransform> Transforms) {
+        if (!Page || !Prototype || Transforms.empty() || Transforms.size() > std::numeric_limits<u32>::max())
+            return false;
+        if (std::any_of(Transforms.begin(), Transforms.end(), [](const FTransform& T) {
+            return !Finite(T.Position) || !Finite(T.RotationEuler) || !Finite(T.Scale);
+        })) return false;
+        const size_t Count = Transforms.size();
+        if (!Pages_.try_emplace(Page, FPage{ Prototype, std::move(Transforms), {}, {}, EState::Logical }).second)
+            return false;
+        ++Stats_.LogicalPages;
+        Stats_.LogicalInstances += Count;
+        return true;
+    }
+
+    bool FSceneInstancePages::SetBudget(FInstancePageBudget Budget) {
+        if (static_cast<u64>(Stats_.ResidentPages) + Stats_.RetiringPages > Budget.Pages ||
+            static_cast<u64>(Stats_.ResidentInstances) + Stats_.RetiringInstances > Budget.Instances)
+            return false;
+        Stats_.Budget = Budget;
+        return true;
+    }
+
+    std::span<const u64> FSceneInstancePages::ResidentIds(u64 Page) const {
+        const auto It = Pages_.find(Page);
+        return It != Pages_.end() ? std::span<const u64>(It->second.Residents) : std::span<const u64>{};
+    }
+
+    EInstancePageResult FSceneInstancePages::Admit(FScene& Scene, u64 Page, FInstancePageChange& Change) {
+        using E = EInstancePageResult;
+        const auto It = Pages_.find(Page);
+        if (It == Pages_.end()) return E::UnknownPage;
+        auto& Entry = It->second;
+        if (Entry.State == EState::Resident) return E::Unchanged;
+        if (Entry.State == EState::Retiring) {
+            ++Stats_.FenceRefusals;
+            return E::WaitingForFences;
+        }
+
+        const u32 Count = static_cast<u32>(Entry.Transforms.size());
+        const u64 Pages = static_cast<u64>(Stats_.ResidentPages) + 1u;
+        const u64 Instances = static_cast<u64>(Stats_.ResidentInstances) + Count;
+        if (Pages > Stats_.Budget.Pages || Instances > Stats_.Budget.Instances) {
+            ++Stats_.BudgetRefusals;
+            return E::OverBudget;
+        }
+        if (Pages + Stats_.RetiringPages > Stats_.Budget.Pages ||
+            Instances + Stats_.RetiringInstances > Stats_.Budget.Instances) {
+            ++Stats_.FenceRefusals;
+            return E::WaitingForFences;
+        }
+
+        const auto* Prototype = Scene.FindRenderable(Entry.Prototype);
+        if (!Prototype || Prototype->FromInstancePage) return E::MissingPrototype;
+        std::vector<FRenderable> Batch(Count, *Prototype);
+        for (u32 Index = 0; Index < Count; ++Index) {
+            auto& Object = Batch[Index];
+            Object.Transform = Entry.Transforms[Index];
+            Object.CookedIndex = -1; // these runtime instances are outside the authored sidecar
+            Object.Spawned = false;
+            Object.RefreshWorldBounds();
+        }
+        FInstancePageChange Bounds{ Batch.front().AABBMin, Batch.front().AABBMax };
+        for (const auto& Object : Batch) Include(Bounds, Object);
+        std::vector<u64> Ids(Count);
+        if (!Scene.AppendPageRenderables(Batch, Ids)) return E::SceneCapacity;
+
+        Entry.Residents = std::move(Ids);
+        Entry.State = EState::Resident;
+        ++Stats_.ResidentPages;
+        Stats_.ResidentInstances += Count;
+        Change = Bounds;
+        return E::Applied;
+    }
+
+    EInstancePageResult FSceneInstancePages::Evict(FScene& Scene, u64 Page, const FGpuFenceSet& Required,
+                                                   FInstancePageChange& Change) {
+        using E = EInstancePageResult;
+        const auto It = Pages_.find(Page);
+        if (It == Pages_.end()) return E::UnknownPage;
+        auto& Entry = It->second;
+        if (Entry.State != EState::Resident) return E::Unchanged;
+
+        // Allocate the retirement entry before deleting any object.
+        if (Retiring_.size() == Retiring_.capacity())
+            Retiring_.reserve(std::max<size_t>(1, Retiring_.capacity() * 2));
+        // MSVC's Debug STL allocates an iterator proxy even for an empty vector.
+        // Construct it on the preparation side and release the old IDs by swap.
+        std::vector<u64> ReleasedIds(size_t{0});
+        if (!Scene.RemovePageRenderables(Entry.Residents, Required, Change)) return E::InvalidResident;
+        const u32 Count = static_cast<u32>(Entry.Residents.size());
+        Entry.Residents.swap(ReleasedIds);
+        Entry.Required = Required;
+        Entry.State = EState::Retiring;
+        Retiring_.push_back(Page);
+        --Stats_.ResidentPages;
+        Stats_.ResidentInstances -= Count;
+        ++Stats_.RetiringPages;
+        Stats_.RetiringInstances += Count;
+        ++Stats_.Evictions;
+        return E::Applied;
+    }
+
+    void FSceneInstancePages::Collect(const FGpuFenceSet& Completed) noexcept {
+        size_t Kept = 0;
+        Stats_.LastCollectVisits = 0;
+        for (u64 Page : Retiring_) {
+            ++Stats_.LastCollectVisits;
+            auto& Entry = Pages_.find(Page)->second;
+            if (!Completed.Covers(Entry.Required)) {
+                Retiring_[Kept++] = Page;
+                continue;
+            }
+            Entry.State = EState::Logical;
+            --Stats_.RetiringPages;
+            Stats_.RetiringInstances -= static_cast<u32>(Entry.Transforms.size());
+        }
+        Retiring_.resize(Kept);
+    }
+
+    EInstancePageResult FScene::AdmitInstancePage(u64 Page, FInstancePageChange& Change) {
+        return InstancePages_.Admit(*this, Page, Change);
+    }
+
+    EInstancePageResult FScene::EvictInstancePage(u64 Page, const FGpuFenceSet& Required,
+                                                  FInstancePageChange& Change) {
+        return InstancePages_.Evict(*this, Page, Required, Change);
+    }
+
+    bool FScene::AppendPageRenderables(std::span<FRenderable> Batch, std::span<u64> Ids) {
+        static_assert(std::is_nothrow_move_constructible_v<FRenderable>);
+        const size_t OldCount = RenderableList.size();
+        const size_t FinalCount = OldCount + Batch.size();
+        if (FinalCount > std::numeric_limits<int>::max() ||
+            Batch.size() > std::numeric_limits<u64>::max() - NextObjectId_ ||
+            !GpuSlots_.ReserveAllocations(static_cast<u32>(Batch.size()))) return false;
+
+        // Prepare the index nodes and list before the first slot is claimed.
+        // The appended objects and IDs stay private until commit.
+        RenderableIndexById_.reserve(FinalCount);
+        size_t Prepared = 0;
+        try {
+            for (; Prepared < Batch.size(); ++Prepared)
+                RenderableIndexById_.emplace(NextObjectId_ + Prepared + 1,
+                                             static_cast<u32>(OldCount + Prepared));
+            if (FinalCount > RenderableList.capacity())
+                RenderableList.reserve(std::max(FinalCount, RenderableList.capacity() * 2));
+            for (auto& R : Batch) RenderableList.push_back(std::move(R));
+        } catch (...) {
+            RenderableList.resize(OldCount);
+            for (size_t I = 0; I < Prepared; ++I)
+                RenderableIndexById_.erase(NextObjectId_ + I + 1);
+            throw;
+        }
+
+        for (size_t I = 0; I < Batch.size(); ++I) {
+            auto& R = RenderableList[OldCount + I];
+            R.Id = AllocObjectId();
+            R.FromInstancePage = true;
+            R.GpuHandle = GpuSlots_.Allocate();
+            Ids[I] = R.Id;
+        }
+        MarkRenderableStructureChanged();
+        return true;
+    }
+
+    bool FScene::RemovePageRenderables(std::span<const u64> Ids, const FGpuFenceSet& Required,
+                                        FInstancePageChange& Change) {
+        static_assert(std::is_nothrow_move_assignable_v<FRenderable>);
+        std::vector<u32> Indices(Ids.size());
+        for (size_t I = 0; I < Ids.size(); ++I) {
+            const int Index = IndexOfRenderable(Ids[I]);
+            if (Index < 0) return false;
+            const auto& R = RenderableList[Index];
+            if (!R.FromInstancePage || !GpuSlots_.IsAlive(R.GpuHandle)) return false;
+            Indices[I] = static_cast<u32>(Index);
+        }
+        std::sort(Indices.begin(), Indices.end());
+        if (Indices.empty() || std::adjacent_find(Indices.begin(), Indices.end()) != Indices.end()) return false;
+        const auto& First = RenderableList[Indices.front()];
+        FInstancePageChange Bounds{ First.AABBMin, First.AABBMax };
+        GpuSlots_.ReserveRetirements(static_cast<u32>(Indices.size()));
+
+        size_t Next = 0;
+        u32 Write = Indices.front();
+        for (u32 Read = Write; Read < RenderableList.size(); ++Read) {
+            auto& R = RenderableList[Read];
+            if (Next < Indices.size() && Read == Indices[Next]) {
+                Include(Bounds, R);
+                GpuSlots_.Retire(R.GpuHandle, Required);
+                RenderableIndexById_.erase(R.Id);
+                ++Next;
+            } else {
+                RenderableIndexById_.find(R.Id)->second = Write;
+                if (Read != Write) RenderableList[Write] = std::move(R);
+                ++Write;
+            }
+        }
+        RenderableList.resize(Write);
+        MarkRenderableStructureChanged();
+        Change = Bounds;
+        return true;
+    }
+}

@@ -92,6 +92,7 @@ smile_engine_group("Scene"
     Include/Smile/Scene/SpatialCells.h
     Source/Scene/GpuSceneHandle.cpp
     Source/Scene/Scene.cpp
+    Source/Scene/SceneInstancePages.cpp
     Source/Scene/SceneLoader.cpp
     Source/Scene/SpatialCells.cpp
 )

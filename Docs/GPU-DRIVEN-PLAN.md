@@ -2057,8 +2057,38 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > Crescimento além do teto e publicações perdidas ainda podem refazer o
 > índice. Esta etapa limita o custo do índice espacial. Edições estruturais
 > ainda podem deslocar a lista da cena, varrer a tabela canônica e atualizar
-> os consumidores de RT. Mundo lógico e residente, budgets, backpressure e
-> streaming de páginas com fences seguem abertos.
+> os consumidores de RT.
+>
+> **2026-11-20 — catálogo lógico e orçamento de páginas de instâncias.** Uma
+> página registrada guarda o ID do protótipo autoral e a lista de transforms.
+> A identidade lógica é o par página/ordinal. Ela só ganha IDs residentes
+> e handles de GPU quando a página é admitida. Cada admissão copia o protótipo
+> atual, compartilhando malha, material e OMM. As instâncias de página ficam
+> fora do sidecar de edição pelo índice de origem -1. Evicção em lote mantém
+> a ordem dos sobreviventes e descarta a tradução para os IDs residentes.
+>
+> O orçamento opt-in conta páginas e instâncias gerenciadas. Páginas residentes
+> e aposentadas continuam cobrando, e a admissão recusa antes de publicar
+> qualquer instância. A coleta no topo do frame usa as duas fences concluídas.
+> O catálogo expõe separadamente pressão por orçamento, espera de fences e
+> evicções. Um catálogo novo começa com orçamento zero.
+>
+> O teste registrou 2.097.152 instâncias lógicas com apenas o protótipo ocupando
+> um slot. Em regime a coleta visitou zero páginas, e com uma aposentadoria
+> visitou uma. Em Release, falhas nas oito alocações da admissão e nas três
+> da evicção preservaram o estado anterior e permitiram uma segunda tentativa.
+> A injeção ordinal roda sem iteradores de debug da STL. Em Debug, alguns
+> movimentos marcados noexcept alocam metadados do iterador e terminariam
+> o teste sob injeção. A troca de cena limpa o catálogo sem alocar depois
+> de reservar os tickets nas duas configurações. O negativo
+> que ignora a fence de compute devolve crédito cedo e reprova.
+> O renderer validou admissão, recusa, evicção e reuso da geração pela leitura
+> do buffer real de candidatos. Release completo 76/76 e Debug focado 3/3.
+>
+> Esta API usa malhas já carregadas e operações explícitas na fronteira de
+> submissão. A publicação ainda usa a sincronização das edições estruturais
+> do renderer. Seleção automática de páginas pela câmera, I/O assíncrono de
+> geometria, orçamento em bytes e remoção dos drenos seguem abertos.
 
 ### Objetivo
 

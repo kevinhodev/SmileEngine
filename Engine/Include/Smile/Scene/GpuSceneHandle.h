@@ -81,6 +81,11 @@ namespace Smile {
         // O chamador tem de conferir — IsAlive/Slot != kInvalidSlot —, e nao presumir sucesso.
         FGpuSceneHandle Allocate();
 
+        // Batch preparation. After a successful reserve, Count allocations can
+        // complete without growing either storage or the configured slot limit.
+        bool ReserveAllocations(u32 Count);
+        void ReserveRetirements(u32 Count);
+
         // O objeto morreu. O slot vai para Retired IMEDIATAMENTE — a mutacao nao espera a GPU —,
         // guardando ate onde cada fila precisa chegar antes de ele poder ser reusado.
         //

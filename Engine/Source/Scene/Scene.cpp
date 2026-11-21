@@ -153,6 +153,7 @@ namespace Smile {
         RenderableList.push_back(_Renderable);
         FRenderable& Added = RenderableList.back();
         Added.Id = AllocObjectId(); // identidade nova mesmo se veio de uma copia
+        Added.FromInstancePage = false;
 
         // Residencia nova tambem: uma COPIA nao pode herdar o handle da fonte, senao dois
         // renderaveis apontariam para o mesmo slot e o primeiro a ser removido aposentaria a
@@ -167,20 +168,18 @@ namespace Smile {
         }
         RenderableIndexById_.emplace(Added.Id,
                                      static_cast<u32>(RenderableList.size() - 1));
+        MarkRenderableStructureChanged();
+        return Added;
+    }
+
+    void FScene::MarkRenderableStructureChanged() {
         ++StructureVersion_;
-        // A dica de sujos guarda INDICE, e mudanca de estrutura desloca indices. Invalidar aqui e
-        // o que autoriza o produtor a confiar nela nos frames em que a lista nao muda.
+        // A compaction can move every index after an erased object. The hints
+        // address scene indices, so rebuild the producers' maps after a structural edit.
         DirtyRenderables_.clear();
         DirtyHintComplete_ = false;
-        // Objeto que nasce ou morre muda o CONTEUDO do mapa estatico, nao so o indice: o
-        // shadow map cacheado precisa ser re-rasterizado. Ver StaticCastersVersion.
         ++StaticCastersVersion_;
-        // Tambem a de transforms: a TLAS ganhou uma instancia, e quem reage a ela e o rebuild
-        // por frame do RenderFrame. Durante o load isto e so um contador subindo 2,5k vezes
-        // antes de existir TLAS — o custo e zero e a alternativa (bumpar so em quem cria com a
-        // cena viva) e a classe de bug que faz o objeto novo nao aparecer no GI.
         ++TransformsVersion_;
-        return Added;
     }
 
     int FScene::ResolveCapturedIdentity(FGpuSceneHandle _Handle, u64 _Id) const {
@@ -205,7 +204,7 @@ namespace Smile {
 
     bool FScene::RemoveRenderable(u64 _Id, const FGpuFenceSet& _Required) {
         const int Index = IndexOfRenderable(_Id);
-        if (Index < 0) return false;
+        if (Index < 0 || RenderableList[Index].FromInstancePage) return false;
         // Erase ESTAVEL, nao swap-and-pop: as pastas do Scene Outliner sao ranges [begin,end)
         // sobre esta lista, e trocar o removido com o ultimo jogaria uma mesh de outro asset
         // para dentro de uma pasta alheia. O memmove de ~2,5k structs e irrelevante numa acao
@@ -216,21 +215,13 @@ namespace Smile {
         GpuSlots_.Retire(RenderableList[Index].GpuHandle, _Required);
         RenderableList.erase(RenderableList.begin() + Index);
         RebuildRenderableIndex();
-        ++StructureVersion_;
-        // A dica de sujos guarda INDICE, e mudanca de estrutura desloca indices. Invalidar aqui e
-        // o que autoriza o produtor a confiar nela nos frames em que a lista nao muda.
-        DirtyRenderables_.clear();
-        DirtyHintComplete_ = false;
-        // Objeto que nasce ou morre muda o CONTEUDO do mapa estatico, nao so o indice: o
-        // shadow map cacheado precisa ser re-rasterizado. Ver StaticCastersVersion.
-        ++StaticCastersVersion_;
-        ++TransformsVersion_; // a TLAS tem uma instancia a menos
+        MarkRenderableStructureChanged();
         return true;
     }
 
     FRenderable* FScene::DuplicateRenderable(u64 _Id) {
         const int Index = IndexOfRenderable(_Id);
-        if (Index < 0) return nullptr;
+        if (Index < 0 || RenderableList[Index].FromInstancePage) return nullptr;
         // Copia por VALOR antes do push_back: o push_back pode realocar o vetor e uma referencia
         // para a fonte viraria ponteiro solto no meio da propria copia.
         FRenderable Copy = RenderableList[Index];
@@ -296,6 +287,7 @@ namespace Smile {
         // e ANTES de povoar a cena nova: alocar antes do Collect nao quebra identidade, mas faz
         // o pool dobrar.
         GpuSlots_.RetireAll(_Required);
+        InstancePages_.Reset();
         RenderableList.clear();
         RenderableIndexById_.clear();
         MeshLibrary.clear();
