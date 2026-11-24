@@ -6,6 +6,7 @@
 #include "Smile/Scene/GpuSceneHandle.h"
 #include "Smile/Scene/Light.h"
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -167,6 +168,23 @@ namespace Smile {
         u32 Instances = 0;
     };
 
+    struct FInstancePageCameraPolicy {
+        f32 CellSize = 64.0f;
+        u32 LoadRadius = 1;
+        u32 KeepRadius = 2;
+        bool Enabled = false;
+        bool operator==(const FInstancePageCameraPolicy&) const = default;
+    };
+
+    struct FInstancePageCameraPlan {
+        std::vector<u64> Admit;
+        std::vector<u64> Evict;
+        u32 CellsVisited = 0;
+        u64 PagesVisited = 0;
+        u32 ResidentsVisited = 0;
+        bool Valid = false;
+    };
+
     struct FInstancePageStats {
         u64 LogicalPages = 0;
         u64 LogicalInstances = 0;
@@ -177,6 +195,7 @@ namespace Smile {
         u64 BudgetRefusals = 0;
         u64 FenceRefusals = 0;
         u64 Evictions = 0;
+        u64 CameraPlansBuilt = 0;
         u32 LastCollectVisits = 0;
         FInstancePageBudget Budget;
     };
@@ -196,6 +215,11 @@ namespace Smile {
     public:
         bool Register(u64 Page, u64 Prototype, std::vector<FTransform> Transforms);
         bool SetBudget(FInstancePageBudget Budget);
+        bool SetCameraPolicy(FInstancePageCameraPolicy Policy);
+        // All origins in a spatial page belong to the same world cell. Explicitly
+        // registered pages stay under manual control and still charge the budget.
+        bool RegisterSpatial(u64 Page, u64 Prototype, std::vector<FTransform> Transforms);
+        const FInstancePageCameraPlan& CameraPlan() const { return CameraPlan_; }
         FInstancePageStats Stats() const { return Stats_; }
         std::span<const u64> ResidentIds(u64 Page) const;
         void Collect(const FGpuFenceSet& Completed) noexcept;
@@ -203,19 +227,51 @@ namespace Smile {
     private:
         friend class FScene;
         enum class EState : u8 { Logical, Resident, Retiring };
+
+        struct FCell {
+            i32 X, Y, Z;
+            bool operator==(const FCell&) const = default;
+        };
+        struct FCellHash {
+            size_t operator()(const FCell& Cell) const noexcept {
+                size_t Hash = std::hash<i32>{}(Cell.X);
+                for (i32 Coordinate : {Cell.Y, Cell.Z})
+                    Hash ^= std::hash<i32>{}(Coordinate) + 0x9e3779b9u + (Hash << 6) + (Hash >> 2);
+                return Hash;
+            }
+        };
         struct FPage {
             u64 Prototype = 0;
             std::vector<FTransform> Transforms;
             std::vector<u64> Residents;
             FGpuFenceSet Required;
             EState State = EState::Logical;
+            std::optional<FCell> Cell;
+            size_t CameraResidentIndex = 0;
         };
 
         void Reset() noexcept {
             Pages_.clear();
             Retiring_.clear();
             Stats_ = {};
+            CameraCells_.clear();
+            CameraResidents_.clear();
+            CameraResidentInstances_ = 0;
+            CameraPolicy_ = {};
+            CameraRevision_ = 0;
+            InvalidateCameraPlan();
         }
+
+        std::optional<FCell> CellFor(const Vec3& World) const;
+        void InvalidateCameraPlan() noexcept {
+            CameraPlan_.Admit.clear();
+            CameraPlan_.Evict.clear();
+            CameraPlan_.CellsVisited = 0;
+            CameraPlan_.PagesVisited = 0;
+            CameraPlan_.ResidentsVisited = 0;
+            CameraPlan_.Valid = false;
+        }
+        const FInstancePageCameraPlan& PlanForCamera(const FScene& Scene, const Vec3& World);
         EInstancePageResult Admit(FScene& Scene, u64 Page, FInstancePageChange& Change);
         EInstancePageResult Evict(FScene& Scene, u64 Page, const FGpuFenceSet& Required,
                                   FInstancePageChange& Change);
@@ -223,6 +279,15 @@ namespace Smile {
         std::unordered_map<u64, FPage> Pages_;
         std::vector<u64> Retiring_;
         FInstancePageStats Stats_;
+        FInstancePageCameraPolicy CameraPolicy_;
+        std::unordered_map<FCell, std::vector<u64>, FCellHash> CameraCells_;
+        std::vector<u64> CameraResidents_;
+        u32 CameraResidentInstances_ = 0;
+        u64 CameraRevision_ = 0;
+        u64 PlannedRevision_ = 0;
+        u64 PlannedStructure_ = 0;
+        FCell PlannedCell_{};
+        FInstancePageCameraPlan CameraPlan_;
     };
 
     class FScene {
@@ -236,6 +301,9 @@ namespace Smile {
         FRenderable& AddRenderable(const FRenderable& Renderable);
         FSceneInstancePages& InstancePages() { return InstancePages_; }
         const FSceneInstancePages& InstancePages() const { return InstancePages_; }
+        const FInstancePageCameraPlan& PlanInstancePages(const Vec3& Camera) {
+            return InstancePages_.PlanForCamera(*this, Camera);
+        }
         EInstancePageResult AdmitInstancePage(u64 Page, FInstancePageChange& Change);
         EInstancePageResult EvictInstancePage(u64 Page, const FGpuFenceSet& Required, FInstancePageChange& Change);
 

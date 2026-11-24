@@ -187,14 +187,77 @@ namespace {
 
 #endif
 
+    void TestCameraPlan() {
+        FScene Scene;
+        const u64 Prototype = Scene.AddRenderable({}).Id;
+        auto& Pages = Scene.InstancePages();
+        FInstancePageChange Change{};
+        Require(Pages.SetBudget({3, 3}) && Pages.SetCameraPolicy({10.0f, 0, 1, true}) &&
+                    Pages.Register(900, Prototype, {At(100)}) &&
+                    Scene.AdmitInstancePage(900, Change) == E::Applied,
+                "camera fixture needs one manual resident charging both dimensions");
+        Require(Pages.RegisterSpatial(10, Prototype, {At(-0.25f)}) &&
+                    Pages.RegisterSpatial(11, Prototype, {At(-3), At(-2), At(-1)}) &&
+                    Pages.RegisterSpatial(20, Prototype, {At(0.25f)}) &&
+                    Pages.RegisterSpatial(30, Prototype, {At(50)}),
+                "spatial page registration failed");
+        Require(!Pages.RegisterSpatial(40, Prototype, {At(-1), At(0)}) &&
+                    !Pages.RegisterSpatial(10, Prototype, {At(0)}) &&
+                    !Pages.SetCameraPolicy({20.0f, 0, 1, true}) &&
+                    !Pages.SetCameraPolicy({10.0f, 2, 1, true}) &&
+                    !Pages.SetCameraPolicy({10.0f, 0, 9, true}),
+                "mixed cells, duplicate pages or invalid camera policies were accepted");
+        auto& Negative = Scene.PlanInstancePages({-0.01f, 0, 0});
+        Require(Negative.Valid && Negative.Admit == std::vector<u64>{10} && Negative.Evict.empty() &&
+                    Negative.CellsVisited == 27 && Negative.PagesVisited == 3,
+                "negative fractional position must use floor and skip the oversized page");
+        const u64 Plans = Pages.Stats().CameraPlansBuilt;
+        Scene.PlanInstancePages({-0.75f, 1, 1});
+        Require(Pages.Stats().CameraPlansBuilt == Plans && Scene.GpuSlots().LiveCount() == 2,
+                "moving inside a cell must reuse the plan without claiming any slot");
+
+        Require(Scene.AdmitInstancePage(10, Change) == E::Applied, "near page admission failed");
+        auto& Kept = Scene.PlanInstancePages({0.1f, 0, 0});
+        Require(Kept.Admit == std::vector<u64>{20} && Kept.Evict.empty(),
+                "resident page in the outer neighborhood must survive when both pages fit");
+        Require(Pages.SetBudget({2, 3}), "existing residents should fit the smaller page limit");
+        auto& Tight = Scene.PlanInstancePages({0.1f, 0, 0});
+        Require(Tight.Admit == std::vector<u64>{20} && Tight.Evict == std::vector<u64>{10},
+                "the closer page must win under pressure without evicting the manual one");
+        Require(Pages.SetBudget({3, 3}) && Scene.AdmitInstancePage(20, Change) == E::Applied,
+                "admitting the second spatial page failed");
+        auto& Invalid = Scene.PlanInstancePages({std::numeric_limits<float>::quiet_NaN(), 0, 0});
+        Require(!Invalid.Valid && Invalid.Admit.empty() && Invalid.Evict.empty(),
+                "invalid camera coordinates must not issue evictions");
+        auto& Far = Scene.PlanInstancePages({50.1f, 0, 0});
+        Require(Far.Admit == std::vector<u64>{30} && Far.Evict == std::vector<u64>{10, 20} &&
+                    Far.ResidentsVisited == 2 && Far.PagesVisited == 1,
+                "teleport must target the new neighborhood and evict the old spatial residents");
+        const FGpuFenceSet Required{5, 7};
+        Require(Scene.EvictInstancePage(10, Required, Change) == E::Applied &&
+                    Scene.EvictInstancePage(20, Required, Change) == E::Applied &&
+                    Scene.AdmitInstancePage(30, Change) == E::WaitingForFences,
+                "the desired plan must leave actual admission subject to retiring credit");
+        Scene.GpuSlots().Collect(Required);
+        Pages.Collect(Required);
+        Require(Scene.PlanInstancePages({50.1f, 0, 0}).Admit == std::vector<u64>{30} &&
+                    Scene.AdmitInstancePage(30, Change) == E::Applied,
+                "the desired page must remain admissible after both fences");
+        Require(Pages.SetCameraPolicy({10.0f, 0, 1, false}) && !Scene.PlanInstancePages({0, 0, 0}).Valid &&
+                    Pages.ResidentIds(900).size() == 1 && Pages.ResidentIds(30).size() == 1,
+                "disabling camera plans must leave existing residency under explicit control");
+    }
+
     void TestCapacityAndScale() {
         FScene Scene;
         const u64 Prototype = Scene.AddRenderable({}).Id;
         auto& Pages = Scene.InstancePages();
         constexpr u32 PageCount = 1024, InstancesPerPage = 2048;
-        const std::vector<FTransform> Transforms(InstancesPerPage);
-        for (u32 Page = 1; Page <= PageCount; ++Page)
-            Require(Pages.Register(Page, Prototype, Transforms), "scale registration failed");
+        Require(Pages.SetCameraPolicy({64, 0, 1, true}), "scale camera policy refused");
+        for (u32 Page = 1; Page <= PageCount; ++Page) {
+            const std::vector<FTransform> Transforms(InstancesPerPage, At(static_cast<float>(Page * 64)));
+            Require(Pages.RegisterSpatial(Page, Prototype, Transforms), "scale registration failed");
+        }
         Require(Pages.Stats().LogicalInstances == static_cast<u64>(PageCount) * InstancesPerPage &&
                     Scene.GpuSlots().Capacity() == 1, "logical scale must not grow the GPU slot pool");
         Pages.Collect({});
@@ -202,6 +265,15 @@ namespace {
 
         FInstancePageChange Change{};
         Require(Pages.SetBudget({1, InstancesPerPage}), "scale budget refused");
+        const Vec3 Camera{static_cast<float>(PageCount * 64), 0, 0};
+        const auto& Local = Scene.PlanInstancePages(Camera);
+        Require(Local.Admit == std::vector<u64>{PageCount} && Local.CellsVisited == 27 &&
+                    Local.PagesVisited == 2 && Local.ResidentsVisited == 0,
+                "2M logical instances must only visit pages indexed in the camera neighborhood");
+        const u64 PlanBuilds = Pages.Stats().CameraPlansBuilt;
+        for (int Frame = 0; Frame < 240; ++Frame)
+            Scene.PlanInstancePages(Camera + Vec3{static_cast<float>(Frame % 16), 0, 0});
+        Require(Pages.Stats().CameraPlansBuilt == PlanBuilds, "steady camera must not rebuild the plan");
         FGpuSceneSlotsTestAccess::Limit(Scene.GpuSlots(), InstancesPerPage);
         const u64 Before = Scene.StructureVersion();
         Require(Scene.AdmitInstancePage(PageCount, Change) == E::SceneCapacity &&
@@ -240,6 +312,7 @@ int main() try {
     TestAllocationFailures(false);
     TestAllocationFailures(true);
 #endif
+    TestCameraPlan();
     TestCapacityAndScale();
     std::cout << "Smile.SceneInstancePages passed\n";
     return 0;

@@ -2087,8 +2087,35 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 >
 > Esta API usa malhas já carregadas e operações explícitas na fronteira de
 > submissão. A publicação ainda usa a sincronização das edições estruturais
-> do renderer. Seleção automática de páginas pela câmera, I/O assíncrono de
-> geometria, orçamento em bytes e remoção dos drenos seguem abertos.
+> do renderer.
+>
+> **2026-11-24 — demanda de páginas pela câmera.** Páginas espaciais opt-in
+> indexam as origens em uma grade esparsa 3D. Cada página ocupa uma célula.
+> O frame consulta a célula da câmera após o preparo da captura. Ele admite
+> como demanda páginas na vizinhança de carga e conserva residentes na
+> vizinhança maior quando cabem. As vizinhanças são cubos, limitados a oito
+> células de distância por eixo. Distância entre centros de células, preferência
+> por residentes no empate e ID dão a ordem determinística.
+>
+> Páginas manuais consomem orçamento e ficam sob controle explícito. A meta
+> espacial considera o crédito que existirá após a coleta, e a admissão
+> efetiva continua cobrando as páginas aposentadas. O renderer pode aplicar
+> uma troca na fronteira de submissão. A retirada precede a admissão quando
+> o plano precisa abrir vagas. O frame calcula demanda sem chamar a edição
+> estrutural. A aplicação explícita ainda herda a sincronização dessa edição.
+>
+> Com 2.097.152 instâncias lógicas em 1.024 células, uma consulta visitou 27
+> células e duas páginas. Mover a câmera 240 vezes dentro da mesma célula
+> reaproveitou o plano. Ao recalcular, a seleção visita as páginas das
+> células consultadas e a lista de páginas espaciais residentes. No renderer,
+> o teleporte mudou demanda e preservou o residente anterior até a aplicação
+> explícita. A admissão de destino aguardou coleta e o buffer da GPU recebeu
+> a nova generation do slot reutilizado. Truncar coordenadas negativas ou
+> ignorar páginas manuais no orçamento fez o teste reprovar.
+> Release completo 76/76 e Debug focado 3/3.
+>
+> Publicação automática sem drenos, I/O assíncrono de geometria e orçamento
+> em bytes seguem abertos.
 
 ### Objetivo
 

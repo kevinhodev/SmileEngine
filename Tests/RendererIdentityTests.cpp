@@ -1883,6 +1883,50 @@ int wmain(int Argc, wchar_t** Argv) try {
             Frames(R,4);
             Require(FRendererIdentityTestAccess::MainGeometry(R) == Teleported,
                     "evicting the managed page must restore the surviving image");
+
+            const Vec3 FirstCamera = Center + Vec3{310, 16, -26};
+            const Vec3 NextCamera = FirstCamera + Vec3{128, 0, 0};
+            auto FirstTransform = PrototypeTransform;
+            auto NextTransform = PrototypeTransform;
+            FirstTransform.Position = FirstCamera;
+            NextTransform.Position = NextCamera;
+            Require(Pages.SetCameraPolicy({32, 0, 1, true}) &&
+                        Pages.RegisterSpatial(41, SpatialMover, {FirstTransform}) &&
+                        Pages.RegisterSpatial(42, SpatialMover, {NextTransform}),
+                    "renderer camera fixture must register two distinct cells");
+            R.SetCameraPose(FirstCamera, -25, 0);
+            Frames(R,1);
+            Require(Pages.CameraPlan().Admit == std::vector<u64>{41} && Pages.ResidentIds(41).empty(),
+                    "the render frame must publish demand for its current camera without editing residency");
+            Require(R.ApplyCameraInstancePage() == PageResult::Applied, "camera admission refused");
+            const auto FirstCameraHandle = Scene.FindRenderable(Pages.ResidentIds(41).front())->GpuHandle;
+            Frames(R,1);
+            Require(HasSpatialHandle(FirstCameraHandle) && FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "camera admission must publish the real resident source to the GPU");
+            R.SetCameraPose(NextCamera, -25, 0);
+            Frames(R,1);
+            const auto& CameraPlan = Pages.CameraPlan();
+            Require(CameraPlan.Evict == std::vector<u64>{41} && CameraPlan.Admit == std::vector<u64>{42} &&
+                        HasSpatialHandle(FirstCameraHandle) && Pages.ResidentIds(42).empty(),
+                    "teleport must exchange desired pages without mutating them during frame recording");
+            Require(R.ApplyCameraInstancePage() == PageResult::Applied &&
+                        R.ApplyCameraInstancePage() == PageResult::WaitingForFences,
+                    "the explicit camera publication must evict first and keep credit until collection");
+            FRendererIdentityTestAccess::Drain(R);
+            Frames(R,1);
+            Require(R.ApplyCameraInstancePage() == PageResult::Applied,
+                    "the destination page must become admissible after frame collection");
+            const auto NextCameraHandle = Scene.FindRenderable(Pages.ResidentIds(42).front())->GpuHandle;
+            Frames(R,1);
+            Require(NextCameraHandle.Slot == FirstCameraHandle.Slot &&
+                        NextCameraHandle.Generation != FirstCameraHandle.Generation &&
+                        HasSpatialHandle(NextCameraHandle) && !HasSpatialHandle(FirstCameraHandle) &&
+                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "teleport must publish only the new slot generation");
+            Require(Pages.SetCameraPolicy({32, 0, 1, false}) &&
+                        R.EvictInstancePage(42) == PageResult::Applied, "camera fixture must evict its final page");
+            R.SetCameraPose(FirstCamera, -25, 0);
+            Frames(R,4);
             Settings.SetSpatialMainView(false);
             Settings.SetGpuIndirectMainView(false); Settings.SetGpuCulling(false);
 

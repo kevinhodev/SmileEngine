@@ -757,6 +757,14 @@ namespace Smile {
         return Result;
     }
 
+    EInstancePageResult Renderer::ApplyCameraInstancePage() {
+        if (!Initialized) return EInstancePageResult::SceneUnavailable;
+        const auto& Plan = SceneState->Scene.PlanInstancePages(SceneState->Camera.GetPosition());
+        if (!Plan.Evict.empty()) return EvictInstancePage(Plan.Evict.front());
+        if (!Plan.Admit.empty()) return AdmitInstancePage(Plan.Admit.front());
+        return EInstancePageResult::Unchanged;
+    }
+
     void Renderer::NotifyGIRegionChanged(const Vec3& _Min, const Vec3& _Max,
                                          EGIRegionChange _Change) {
         DDGI.InvalidateRegion(_Min, _Max, _Change);

@@ -338,6 +338,8 @@ namespace Smile {
         // editor operations, these run at a submission boundary.
         EInstancePageResult AdmitInstancePage(u64 Page);
         EInstancePageResult EvictInstancePage(u64 Page);
+        // Apply one transition on the same explicit submission boundary as scene edits.
+        EInstancePageResult ApplyCameraInstancePage();
 
         // Invalida apenas a regiao afetada do DDGI. Em mudancas espaciais, informe os bounds
         // antigo e novo; mudancas de energia tambem exigem MarkSceneContentDirty().

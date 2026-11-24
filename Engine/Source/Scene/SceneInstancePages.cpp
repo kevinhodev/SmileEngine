@@ -22,6 +22,136 @@ namespace Smile {
         }
     }
 
+    std::optional<FSceneInstancePages::FCell> FSceneInstancePages::CellFor(const Vec3& World) const {
+        const double Size = CameraPolicy_.CellSize;
+        const double X = std::floor(static_cast<double>(World.X) / Size);
+        const double Y = std::floor(static_cast<double>(World.Y) / Size);
+        const double Z = std::floor(static_cast<double>(World.Z) / Size);
+        const auto Fits = [](double Axis) {
+            return Axis >= std::numeric_limits<i32>::min() && Axis <= std::numeric_limits<i32>::max();
+        };
+        if (!Fits(X) || !Fits(Y) || !Fits(Z)) return std::nullopt;
+        return FCell{static_cast<i32>(X), static_cast<i32>(Y), static_cast<i32>(Z)};
+    }
+
+    bool FSceneInstancePages::SetCameraPolicy(FInstancePageCameraPolicy Policy) {
+        // A bounded cube of at most 17^3 cell lookups, even for an empty world.
+        if (!std::isfinite(Policy.CellSize) || Policy.CellSize <= 0 ||
+            Policy.LoadRadius > Policy.KeepRadius || Policy.KeepRadius > 8 ||
+            (!CameraCells_.empty() && Policy.CellSize != CameraPolicy_.CellSize)) return false;
+        if (Policy != CameraPolicy_) {
+            CameraPolicy_ = Policy;
+            InvalidateCameraPlan();
+        }
+        return true;
+    }
+
+    bool FSceneInstancePages::RegisterSpatial(u64 Page, u64 Prototype, std::vector<FTransform> Transforms) {
+        if (Transforms.empty() || Pages_.contains(Page)) return false;
+        const auto Cell = CellFor(Transforms.front().Position);
+        if (!Cell || std::any_of(Transforms.begin(), Transforms.end(), [&](const FTransform& T) {
+            return CellFor(T.Position) != Cell;
+        })) return false;
+
+        auto [Bucket, Added] = CameraCells_.try_emplace(*Cell);
+        auto& Members = Bucket->second;
+        try {
+            if (Members.size() == Members.capacity())
+                Members.reserve(std::max<size_t>(1, Members.capacity() * 2));
+            if (!Register(Page, Prototype, std::move(Transforms))) {
+                if (Added) CameraCells_.erase(Bucket);
+                return false;
+            }
+        } catch (...) {
+            if (Added) CameraCells_.erase(Bucket);
+            throw;
+        }
+        Pages_.find(Page)->second.Cell = Cell;
+        Members.push_back(Page);
+        ++CameraRevision_;
+        return true;
+    }
+
+    const FInstancePageCameraPlan& FSceneInstancePages::PlanForCamera(const FScene& Scene, const Vec3& World) {
+        if (!CameraPolicy_.Enabled) return CameraPlan_;
+        const auto Cell = CellFor(World);
+        if (!Cell) {
+            InvalidateCameraPlan();
+            return CameraPlan_;
+        }
+        if (CameraPlan_.Valid && PlannedCell_ == *Cell && PlannedRevision_ == CameraRevision_ &&
+            PlannedStructure_ == Scene.StructureVersion()) return CameraPlan_;
+
+        FInstancePageCameraPlan Plan;
+        Plan.Valid = true;
+        struct FChoice {
+            u64 Page;
+            u32 Instances;
+            u32 DistanceSquared;
+            bool Resident;
+        };
+        std::vector<FChoice> Choices;
+        const i64 Keep = CameraPolicy_.KeepRadius;
+        const i64 Load = CameraPolicy_.LoadRadius;
+        constexpr i64 Min = std::numeric_limits<i32>::min();
+        constexpr i64 Max = std::numeric_limits<i32>::max();
+        for (i64 Z = std::max(Min, Cell->Z - Keep); Z <= std::min(Max, Cell->Z + Keep); ++Z) {
+            for (i64 Y = std::max(Min, Cell->Y - Keep); Y <= std::min(Max, Cell->Y + Keep); ++Y) {
+                for (i64 X = std::max(Min, Cell->X - Keep); X <= std::min(Max, Cell->X + Keep); ++X) {
+                    ++Plan.CellsVisited;
+                    const auto Bucket = CameraCells_.find({static_cast<i32>(X), static_cast<i32>(Y), static_cast<i32>(Z)});
+                    if (Bucket == CameraCells_.end()) continue;
+                    const i64 Dx = X - Cell->X, Dy = Y - Cell->Y, Dz = Z - Cell->Z;
+                    const bool Near = std::max({std::abs(Dx), std::abs(Dy), std::abs(Dz)}) <= Load;
+                    const u32 Distance = static_cast<u32>(Dx * Dx + Dy * Dy + Dz * Dz);
+                    for (u64 Id : Bucket->second) {
+                        ++Plan.PagesVisited;
+                        const auto& Entry = Pages_.find(Id)->second;
+                        const bool Resident = Entry.State == EState::Resident;
+                        if (!Resident) {
+                            if (!Near) continue;
+                            const auto* Prototype = Scene.FindRenderable(Entry.Prototype);
+                            if (!Prototype || Prototype->FromInstancePage) continue;
+                        }
+                        Choices.push_back({Id, static_cast<u32>(Entry.Transforms.size()), Distance, Resident});
+                    }
+                }
+            }
+        }
+        std::sort(Choices.begin(), Choices.end(), [](const FChoice& A, const FChoice& B) {
+            if (A.DistanceSquared != B.DistanceSquared) return A.DistanceSquared < B.DistanceSquared;
+            if (A.Resident != B.Resident) return A.Resident;
+            return A.Page < B.Page;
+        });
+
+        // Manual residents are pinned. Retiring pages still charge admission but
+        // are excluded here so the target describes what fits after fences pass.
+        u32 Pages = Stats_.Budget.Pages - (Stats_.ResidentPages - static_cast<u32>(CameraResidents_.size()));
+        u32 Instances = Stats_.Budget.Instances - (Stats_.ResidentInstances - CameraResidentInstances_);
+        std::vector<u64> KeepResidents;
+        for (const auto& Choice : Choices) {
+            if (Pages == 0) break;
+            if (Choice.Instances > Instances) continue;
+            --Pages;
+            Instances -= Choice.Instances;
+            if (Choice.Resident) KeepResidents.push_back(Choice.Page);
+            else Plan.Admit.push_back(Choice.Page);
+        }
+        std::sort(KeepResidents.begin(), KeepResidents.end());
+        for (u64 Id : CameraResidents_) {
+            ++Plan.ResidentsVisited;
+            if (!std::binary_search(KeepResidents.begin(), KeepResidents.end(), Id))
+                Plan.Evict.push_back(Id);
+        }
+        std::sort(Plan.Evict.begin(), Plan.Evict.end());
+        CameraPlan_ = std::move(Plan);
+        PlannedCell_ = *Cell;
+        PlannedRevision_ = CameraRevision_;
+        PlannedStructure_ = Scene.StructureVersion();
+        ++Stats_.CameraPlansBuilt;
+        return CameraPlan_;
+    }
+
     bool FSceneInstancePages::Register(u64 Page, u64 Prototype, std::vector<FTransform> Transforms) {
         if (!Page || !Prototype || Transforms.empty() || Transforms.size() > std::numeric_limits<u32>::max())
             return false;
@@ -40,7 +170,10 @@ namespace Smile {
         if (static_cast<u64>(Stats_.ResidentPages) + Stats_.RetiringPages > Budget.Pages ||
             static_cast<u64>(Stats_.ResidentInstances) + Stats_.RetiringInstances > Budget.Instances)
             return false;
-        Stats_.Budget = Budget;
+        if (Stats_.Budget.Pages != Budget.Pages || Stats_.Budget.Instances != Budget.Instances) {
+            Stats_.Budget = Budget;
+            ++CameraRevision_;
+        }
         return true;
     }
 
@@ -86,10 +219,18 @@ namespace Smile {
         FInstancePageChange Bounds{ Batch.front().AABBMin, Batch.front().AABBMax };
         for (const auto& Object : Batch) Include(Bounds, Object);
         std::vector<u64> Ids(Count);
+        if (Entry.Cell && CameraResidents_.size() == CameraResidents_.capacity())
+            CameraResidents_.reserve(std::max<size_t>(1, CameraResidents_.capacity() * 2));
         if (!Scene.AppendPageRenderables(Batch, Ids)) return E::SceneCapacity;
 
         Entry.Residents = std::move(Ids);
         Entry.State = EState::Resident;
+        if (Entry.Cell) {
+            Entry.CameraResidentIndex = CameraResidents_.size();
+            CameraResidents_.push_back(Page);
+            CameraResidentInstances_ += Count;
+        }
+        ++CameraRevision_;
         ++Stats_.ResidentPages;
         Stats_.ResidentInstances += Count;
         Change = Bounds;
@@ -115,6 +256,14 @@ namespace Smile {
         Entry.Residents.swap(ReleasedIds);
         Entry.Required = Required;
         Entry.State = EState::Retiring;
+        if (Entry.Cell) {
+            const u64 Last = CameraResidents_.back();
+            CameraResidents_[Entry.CameraResidentIndex] = Last;
+            Pages_.find(Last)->second.CameraResidentIndex = Entry.CameraResidentIndex;
+            CameraResidents_.pop_back();
+            CameraResidentInstances_ -= Count;
+        }
+        ++CameraRevision_;
         Retiring_.push_back(Page);
         --Stats_.ResidentPages;
         Stats_.ResidentInstances -= Count;
