@@ -83,6 +83,7 @@ namespace Smile {
 
         // Batch preparation. After a successful reserve, Count allocations can
         // complete without growing either storage or the configured slot limit.
+        u64 CapacityAfterAllocating(u32 Count) const;
         bool ReserveAllocations(u32 Count);
         void ReserveRetirements(u32 Count);
 

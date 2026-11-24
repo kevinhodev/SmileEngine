@@ -2114,8 +2114,25 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > ignorar páginas manuais no orçamento fez o teste reprovar.
 > Release completo 76/76 e Debug focado 3/3.
 >
-> Publicação automática sem drenos, I/O assíncrono de geometria e orçamento
-> em bytes seguem abertos.
+> **2026-11-24 — publicação automática em capacidade existente.** A política
+> da câmera pode aplicar uma retirada ou admissão por frame antes de abrir a
+> command list. É opt-in. A retirada tem prioridade e o crédito continua
+> reservado até a coleta. A captura determinística suspende essas trocas.
+>
+> A transição só segue se couber nas estruturas atuais e preservar a lista de
+> tarefas emissivas e seus índices. A retirada também preserva ao menos uma
+> instância RT quando há uma TLAS construída. Os casos que exigem reconstrução
+> ficam disponíveis pela aplicação explícita. Com `InstanceGeo` publicado,
+> ambas as filas precisam ter concluído as leituras anteriores antes da
+> reescrita. Se houver leitor em voo, o frame segue com a residência atual.
+>
+> O teste do renderer verifica a recusa por capacidade, a pendência por cada
+> fila, a aplicação sem novo sinal de fence e o teleporte em dois frames,
+> incluindo a nova geração no buffer de candidatos lido da GPU.
+>
+> Publicar com leitores de RT em voo ainda exige versionar o snapshot.
+> Enquanto ele for único, GPU continuamente ocupada pode adiar a troca.
+> I/O assíncrono de geometria e orçamento em bytes seguem abertos.
 
 ### Objetivo
 

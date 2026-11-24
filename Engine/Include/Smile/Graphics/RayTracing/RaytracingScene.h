@@ -160,8 +160,9 @@ namespace Smile {
         Vec3                                   TlasOrigin_{};
 
         // Snapshot InstanceGeo (ver os acessores acima). Upload heap sem versao por frame: o
-        // conteudo muda raramente e sempre com a GPU drenada pelo chamador.
+        // conteudo so e reescrito quando as filas terminaram de ler o snapshot.
         Microsoft::WRL::ComPtr<ID3D12Resource> InstanceGeoBuf;
+        u8*                                    MappedInstanceGeo = nullptr;
         u32                                    InstanceGeoCount    = 0; // capacidade, nao a cena
         u32                                    InstanceGeoSRVSlot_ = 0xFFFFFFFFu;
         // Um BLAS reconstruido fora do pool pelo EnsureBlasFor, com tudo o que precisa viver junto

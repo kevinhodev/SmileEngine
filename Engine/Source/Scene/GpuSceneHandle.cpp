@@ -34,10 +34,15 @@ namespace Smile {
         return FGpuSceneHandle{ Slot, Entry.Generation };
     }
 
-    bool FGpuSceneSlots::ReserveAllocations(u32 Count) {
+    u64 FGpuSceneSlots::CapacityAfterAllocating(u32 Count) const {
         const size_t Fresh = Count > FreeList.size() ? Count - FreeList.size() : 0;
-        if (Slots.size() + Fresh > MaxSlots) return false;
-        const size_t Needed = Slots.size() + Fresh;
+        return static_cast<u64>(Slots.size()) + Fresh;
+    }
+
+    bool FGpuSceneSlots::ReserveAllocations(u32 Count) {
+        const u64 Projected = CapacityAfterAllocating(Count);
+        if (Projected > MaxSlots) return false;
+        const size_t Needed = static_cast<size_t>(Projected);
         if (Needed > Slots.capacity())
             Slots.reserve(std::min<size_t>(MaxSlots, std::max(Needed, Slots.capacity() * 2)));
         return true;

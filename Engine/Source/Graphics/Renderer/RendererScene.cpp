@@ -765,14 +765,83 @@ namespace Smile {
         return EInstancePageResult::Unchanged;
     }
 
+    EInstancePageResult Renderer::LastCameraInstancePageResult() const {
+        return SceneState->LastCameraPageResult;
+    }
+
+    EInstancePageResult Renderer::TryPublishCameraInstancePage(const FInstancePageCameraPlan& Plan,
+                                                               const FGpuFenceSet& Completed) {
+        using Result = EInstancePageResult;
+        if (Plan.Evict.empty() && Plan.Admit.empty()) return Result::Unchanged;
+        if (CaptureState->Session.Busy() || CaptureState->Session.HasPendingRestore())
+            return Result::Unchanged;
+
+        auto& Scene = SceneState->Scene;
+        const auto& Pages = Scene.InstancePages();
+        const auto& Slots = Scene.GpuSlots();
+        const bool Evict = !Plan.Evict.empty();
+        const u64 Page = Evict ? Plan.Evict.front() : Plan.Admit.front();
+        u64 Count = Scene.Renderables().size();
+        u64 SlotCapacity = Slots.Capacity();
+
+        if (Evict) {
+            const auto Residents = Pages.ResidentIds(Page);
+            if (Residents.empty()) return Result::InvalidResident;
+            for (const u64 Id : Residents) {
+                const int Index = Scene.IndexOfRenderable(Id);
+                if (Index < 0) return Result::InvalidResident;
+                // Removing before a published light would change that task's InstanceGeo index.
+                if (!MeshLights.CanEraseFromSceneIndex(static_cast<u32>(Index)))
+                    return Result::RequiresExplicitPublication;
+            }
+            Count -= Residents.size();
+            if (RaytracingScene.IsBuilt()) {
+                // RecordTlasRebuild cannot replace a built TLAS with an empty one.
+                // Residents are assigned in increasing object ID order on admission.
+                const bool HasSurvivor = std::ranges::any_of(Scene.Renderables(), [&](const FRenderable& R) {
+                    return Slots.IsAlive(R.RaytracingHandle()) &&
+                           !std::binary_search(Residents.begin(), Residents.end(), R.Id);
+                });
+                if (!HasSurvivor) return Result::RequiresExplicitPublication;
+            }
+        } else {
+            const auto Source = Pages.Source(Page);
+            if (!Source) return Result::UnknownPage;
+            const auto* Prototype = Scene.FindRenderable(Source->Prototype);
+            if (!Prototype || Prototype->FromInstancePage) return Result::MissingPrototype;
+            // Appending is index-stable, but adding a light would require new MeshLights storage.
+            if (FMeshLights::TracksRenderable(*Prototype)) return Result::RequiresExplicitPublication;
+            Count += Source->Instances;
+            SlotCapacity = Slots.CapacityAfterAllocating(Source->Instances);
+        }
+
+        if (SceneStructureNeedsResize(Count, SlotCapacity))
+            return Result::RequiresExplicitPublication;
+
+        const FGpuFenceSet Required = CurrentFenceSet();
+        // InstanceGeo is a single mapped buffer used by both queues. A busy frame
+        // leaves the request pending, so it cannot turn a page transition into a drain.
+        if (RaytracingScene.InstanceGeoCapacity() > 0 && !Completed.Covers(Required))
+            return Result::WaitingForGpuReaders;
+
+        FInstancePageChange Change;
+        const auto Applied = Evict ? Scene.EvictInstancePage(Page, Required, Change)
+                                  : Scene.AdmitInstancePage(Page, Change);
+        if (Applied != Result::Applied) return Applied;
+
+        RaytracingScene.RefreshInstanceGeo(Scene, MaterialTable, MeshTable);
+        MeshLights.Survey(Scene);
+        InvalidateSceneStructureRegion(&Change.Minimum, &Change.Maximum);
+        Settings().NotifySceneStructureChanged();
+        return Result::Applied;
+    }
+
     void Renderer::NotifyGIRegionChanged(const Vec3& _Min, const Vec3& _Max,
                                          EGIRegionChange _Change) {
         DDGI.InvalidateRegion(_Min, _Max, _Change);
     }
 
-    void Renderer::OnSceneStructureChanged(const Vec3* _ChangedMin, const Vec3* _ChangedMax) {
-        const u32 Count = static_cast<u32>(SceneState->Scene.Renderables().size());
-
+    void Renderer::InvalidateSceneStructureRegion(const Vec3* _ChangedMin, const Vec3* _ChangedMax) {
         // Regiao que o GI precisa reavaliar. Invalidacao ESPACIAL, no lugar de derrubar o atlas
         // inteiro: o dominio SceneStructure nao carrega mais DDGIAtlas justamente por isto.
         // Geometria por definicao: quem chega aqui criou, removeu ou trocou um renderavel.
@@ -782,28 +851,27 @@ namespace Smile {
         // Pick pendente e historicos de modelos sao por identidade capturada. Sobreviventes
         // preservam o historico mesmo com a cauda da lista deslocada.
         SceneState->Selection = SceneState->Scene.FindObject(SceneState->Selection.Id);
+    }
 
-        // Estruturas de GPU compartilham a folga de SceneCapacityFor; ao excede-la, todo o setup
-        // de cena precisa ser refeito porque TLAS, InstanceGeo e SRVs possuem capacidade fixa.
-        const bool NeedsResize = Count > MaxObjects
-                              || Count > HiZ.Capacity()
-                              || (RaytracingScene.IsBuilt() &&
-                                  Count > RaytracingScene.InstanceCapacity())
-                              || (TemporalMotion.InstanceCount() > 0 &&
-                                  Count > TemporalMotion.InstanceCount())
-                              || (RaytracingScene.InstanceGeoCapacity() > 0 &&
-                                  Count > RaytracingScene.InstanceGeoCapacity())
-                              // O remap temporal e indexado por SLOT, e o pool de slots cresce
-                              // por churn sem a contagem viva mudar: aposentar e realocar
-                              // mantendo 8 vivos leva o pool a 88 com o remap parado em 72, e
-                              // o Collect nao renumera os sobreviventes -- os 8 vivos ficam
-                              // SEM mapeamento e o dual motion morre calado ate a proxima
-                              // troca de cena. Nenhuma condicao acima pega isso, porque todas
-                              // olham a contagem de renderables.
-                               || SlotRemapNeedsGrowth(SceneState->Scene.GpuSlots().Capacity(),
-                                                       TemporalMotion.SlotCapacity())
-                               || InstanceTable.NeedsCapacity(SceneState->Scene.GpuSlots().Capacity());
+    bool Renderer::SceneStructureNeedsResize(u64 Count, u64 Slots) const {
+        // Instance counts and slot capacity can grow independently. Retiring and
+        // replacing objects without collection grows the slot-indexed tables.
+        return Count > MaxObjects
+            || Count > HiZ.Capacity()
+            || (RaytracingScene.IsBuilt() && Count > RaytracingScene.InstanceCapacity())
+            || (TemporalMotion.InstanceCount() > 0 && Count > TemporalMotion.InstanceCount())
+            || (RaytracingScene.InstanceGeoCapacity() > 0 && Count > RaytracingScene.InstanceGeoCapacity())
+            || Slots > InstanceTable.Capacity()
+            || SlotRemapNeedsGrowth(static_cast<u32>(Slots), TemporalMotion.SlotCapacity())
+            || InstanceTable.NeedsCapacity(static_cast<u32>(Slots));
+    }
 
+    void Renderer::OnSceneStructureChanged(const Vec3* _ChangedMin, const Vec3* _ChangedMax) {
+        const auto& Scene = SceneState->Scene;
+        const u32 Count = static_cast<u32>(Scene.Renderables().size());
+        InvalidateSceneStructureRegion(_ChangedMin, _ChangedMax);
+
+        const bool NeedsResize = SceneStructureNeedsResize(Count, Scene.GpuSlots().Capacity());
         if (NeedsResize) {
             if (Count > MaxObjects) {
                 MaxObjects = SceneCapacityFor(Count);

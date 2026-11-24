@@ -310,6 +310,25 @@ namespace Smile {
             R.Backend->DirectQueue.Flush();
             R.Backend->ComputeQueue.WaitIdle();
         }
+        static void SubmitComputeFence(Renderer& R) {
+            auto& Queue = R.Backend->ComputeQueue;
+            Queue.Begin();
+            Queue.SubmitAfter(nullptr, 0);
+        }
+        static bool HasPageSnapshot(const Renderer& R) {
+            return R.RaytracingScene.InstanceGeoCapacity() > 0;
+        }
+        static EInstancePageResult TryPublishCameraPage(Renderer& R, const FGpuFenceSet& Completed) {
+            const auto& Plan = R.GetScene().PlanInstancePages(R.SceneState->Camera.GetPosition());
+            return R.TryPublishCameraInstancePage(Plan, Completed);
+        }
+        static EInstancePageResult TryPublishCameraPageWithoutCapacity(Renderer& R) {
+            const u32 Saved = R.MaxObjects;
+            R.MaxObjects = R.GetSceneRenderableCount();
+            const auto Result = TryPublishCameraPage(R, R.CompletedFenceSet());
+            R.MaxObjects = Saved;
+            return Result;
+        }
         static void CollectCompletedSceneSlots(Renderer& R) {
             Drain(R);
             R.GetScene().GpuSlots().Collect(R.CompletedFenceSet());
@@ -1926,6 +1945,61 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(Pages.SetCameraPolicy({32, 0, 1, false}) &&
                         R.EvictInstancePage(42) == PageResult::Applied, "camera fixture must evict its final page");
             R.SetCameraPose(FirstCamera, -25, 0);
+            Frames(R,4);
+
+            Require(Pages.SetCameraPolicy({32, 0, 1, true, true}), "automatic page policy refused");
+            const u64 AutoStartFrame = R.GetFrameIndex();
+            FRendererIdentityTestAccess::SubmitComputeFence(R);
+            FRendererIdentityTestAccess::Drain(R);
+            const FGpuFenceSet Submitted = R.CurrentFenceSet();
+            const FGpuFenceSet Completed = R.CompletedFenceSet();
+            Require(Submitted.Direct && Submitted.AsyncCompute && Completed.Covers(Submitted),
+                    "automatic page fixture needs a completed fence from each queue");
+            if (FRendererIdentityTestAccess::HasPageSnapshot(R)) {
+                // Both queues are idle in fact. Only the supplied fence observation is stale.
+                Require(FRendererIdentityTestAccess::TryPublishCameraPage(
+                            R, {Submitted.Direct - 1, Completed.AsyncCompute}) == PageResult::WaitingForGpuReaders &&
+                        FRendererIdentityTestAccess::TryPublishCameraPage(
+                            R, {Completed.Direct, Submitted.AsyncCompute - 1}) == PageResult::WaitingForGpuReaders,
+                        "either outstanding reader must defer publication of the shared RT snapshot");
+            }
+            Require(FRendererIdentityTestAccess::TryPublishCameraPageWithoutCapacity(R) ==
+                        PageResult::RequiresExplicitPublication &&
+                    Pages.ResidentIds(41).empty() && R.CurrentFenceSet().Direct == Submitted.Direct &&
+                    R.CurrentFenceSet().AsyncCompute == Submitted.AsyncCompute,
+                    "deferred page work must leave residency unchanged and never submit a drain");
+
+            Require(FRendererIdentityTestAccess::TryPublishCameraPage(R, Completed) == PageResult::Applied &&
+                        R.CurrentFenceSet().Direct == Submitted.Direct &&
+                        R.CurrentFenceSet().AsyncCompute == Submitted.AsyncCompute,
+                    "a supported automatic transition must apply without signaling either queue");
+            const auto AutoFirstHandle = Scene.FindRenderable(Pages.ResidentIds(41).front())->GpuHandle;
+            Frames(R,1);
+            Require(HasSpatialHandle(AutoFirstHandle) &&
+                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "automatic admission must reach the actual GPU candidate buffer");
+
+            R.SetCameraPose(NextCamera, -25, 0);
+            FRendererIdentityTestAccess::Drain(R);
+            Frames(R,1);
+            Require(R.LastCameraInstancePageResult() == PageResult::Applied &&
+                        Pages.ResidentIds(41).empty() && Pages.ResidentIds(42).empty() &&
+                        Pages.Stats().RetiringInstances == 1 && !HasSpatialHandle(AutoFirstHandle),
+                    "the frame must automatically evict first and hold the retiring credit");
+            FRendererIdentityTestAccess::Drain(R);
+            Frames(R,1);
+            Require(R.LastCameraInstancePageResult() == PageResult::Applied &&
+                        Pages.ResidentIds(42).size() == 1u && R.GetFrameIndex() == AutoStartFrame + 3,
+                    "a later frame must collect and automatically admit the destination");
+            const auto AutoNextHandle = Scene.FindRenderable(Pages.ResidentIds(42).front())->GpuHandle;
+            Require(AutoNextHandle.Slot == AutoFirstHandle.Slot &&
+                        AutoNextHandle.Generation != AutoFirstHandle.Generation &&
+                        HasSpatialHandle(AutoNextHandle) && !HasSpatialHandle(AutoFirstHandle) &&
+                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
+                    "automatic teleport must publish the recycled slot with its new generation");
+            Require(Pages.SetCameraPolicy({32, 0, 1, false}) &&
+                        R.EvictInstancePage(42) == PageResult::Applied,
+                    "automatic camera fixture must clear its destination page");
             Frames(R,4);
             Settings.SetSpatialMainView(false);
             Settings.SetGpuIndirectMainView(false); Settings.SetGpuCulling(false);

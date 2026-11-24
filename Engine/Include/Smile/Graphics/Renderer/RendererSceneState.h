@@ -72,6 +72,7 @@ namespace Smile {
         FCamera Camera;
         FScene  Scene;
         FDrawListCache DrawLists;
+        EInstancePageResult LastCameraPageResult = EInstancePageResult::Unchanged;
 
         // O Id sobrevive a mudancas nas listas; o indice e apenas o cache do frame atual.
         FSceneObjectRef Selection;

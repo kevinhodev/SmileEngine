@@ -177,6 +177,12 @@ namespace Smile {
         return true;
     }
 
+    std::optional<FInstancePageSource> FSceneInstancePages::Source(u64 Page) const {
+        const auto It = Pages_.find(Page);
+        if (It == Pages_.end()) return std::nullopt;
+        return FInstancePageSource{It->second.Prototype, static_cast<u32>(It->second.Transforms.size())};
+    }
+
     std::span<const u64> FSceneInstancePages::ResidentIds(u64 Page) const {
         const auto It = Pages_.find(Page);
         return It != Pages_.end() ? std::span<const u64>(It->second.Residents) : std::span<const u64>{};

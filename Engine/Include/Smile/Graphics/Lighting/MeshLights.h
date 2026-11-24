@@ -10,6 +10,7 @@
 
 namespace Smile {
     class FScene;
+    struct FRenderable;
     class FTextureSRVHeap;
 
     // Espelham MeshLightCommon.hlsli. Os static_assert abaixo sao a unica coisa que impede um
@@ -159,6 +160,10 @@ namespace Smile {
         enum class ETransformRefresh : u8 { Applied, Unchanged, Busy, SetChanged };
         ETransformRefresh RefreshTransforms(const FScene& Scene);
 
+        static bool TracksRenderable(const FRenderable& Renderable);
+        bool CanEraseFromSceneIndex(u32 Index) const {
+            return CpuTasks.empty() || CpuTasks.back().InstanceIndex < Index;
+        }
         bool IsReady()          const { return Ready; }
         // O buffer que o Pass A e o Pass B AMOSTRAM. E sempre a copia compacta em VRAM: quando a
         // compactacao esta desligada ela recebe os mesmos N triangulos do original, entao o

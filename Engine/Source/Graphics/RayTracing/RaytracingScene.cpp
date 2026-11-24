@@ -72,6 +72,8 @@ namespace Smile {
             _SRVHeap.Free(InstanceGeoSRVSlot_, 1);
             InstanceGeoSRVSlot_ = kInvalidSlot;
         }
+        if (MappedInstanceGeo) InstanceGeoBuf->Unmap(0, nullptr);
+        MappedInstanceGeo = nullptr;
         InstanceGeoBuf.Reset();
         InstanceGeoCount = 0;
         BlasPool.Reset();
@@ -558,14 +560,10 @@ namespace Smile {
     void FRaytracingScene::RefreshInstanceGeo(const FScene& _Scene,
                                               const FGpuMaterialTable& _Materials,
                                               const FGpuMeshTable& _Meshes) {
-        if (!InstanceGeoBuf || InstanceGeoCount == 0) return;
+        if (!MappedInstanceGeo) return;
         const u32 Count = std::min(InstanceGeoCount,
                                    static_cast<u32>(_Scene.Renderables().size()));
-        u8*         Mapped = nullptr;
-        D3D12_RANGE NoRead{ 0, 0 };
-        if (FAILED(InstanceGeoBuf->Map(0, &NoRead, reinterpret_cast<void**>(&Mapped)))) return;
-        FillInstanceGeo(_Scene, _Materials, _Meshes, Mapped, Count);
-        InstanceGeoBuf->Unmap(0, nullptr);
+        FillInstanceGeo(_Scene, _Materials, _Meshes, MappedInstanceGeo, Count);
     }
 
     bool FRaytracingScene::RecordTlasRebuild(ID3D12GraphicsCommandList4* _CL, const FScene& _Scene,
@@ -958,11 +956,11 @@ namespace Smile {
             Dev5, static_cast<UINT64>(GeoCapacity) * sizeof(FRTInstanceGeo), 1,
             /*ForConstantBuffer*/ false);
         InstanceGeoBuf   = GeoUpload.Resource;
+        MappedInstanceGeo = GeoUpload.Mapped;
         InstanceGeoCount = GeoCapacity;
         FillInstanceGeo(_Scene, _Materials, _Meshes, GeoUpload.Mapped, NumRenderables);
         std::memset(GeoUpload.Mapped + static_cast<size_t>(NumRenderables) * sizeof(FRTInstanceGeo),
                     0, static_cast<size_t>(GeoCapacity - NumRenderables) * sizeof(FRTInstanceGeo));
-        InstanceGeoBuf->Unmap(0, nullptr);
 
         InstanceGeoSRVSlot_ = _SRVHeap.Allocate(1);
         D3D12_SHADER_RESOURCE_VIEW_DESC GeoBufSrv{};

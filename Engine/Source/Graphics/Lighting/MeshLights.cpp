@@ -275,6 +275,10 @@ namespace Smile {
         Dirty        = false;
     }
 
+    bool FMeshLights::TracksRenderable(const FRenderable& R) {
+        return R.Mesh && R.Mesh->IsValid() && R.Visible && R.Material && IsEmissiveForRT(*R.Material);
+    }
+
     void FMeshLights::SetupForScene(ID3D12Device* _Device, FTextureSRVHeap& _SRVHeap,
                                     const FScene& _Scene, u32 _InstanceSlot) {
         Release(_SRVHeap);
@@ -290,8 +294,7 @@ namespace Smile {
         const std::vector<FRenderable>& List = _Scene.Renderables();
         for (u32 i = 0; i < static_cast<u32>(List.size()); ++i) {
             const FRenderable& R = List[i];
-            if (!R.Mesh || !R.Mesh->IsValid() || !R.Visible || !R.Material) continue;
-            if (!IsEmissiveForRT(*R.Material)) continue;
+            if (!TracksRenderable(R)) continue;
 
             FMeshLightTaskGPU T{};
             T.InstanceIndex = i;
@@ -449,8 +452,7 @@ namespace Smile {
         bool Changed = false;
         for (u32 i = 0; i < static_cast<u32>(List.size()); ++i) {
             const FRenderable& R = List[i];
-            if (!R.Mesh || !R.Mesh->IsValid() || !R.Visible || !R.Material) continue;
-            if (!IsEmissiveForRT(*R.Material)) continue;
+            if (!TracksRenderable(R)) continue;
             if (Slot >= NumTasks || CpuTasks[Slot].InstanceIndex != i)
                 return ETransformRefresh::SetChanged;
 

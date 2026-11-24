@@ -173,6 +173,7 @@ namespace Smile {
         u32 LoadRadius = 1;
         u32 KeepRadius = 2;
         bool Enabled = false;
+        bool AutomaticPublication = false;
         bool operator==(const FInstancePageCameraPolicy&) const = default;
     };
 
@@ -202,7 +203,13 @@ namespace Smile {
 
     enum class EInstancePageResult : u8 {
         Applied, Unchanged, UnknownPage, MissingPrototype, OverBudget,
-        WaitingForFences, SceneCapacity, InvalidResident, SceneUnavailable
+        WaitingForFences, SceneCapacity, InvalidResident, SceneUnavailable,
+        WaitingForGpuReaders, RequiresExplicitPublication
+    };
+
+    struct FInstancePageSource {
+        u64 Prototype;
+        u32 Instances;
     };
 
     struct FInstancePageChange {
@@ -220,6 +227,8 @@ namespace Smile {
         // registered pages stay under manual control and still charge the budget.
         bool RegisterSpatial(u64 Page, u64 Prototype, std::vector<FTransform> Transforms);
         const FInstancePageCameraPlan& CameraPlan() const { return CameraPlan_; }
+        bool AutomaticallyPublishes() const { return CameraPolicy_.Enabled && CameraPolicy_.AutomaticPublication; }
+        std::optional<FInstancePageSource> Source(u64 Page) const;
         FInstancePageStats Stats() const { return Stats_; }
         std::span<const u64> ResidentIds(u64 Page) const;
         void Collect(const FGpuFenceSet& Completed) noexcept;
