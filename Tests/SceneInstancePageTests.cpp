@@ -152,6 +152,9 @@ namespace {
             Require(Pages.SetBudget({1, 2}) && Pages.Register(1, Prototype, {At(1), At(2)}),
                     "allocation failure fixture could not register a page");
             if (Evict) Require(Scene.AdmitInstancePage(1, Change) == E::Applied, "eviction fixture must be resident");
+            // The initial full preparation has consumed the mailbox. Exercise
+            // the allocations needed for the next incremental delta as well.
+            Scene.ConsumeDirtyRenderableHints();
             const auto Before = Scene.StructureVersion();
             const auto Mutate = [&] {
                 return Evict ? Scene.EvictInstancePage(1, {5, 7}, Change) : Scene.AdmitInstancePage(1, Change);
@@ -164,6 +167,10 @@ namespace {
                 }
                 Require(Result == E::Applied && Allocation > 0,
                         "success must follow at least one exercised allocation failure");
+                Require(Scene.DirtyHintComplete() &&
+                            Scene.AddedPageRenderableIds().size() == (Evict ? 0u : 2u) &&
+                            Scene.RetiredPageSlots().size() == (Evict ? 2u : 0u),
+                        "successful page mutation must publish the complete delta");
                 std::cout << (Evict ? "eviction" : "admission") << " allocation failures exercised: " << Allocation << std::endl;
                 return;
             } catch (const std::bad_alloc&) {
@@ -173,6 +180,9 @@ namespace {
                             Pages.Stats().ResidentInstances == Residents && Pages.Stats().RetiringInstances == 0 &&
                             Pages.ResidentIds(1).size() == Residents && Scene.FindRenderable(Prototype),
                         "allocation failure must leave the whole scene and page ledger intact");
+                Require(Scene.DirtyHintComplete() && Scene.AddedPageRenderableIds().empty() &&
+                            Scene.RetiredPageSlots().empty(),
+                        "allocation failure must keep the delta empty");
                 if (!Evict)
                     Require(Scene.IndexOfRenderable(Prototype + 1) == -1 && Scene.IndexOfRenderable(Prototype + 2) == -1,
                             "a failed admission must remove prepared entries from the renderable index");

@@ -336,8 +336,11 @@ namespace Smile {
             Batch.size() > std::numeric_limits<u64>::max() - NextObjectId_ ||
             !GpuSlots_.ReserveAllocations(static_cast<u32>(Batch.size()))) return false;
 
-        // Prepare the index nodes and list before the first slot is claimed.
+        // Prepare the index nodes, list and delta before the first slot is claimed.
         // The appended objects and IDs stay private until commit.
+        if (DirtyHintComplete_ && AddedPageRenderableIds_.size() + Batch.size() > AddedPageRenderableIds_.capacity())
+            AddedPageRenderableIds_.reserve(std::max(AddedPageRenderableIds_.size() + Batch.size(),
+                                                    AddedPageRenderableIds_.capacity() * 2));
         RenderableIndexById_.reserve(FinalCount);
         size_t Prepared = 0;
         try {
@@ -360,8 +363,9 @@ namespace Smile {
             R.FromInstancePage = true;
             R.GpuHandle = GpuSlots_.Allocate();
             Ids[I] = R.Id;
+            if (DirtyHintComplete_) AddedPageRenderableIds_.push_back(R.Id);
         }
-        MarkRenderableStructureChanged();
+        BumpRenderableStructureVersions();
         return true;
     }
 
@@ -381,6 +385,9 @@ namespace Smile {
         const auto& First = RenderableList[Indices.front()];
         FInstancePageChange Bounds{ First.AABBMin, First.AABBMax };
         GpuSlots_.ReserveRetirements(static_cast<u32>(Indices.size()));
+        if (DirtyHintComplete_ && RetiredPageSlots_.size() + Indices.size() > RetiredPageSlots_.capacity())
+            RetiredPageSlots_.reserve(std::max(RetiredPageSlots_.size() + Indices.size(),
+                                              RetiredPageSlots_.capacity() * 2));
 
         size_t Next = 0;
         u32 Write = Indices.front();
@@ -389,6 +396,7 @@ namespace Smile {
             if (Next < Indices.size() && Read == Indices[Next]) {
                 Include(Bounds, R);
                 GpuSlots_.Retire(R.GpuHandle, Required);
+                if (DirtyHintComplete_) RetiredPageSlots_.push_back(R.GpuHandle.Slot);
                 RenderableIndexById_.erase(R.Id);
                 ++Next;
             } else {
@@ -398,7 +406,16 @@ namespace Smile {
             }
         }
         RenderableList.resize(Write);
-        MarkRenderableStructureChanged();
+        if (DirtyHintComplete_) {
+            size_t Kept = 0;
+            for (u32 Hint : DirtyRenderables_) {
+                const auto Position = std::lower_bound(Indices.begin(), Indices.end(), Hint);
+                if (Position == Indices.end() || *Position != Hint)
+                    DirtyRenderables_[Kept++] = Hint - static_cast<u32>(Position - Indices.begin());
+            }
+            DirtyRenderables_.resize(Kept);
+        }
+        BumpRenderableStructureVersions();
         Change = Bounds;
         return true;
     }

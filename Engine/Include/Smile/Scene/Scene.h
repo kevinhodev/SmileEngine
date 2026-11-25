@@ -438,14 +438,18 @@ namespace Smile {
         // que se esvazia na leitura, entao um segundo leitor roubaria os avisos do primeiro. Um
         // consumidor novo ganha caixa propria, nao esta.
         //
-        // Guarda o INDICE, e nao o slot: o produtor precisa do FRenderable para recompor a linha, e
-        // ir do slot ao renderavel exigiria um mapa que nao existe. O indice so vale enquanto a
-        // lista nao muda — e mudanca de lista bumpa StructureVersion_, que ja obriga varredura
-        // completa por conta propria.
+        // Edits use scene indices. Page compaction translates surviving indices
+        // and drops hints for deleted rows. Page additions use object IDs so
+        // several page mutations can compose before this mailbox is consumed.
+        // A removed row is keyed by slot because its object ID no longer resolves.
         bool DirtyHintComplete() const { return DirtyHintComplete_; }
         std::span<const u32> DirtyRenderableHints() const { return DirtyRenderables_; }
+        std::span<const u64> AddedPageRenderableIds() const { return AddedPageRenderableIds_; }
+        std::span<const u32> RetiredPageSlots() const { return RetiredPageSlots_; }
         void ConsumeDirtyRenderableHints() {
             DirtyRenderables_.clear();
+            AddedPageRenderableIds_.clear();
+            RetiredPageSlots_.clear();
             DirtyHintComplete_ = true;
         }
 
@@ -463,6 +467,7 @@ namespace Smile {
         bool RemovePageRenderables(std::span<const u64> Ids, const FGpuFenceSet& Required,
                                    FInstancePageChange& Change);
         void MarkRenderableStructureChanged();
+        void BumpRenderableStructureVersions();
         void RebuildRenderableIndex();
 
         // Teto da caixa de correio. Acima dele a dica deixa de valer a pena: varrer a cena uma vez
@@ -494,6 +499,8 @@ namespace Smile {
         // Comeca COMPLETA e vazia: uma cena recem-construida nao tem nada sujo. O primeiro
         // PrepareFrame varre assim mesmo, porque compara as versoes com ~0ull.
         std::vector<u32>                       DirtyRenderables_;
+        std::vector<u64>                       AddedPageRenderableIds_;
+        std::vector<u32>                       RetiredPageSlots_;
         bool                                   DirtyHintComplete_ = true;
         // UM contador para os dois tipos. Ver ESceneObject.
         u64                                    NextObjectId_      = 0;

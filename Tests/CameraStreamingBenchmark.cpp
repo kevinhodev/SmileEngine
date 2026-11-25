@@ -149,8 +149,12 @@ int wmain(int Argc, wchar_t** Argv) try {
         const auto G = R.CameraGeometryStreamingStats();
         const auto Result = R.LastCameraInstancePageResult();
         Require(C.SpatialMainViewActive, "benchmark fell back from the spatial main view");
-        if (Result == EInstancePageResult::Applied)
+        if (Result == EInstancePageResult::Applied) {
             Require(C.TlasRecordMs > 0.0, "a page publication needs a recorded TLAS rebuild");
+            Require(C.InstanceRowsScanned == FGpuSceneInstanceTable::kColumns * kPageSize &&
+                    C.InstanceRowsDirty == kPageSize,
+                    "the instance table must visit only the slots in the published page");
+        }
         Require(Pg.ResidentPages + Pg.RetiringPages <= kPageLimit &&
                 Pg.ResidentInstances + Pg.RetiringInstances <= kInstanceLimit &&
                 Scene.Renderables().size() == BaseCount + Pg.ResidentInstances &&

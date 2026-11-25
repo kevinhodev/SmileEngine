@@ -17,6 +17,8 @@
 // CopyBufferRegion. A list e gravada e NUNCA executada: o que esta sob teste e a contabilidade do
 // produtor, nao a copia. WARP basta.
 
+#include <algorithm>
+#include <array>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -104,6 +106,118 @@ namespace {
                   "a publicacao do frame e preparada e gravada");
         }
     };
+
+    void CheckPageDeltas(FRig& Rig) {
+        using E = EInstancePageResult;
+        constexpr u32 Columns = FGpuSceneInstanceTable::kColumns;
+        for (u32 I = 0; I < 2; ++I) Rig.Frame();
+        auto& Scene = Rig.Scene;
+        auto& Pages = Scene.InstancePages();
+        auto& Table = Rig.Instances;
+        Scene.GpuSlots().Collect({});
+        const u32 BaseCount = Table.LiveRows();
+        const u64 Prototype = Scene.Renderables().front().Id;
+        auto Register = [&](u64 Id, f32 X, u32 Count) {
+            std::vector<FTransform> Transforms(Count);
+            for (u32 I = 0; I < Count; ++I) Transforms[I].Position.X = X + I;
+            return Pages.Register(Id, Prototype, std::move(Transforms));
+        };
+        if (!Pages.SetBudget({4, 8}) || !Register(101, 40, 2) || !Register(102, 80, 2) ||
+            !Register(103, 160, 2) || !Register(104, 320, 1)) {
+            Check(false, "page delta fixture could not register");
+            return;
+        }
+        FInstancePageChange Change;
+        if (Scene.AdmitInstancePage(101, Change) != E::Applied ||
+            Scene.AdmitInstancePage(102, Change) != E::Applied) {
+            Check(false, "page delta fixture could not admit two pages before a frame");
+            return;
+        }
+        const std::array<u64, 2> FirstIds{Pages.ResidentIds(101)[0], Pages.ResidentIds(101)[1]};
+        const std::array<FGpuSceneHandle, 2> Removed{ Scene.FindRenderable(FirstIds[0])->GpuHandle,
+                                                       Scene.FindRenderable(FirstIds[1])->GpuHandle };
+        const u64 SurvivorId = Pages.ResidentIds(102).front();
+        const auto Survivor = Scene.FindRenderable(SurvivorId)->GpuHandle;
+        Rig.Frame();
+        CheckEq(Table.LiveRows(), BaseCount + 4, "two admissions extend the dense live list");
+        CheckEq(Table.LastRowsScanned(), 4 * Columns, "two admissions compare only the four new slots");
+
+        auto Move = [&](u64 Id, f32 Y) {
+            const auto Index = static_cast<u32>(Scene.IndexOfRenderable(Id));
+            auto& R = Scene.Renderables()[Index];
+            R.Transform.Position.Y = Y;
+            R.RefreshWorldBounds();
+            Scene.BumpTransformsVersion(Index);
+        };
+        Move(FirstIds[1], 5);
+        Rig.Frame(); // the retiring slot still has a pending temporal settle
+        Move(FirstIds[0], 7);
+        Move(SurvivorId, 9); // this index will shift when page 101 is compacted
+
+        const FGpuFenceSet Required{5, 7};
+        if (Scene.EvictInstancePage(101, Required, Change) != E::Applied) {
+            Check(false, "page delta fixture could not evict the preceding page");
+            return;
+        }
+        Table.PrepareFrame(Scene, Rig.Meshes, Rig.Materials);
+        Check(!Table.PrepareUpload(nullptr), "a denied recording keeps the page retirement pending");
+        CheckEq(Table.LiveRows(), BaseCount + 2, "prepared membership drops the old slots immediately");
+        FGpuSceneInstanceMeta OldMeta{};
+        Check(Table.MetaFor(Removed[1], OldMeta), "a denied recording keeps the old published occupant");
+
+        Scene.GpuSlots().Collect(Required);
+        Pages.Collect(Required);
+        if (Scene.AdmitInstancePage(103, Change) != E::Applied) {
+            Check(false, "replacement could not reuse both retired slots");
+            return;
+        }
+        Rig.Frame();
+        CheckEq(Table.LastRowsScanned(), 3 * Columns,
+                "retry with reuse compares two replaced slots and the shifted survivor");
+        CheckEq(Table.LiveRows(), BaseCount + 4, "replacement restores the live list without duplicates");
+
+        Mat44 Current{}, Previous{};
+        Check(Table.TransformsFor(Survivor, Current, Previous) &&
+              Current.M[3][1] == 9 && Previous.M[3][1] == 0,
+              "the shifted survivor publishes its pending edit against the last accepted transform");
+        for (u64 Id : Pages.ResidentIds(103)) {
+            const auto H = Scene.FindRenderable(Id)->GpuHandle;
+            const auto Old = std::ranges::find(Removed, H.Slot, &FGpuSceneHandle::Slot);
+            Check(Old != Removed.end() && H.Generation > Old->Generation && !Table.MetaFor(*Old, OldMeta),
+                  "replacement publishes the new generation at the recycled slot");
+            Check(Table.TransformsFor(H, Current, Previous) &&
+                  Current.M[3][0] == Previous.M[3][0],
+                  "replacement never settles or borrows the retired occupant's transform");
+            CheckEq(static_cast<u32>(std::ranges::count(Table.PreparedLiveSlots(), H.Slot)), 1,
+                    "each recycled slot occurs once in the dense live list");
+        }
+
+        Rig.Frame(); // settle the surviving movement
+        if (Scene.EvictInstancePage(102, Required, Change) != E::Applied) {
+            Check(false, "same-preparation replacement fixture could not evict");
+            return;
+        }
+        Scene.GpuSlots().Collect(Required);
+        Pages.Collect(Required);
+        if (Scene.AdmitInstancePage(101, Change) != E::Applied) {
+            Check(false, "same-preparation replacement fixture could not admit");
+            return;
+        }
+        Rig.Frame();
+        CheckEq(Table.LastRowsScanned(), 2 * Columns,
+                "retire and admit before one preparation compares the final occupant of each slot");
+        CheckEq(Table.LiveRows(), BaseCount + 4, "same-preparation replacement preserves the live count");
+        Check(!Table.MetaFor(Survivor, OldMeta), "same-preparation replacement rejects the retired generation");
+
+        if (Scene.AdmitInstancePage(104, Change) != E::Applied ||
+            Scene.EvictInstancePage(104, Required, Change) != E::Applied) {
+            Check(false, "transient page fixture could not enter and leave before preparation");
+            return;
+        }
+        Rig.Frame();
+        CheckEq(Table.LastRowsScanned(), 0u, "a page gone before preparation never creates rows");
+        CheckEq(Table.LiveRows(), BaseCount + 4, "the transient page leaves no prepared live slot");
+    }
 }
 
 int main() {
@@ -319,6 +433,8 @@ int main() {
         CheckEq(Rig.Instances.LastRowsScanned(), FGpuSceneInstanceTable::kColumns * Live,
                 "estourar o teto cai na varredura, que aqui e a cena inteira");
     }
+
+    CheckPageDeltas(Rig);
 
     if (Failures == 0) std::cout << "  OK\n";
     return Failures == 0 ? 0 : 1;

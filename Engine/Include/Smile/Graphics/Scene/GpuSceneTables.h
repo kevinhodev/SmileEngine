@@ -1036,6 +1036,9 @@ namespace Smile {
         std::vector<u32> PrevTransformChanged_;
         std::vector<u32> LiveSlots_;
         std::vector<u32> NextLiveSlots_;
+        // Dense list positions by stable slot. Removal swaps within LiveSlots_
+        // in O(1) so a page never shifts every later live slot.
+        std::vector<u32> LiveSlotPositions_;
         // Slots escritos ou limpos pelo PrepareFrame deste ciclo, ordenados e sem repeticao. E a
         // ponte entre produtor e diff: sem ela o diff teria de redescobrir por varredura o que o
         // produtor acabou de saber por construcao.

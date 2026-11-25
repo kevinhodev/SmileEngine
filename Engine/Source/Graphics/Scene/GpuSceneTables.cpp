@@ -618,6 +618,9 @@ namespace Smile {
             TransformRows_.assign(RowCapacity, {});
             PrevTransformRows_.assign(RowCapacity, {});
             SeenEpoch_.assign(RowCapacity, 0u);
+            LiveSlotPositions_.assign(RowCapacity, kInvalidSlot);
+            LiveSlots_.reserve(RowCapacity);
+            NextLiveSlots_.reserve(RowCapacity);
             DirtyMarks_.assign(RowCapacity, 0u);
         } catch (...) {
             Release(_SRVHeap);
@@ -681,6 +684,7 @@ namespace Smile {
         SettleSlots_.clear();
         NextSettleSlots_.clear();
         SeenEpoch_.clear();
+        LiveSlotPositions_.clear();
         DirtyMarks_.clear();
         PreparedStructureVersion_ = ~0ull;
         PreparedTransformVersion_ = ~0ull;
@@ -719,18 +723,18 @@ namespace Smile {
             TransformVersion == PreparedTransformVersion_ &&
             StaticCastersVersion == PreparedStaticCastersVersion_ && !NeedsSettle_) return;
 
-        // Varredura completa quando NAO da para confiar na caixa de correio da cena: primeira
-        // publicacao, mudanca de estrutura (indices se deslocam) ou alguem que bumpou sem dizer
-        // quem. Versao nova com caixa vazia tambem cai aqui — nao deveria acontecer, e o desfecho
-        // conservador custa uma varredura, nunca uma linha desatualizada.
-        const std::span<const u32> Hints = _Scene.DirtyRenderableHints();
-        const bool VersionsMoved = StructureVersion != PreparedStructureVersion_ ||
-                                   TransformVersion != PreparedTransformVersion_ ||
+        // Page mutations carry enough information to update slot-keyed rows
+        // even when their removal compacts the dense scene list.
+        const auto Hints = _Scene.DirtyRenderableHints();
+        const auto Added = _Scene.AddedPageRenderableIds();
+        const auto Retired = _Scene.RetiredPageSlots();
+        const bool StructureChanged = StructureVersion != PreparedStructureVersion_;
+        const bool HasPageDelta = !Added.empty() || !Retired.empty();
+        const bool VersionsMoved = StructureChanged || TransformVersion != PreparedTransformVersion_ ||
                                    StaticCastersVersion != PreparedStaticCastersVersion_;
-        const bool FullScan = PreparedStructureVersion_ == ~0ull ||
-                              StructureVersion != PreparedStructureVersion_ ||
-                              !_Scene.DirtyHintComplete() ||
-                              (VersionsMoved && Hints.empty());
+        const bool FullScan = PreparedStructureVersion_ == ~0ull || !_Scene.DirtyHintComplete() ||
+                              (StructureChanged && !HasPageDelta) ||
+                              (VersionsMoved && Hints.empty() && !HasPageDelta);
 
         if (++PrepareEpoch_ == 0) {
             std::fill(SeenEpoch_.begin(), SeenEpoch_.end(), 0u);
@@ -742,6 +746,13 @@ namespace Smile {
         // ciclo, o sort do fim tira a repeticao.
         if (!Dirty_) TouchedSlots_.clear();
         NextSettleSlots_.clear();
+        if (!FullScan && HasPageDelta) {
+            // Reserve before changing membership so a failed allocation cannot
+            // discard a retirement or split a replacement between preparations.
+            const size_t Written = Hints.size() + Added.size() + SettleSlots_.size();
+            TouchedSlots_.reserve(TouchedSlots_.size() + Written + Retired.size());
+            NextSettleSlots_.reserve(Written);
+        }
 
         // O previous de um ocupante e o current que a GPU TEM para ele: o da ultima publicacao
         // ACEITA, e nao o da ultima escrita. Uma publicacao recusada deixa `TransformRows_` a frente
@@ -812,9 +823,16 @@ namespace Smile {
             return Slot;
         };
 
+        auto ClearRow = [&](u32 Slot) {
+            MetaRows_[Slot] = {};
+            BoundsRows_[Slot] = {};
+            TransformRows_[Slot] = {};
+            PrevTransformRows_[Slot] = {};
+            TouchedSlots_.push_back(Slot);
+        };
+
         if (FullScan) {
             NextLiveSlots_.clear();
-            NextLiveSlots_.reserve(_Scene.Renderables().size());
             for (const FRenderable& R : _Scene.Renderables()) {
                 const u32 Slot = WriteRow(R);
                 if (Slot != FGpuSceneHandle::kInvalidSlot) NextLiveSlots_.push_back(Slot);
@@ -822,26 +840,40 @@ namespace Smile {
 
             // Limpa apenas quem estava vivo na imagem anterior. Nao varre a capacidade: remover um
             // objeto deve tocar a linha dele, nao um milhao de slots vazios.
-            for (u32 Slot : LiveSlots_) {
-                if (Slot >= SeenEpoch_.size() || SeenEpoch_[Slot] == Epoch) continue;
-                MetaRows_[Slot] = {};
-                BoundsRows_[Slot] = {};
-                TransformRows_[Slot] = {};
-                PrevTransformRows_[Slot] = {};
-                // O slot limpo tambem foi ESCRITO, e a linha zerada precisa chegar a GPU: sem ele
-                // no conjunto tocado, um objeto removido continuaria residente na tabela ate
-                // alguem reusar o slot.
-                TouchedSlots_.push_back(Slot);
-            }
+            for (u32 Slot : LiveSlots_)
+                if (SeenEpoch_[Slot] != Epoch) ClearRow(Slot);
+            for (u32 Slot : LiveSlots_) LiveSlotPositions_[Slot] = kInvalidSlot;
             LiveSlots_.swap(NextLiveSlots_);
-            LiveRows_ = static_cast<u32>(LiveSlots_.size());
+            for (u32 I = 0; I < LiveSlots_.size(); ++I) LiveSlotPositions_[LiveSlots_[I]] = I;
         } else {
-            // O conjunto vivo NAO mudou — estrutura igual e a condicao de estar neste ramo —,
-            // entao LiveSlots_ e LiveRows_ seguem validos sem ser refeitos.
+            // Retire first. A slot can be recycled before PrepareFrame, and an
+            // object added and removed in the same batch no longer resolves by ID.
+            for (u32 Slot : Retired) {
+                if (Slot >= LiveSlotPositions_.size()) continue;
+                const u32 Position = LiveSlotPositions_[Slot];
+                if (Position == kInvalidSlot) continue;
+                const u32 Last = LiveSlots_.back();
+                LiveSlots_[Position] = Last;
+                LiveSlotPositions_[Last] = Position;
+                LiveSlots_.pop_back();
+                LiveSlotPositions_[Slot] = kInvalidSlot;
+                ClearRow(Slot);
+            }
+            for (u64 Id : Added) {
+                const auto* Renderable = _Scene.FindRenderable(Id);
+                if (!Renderable) continue;
+                const u32 Slot = WriteRow(*Renderable);
+                if (Slot == kInvalidSlot || LiveSlotPositions_[Slot] != kInvalidSlot) continue;
+                LiveSlotPositions_[Slot] = static_cast<u32>(LiveSlots_.size());
+                LiveSlots_.push_back(Slot);
+            }
+
             const std::vector<FRenderable>& List = _Scene.Renderables();
             for (u32 Index : Hints)
                 if (Index < List.size()) WriteRow(List[Index]);
         }
+
+        LiveRows_ = static_cast<u32>(LiveSlots_.size());
 
         // Assentamento do previous transform. Um slot reescrito acima ja recebeu o previous certo;
         // os que sobraram so precisam alcancar o current PUBLICADO, e para isso nao ha o que
@@ -852,7 +884,8 @@ namespace Smile {
         // Igualar o previous as linhas escritas publicaria na nova tentativa um par parado, e a GPU
         // nunca veria o movimento.
         for (u32 Slot : SettleSlots_) {
-            if (Slot >= SeenEpoch_.size() || SeenEpoch_[Slot] == Epoch) continue;
+            if (Slot >= SeenEpoch_.size() || SeenEpoch_[Slot] == Epoch ||
+                LiveSlotPositions_[Slot] == kInvalidSlot) continue;
             const Mat44 Current = TransformRows_[Slot].Value;
             const Mat44 Previous = PublishedCurrent(Slot, MetaRows_[Slot].Generation, Current);
             PrevTransformRows_[Slot].Value = Previous;

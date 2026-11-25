@@ -173,11 +173,14 @@ namespace Smile {
     }
 
     void FScene::MarkRenderableStructureChanged() {
-        ++StructureVersion_;
-        // A compaction can move every index after an erased object. The hints
-        // address scene indices, so rebuild the producers' maps after a structural edit.
-        DirtyRenderables_.clear();
+        // Ordinary scene edits have no slot delta. The consumer rebuilds from the scene.
+        ConsumeDirtyRenderableHints();
         DirtyHintComplete_ = false;
+        BumpRenderableStructureVersions();
+    }
+
+    void FScene::BumpRenderableStructureVersions() {
+        ++StructureVersion_;
         ++StaticCastersVersion_;
         ++TransformsVersion_;
     }
@@ -293,9 +296,8 @@ namespace Smile {
         MeshLibrary.clear();
         LightList.clear();
         ++StructureVersion_;
-        // A dica de sujos guarda INDICE, e mudanca de estrutura desloca indices. Invalidar aqui e
-        // o que autoriza o produtor a confiar nela nos frames em que a lista nao muda.
-        DirtyRenderables_.clear();
+        // Invalidate both the same-index edit hints and the page deltas on reload.
+        ConsumeDirtyRenderableHints();
         DirtyHintComplete_ = false;
         // Objeto que nasce ou morre muda o CONTEUDO do mapa estatico, nao so o indice: o
         // shadow map cacheado precisa ser re-rasterizado. Ver StaticCastersVersion.

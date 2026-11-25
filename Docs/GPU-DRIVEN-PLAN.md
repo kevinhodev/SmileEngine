@@ -2281,11 +2281,33 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > BLAS e scratch foram 40.064 B, 64 KiB, 256 KiB, 256 KiB e 64 KiB.
 > A retirada final devolveu as reservas em nove frames.
 >
-> A promoção a padrão e o rollback seguem pendentes. O catálogo limita
-> o trabalho da câmera e da residência. Os frames de mudança de
-> estrutura ainda refazem a tabela de instâncias, a TLAS e a partição
-> CPU em escala de cena. O próximo gate precisa reduzir esse custo
-> proporcional à cena. Máscaras com OMM seguem pelo caminho de carga e
+> **2026-11-25 — publicação da tabela por delta de página.** A cena
+> entrega IDs das admissões e slots das retiradas ao produtor da tabela.
+> A compactação ajusta dicas de edição pendentes para os índices
+> sobreviventes. A tabela retira os slots primeiro, aplica as admissões
+> que ainda existem e mantém a lista densa de vivos por uma posição
+> inversa de 4 B por slot de capacidade. Uma retirada limpa as quatro
+> colunas. Um slot reciclado usa a geração nova e começa com previous
+> igual ao current. A recusa de upload conserva as linhas pendentes e o
+> shadow aceito. A carga inicial e edições sem delta usam a varredura.
+>
+> No mesmo benchmark, nas duas execuções de 1M, cada frame com publicação
+> comparou exatamente 1.024 linhas de coluna e alterou 256 slots. Antes
+> eram até 4.004.096 comparações. A preparação da tabela passou de
+> 187,43–188,03 ms para 0,062–0,088 ms de mediana. A mediana de parede
+> nos frames de troca caiu de 384,99–385,35 ms para 195,03–196,69 ms.
+> O teleporte continuou levando 20 frames e passou de 3,68–3,69 s para
+> 2,02–2,08 s. A retirada final devolveu as reservas em nove frames.
+>
+> Os testes cobrem uma edição cujo índice muda na compactação, recusa
+> de upload seguida de reuso e duas mudanças de página antes da mesma
+> preparação. O renderer confere geração e linha zerada no buffer GPU.
+> O benchmark exige as 1.024 comparações em toda publicação do fixture.
+>
+> A coleta e a gravação da TLAS continuam sendo o maior custo, em
+> 146,06–147,70 ms de CPU nos frames de troca. A partição CPU das listas
+> também continua proporcional à cena. A promoção a padrão e o rollback
+> seguem pendentes. Máscaras com OMM seguem pelo caminho de carga e
 > rebake existente.
 
 ### Catálogo de streaming v1

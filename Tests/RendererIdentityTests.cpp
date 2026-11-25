@@ -723,7 +723,18 @@ namespace Smile {
                   "teleport must wait for the cancelled read to return its charge");
             Gate->Release.release();
             const u64 BId = WaitPage(B);
-            const auto BAddress = Scene.FindRenderable(BId)->Mesh->VertexBufferGPUVA();
+            const auto& BObject = *Scene.FindRenderable(BId);
+            const auto BAddress = BObject.Mesh->VertexBufferGPUVA();
+            const auto BHandle = BObject.GpuHandle;
+            const auto ReadGeneration = [&](u32 Slot) {
+                const auto Words = ReadBufferWords(R, R.InstanceTable.MetaResource(), FGpuTableStorage::kShaderReadState);
+                const size_t Offset = static_cast<size_t>(Slot) * sizeof(FGpuSceneInstanceMeta) +
+                    offsetof(FGpuSceneInstanceMeta, Generation);
+                return Words.at(Offset / sizeof(u32));
+            };
+            Check(R.CpuStats().InstanceRowsScanned == FGpuSceneInstanceTable::kColumns &&
+                      ReadGeneration(BHandle.Slot) == BHandle.Generation,
+                  "page admission must compare one slot and publish its actual GPU generation");
             Check(Pages.ResidentIds(A).empty() &&
                       Trace(AtB) == static_cast<u32>(Scene.IndexOfRenderable(BId)) + 1u,
                   "the destination must appear in the actual TLAS without the cancelled page");
@@ -733,6 +744,11 @@ namespace Smile {
                   "the admitted page must own one uploaded mesh and a BLAS");
 
             R.SetCameraPose(AtC.Position, 0, 0);
+            Frame();
+            Check(Pages.ResidentIds(B).empty() &&
+                      R.CpuStats().InstanceRowsScanned == FGpuSceneInstanceTable::kColumns &&
+                      ReadGeneration(BHandle.Slot) == 0,
+                  "page retirement must compare one slot and clear it in the actual GPU table");
             const u64 CId = WaitPage(C);
             Check(Pages.ResidentIds(B).empty() &&
                       Scene.FindRenderable(CId)->Mesh->VertexBufferGPUVA() == BAddress &&
