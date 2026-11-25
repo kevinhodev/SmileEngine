@@ -28,7 +28,10 @@ namespace Smile {
         std::vector<FGpuPoolViews> Views(_Pools.size());
         for (size_t P = 0; P < _Pools.size(); ++P) {
             const FGpuGeometryPool& Pool = _Pools[P];
-            if (!Pool.Vertex) return GpuPoolViewsMissingResource;
+            // A reserved streaming slot has no commands until a row owns it.
+            // A malformed populated pool still fails the regular validation.
+            if (Pool.Vacant && !Pool.Vertex && !Pool.Index) continue;
+            if (Pool.Vacant || !Pool.Vertex) return GpuPoolViewsMissingResource;
             if (!Pool.Index) return GpuPoolViewsMissingResource;
             const D3D12_RESOURCE_DESC Vb = Pool.Vertex->GetDesc();
             const D3D12_RESOURCE_DESC Ib = Pool.Index->GetDesc();

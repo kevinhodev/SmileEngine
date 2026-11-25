@@ -61,6 +61,10 @@
 #include "Smile/Graphics/Resources/Material.h"
 #include "Smile/Graphics/Scene/GpuIndirectLayoutState.h"
 #include "Smile/Graphics/Scene/GpuSceneTables.h"
+#include "Smile/Graphics/Backend/D3D12/UploadQueue.h"
+#include "Smile/Graphics/Scene/GpuIndirectRecord.h"
+#include "Smile/Scene/CookedMeshGpuUploads.h"
+#include "Smile/Scene/SceneLoader.h"
 #include "Smile/Scene/Scene.h"
 
 using namespace Smile;
@@ -248,7 +252,7 @@ namespace {
         // Ids dos renderaveis, porque remover desloca os indices da cauda.
         u64 IdOpaco[3]{}, IdTroca[2]{}, IdMascarado = 0, IdOpacoB = 0;
 
-        void Construir() {
+        void Construir(u32 StreamedSlots = 0) {
             wrl::ComPtr<ID3D12Debug> Debug;
             if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&Debug)))) Debug->EnableDebugLayer();
             wrl::ComPtr<IDXGIFactory4> Factory;
@@ -299,11 +303,11 @@ namespace {
             IdMascarado = Add(&MalhaA, &Mascarado);
             IdOpacoB    = Add(&MalhaB, &Opaco);
 
-            Meshes.SetupForScene(Device.Get(), Heap, Scene);
+            Meshes.SetupForScene(Device.Get(), Heap, Scene, StreamedSlots);
             FMaterial* Lista[3]{ &Opaco, &Mascarado, &Troca };
             Materials.SetupForMaterials(Device.Get(), Heap, Lista);
             Instances.SetupForScene(Device.Get(), Heap, Scene);
-            if (!Instances.IsBuilt() || Meshes.GeometryPools().size() != 2u)
+            if (!Instances.IsBuilt() || Meshes.GeometryPools().size() != 2u + StreamedSlots)
                 throw std::runtime_error("as tabelas do aparelho nao foram construidas");
             Drenar("construcao");
         }
@@ -525,10 +529,129 @@ namespace {
             return _Pool < Regioes.size() ? Regioes[_Pool].Capacity : 0xFFFFFFFFu;
         }
     };
+
+    void TestStreamedRows() {
+        FRig G;
+        G.Construir(1);
+        G.Frame();
+        constexpr u32 StreamRow = 3;
+        constexpr u32 StreamPool = 2;
+        const auto Vacant = G.Meshes.PublishedRows()[StreamRow];
+        Check((Vacant.Flags & GpuMeshIndexCountUnusable) && G.Cap(StreamPool) == 0,
+              "streaming: reserved row refuses commands");
+        std::vector<FGpuPoolViews> Views;
+        CheckEq(GpuPoolViewsFor(G.Meshes.GeometryPools(), Views), GpuPoolViewsOk,
+                "streaming: vacant pool is an intentional hole in the indirect views");
+        Check(Views.size() == 3u && Views[StreamPool].Vertex.BufferLocation == 0,
+              "streaming: vacant pool has no vertex address");
+        const auto* Table = G.Meshes.Resource();
+        const u32 Srv = G.Meshes.Srv();
+        const auto Authored = G.Meshes.PublishedRows()[G.Meshes.RowOf(&G.MalhaA)];
+        const u32 HeapSlots = G.Heap.UsedSlots();
+
+        struct FTestUploadQueue : FUploadQueue { ~FTestUploadQueue() { Shutdown(); } } Copies;
+        Copies.Initialize(G.Device.Get());
+        FCookedMeshGpuUploads Uploads(*G.Device.Get(), Copies, {2ull << 20, 2ull << 20});
+        auto Upload = [&](u64 Ticket, FMesh Mesh, f32 MaxX) {
+            FCookedMeshPayload P;
+            BuildRTTriangles(Mesh.Vertices.data(), static_cast<u32>(Mesh.Vertices.size()),
+                             Mesh.Indices.data(), static_cast<u32>(Mesh.Indices.size()), Mesh.RTTriangles);
+            P.Mesh = std::move(Mesh);
+            P.Entry.VertexCount = static_cast<u32>(P.Mesh.Vertices.size());
+            P.Entry.IndexCount = static_cast<u32>(P.Mesh.Indices.size());
+            P.Entry.RTTriangleCount = static_cast<u32>(P.Mesh.RTTriangles.size());
+            P.Entry.AABBMax[0] = MaxX;
+            if (Uploads.TryQueue(Ticket, P) != ECookedMeshUpload::Submitted)
+                throw std::runtime_error("streaming fixture COPY refused");
+        };
+        Upload(1, FMesh::CreateCube(), 1.0f);
+        Upload(2, FMesh::CreatePlane(), 2.0f);
+        Copies.WaitIdle();
+        Uploads.Collect({});
+        const auto* A = Uploads.Ready(1);
+        const auto* B = Uploads.Ready(2);
+        if (!A || !B) throw std::runtime_error("streaming fixture needs two completed GPU uploads");
+
+        const auto Register = [&](const FCookedMeshGpuPayload& P) {
+            return G.Meshes.TryRegisterStreamedMesh(G.Device.Get(), G.Heap, P);
+        };
+        auto* List = G.List[G.ProximoSlot].Get();
+        Check(G.Meshes.PrepareUpload(List), "streaming: stable table can prepare");
+        Check(Register(*A) && !G.Meshes.IsPreparedFor(List), "streaming: registration invalidates stale prepare");
+        CheckEq(G.Meshes.RowOf(&A->Mesh), StreamRow, "streaming: first runtime row follows authored rows");
+        Check(Register(*A) && !Register(*B), "streaming: duplicate is idempotent and full reserve refuses");
+        CheckEq(G.Meshes.RowOf(&B->Mesh), 0u, "streaming: refused mesh has no row");
+        Check(G.Meshes.PublishedRows()[StreamRow] == Vacant, "streaming: registration has yet to publish");
+        const u32 GeometrySlot = G.Meshes.GeometrySlotOf(&A->Mesh);
+        Check(GeometrySlot != Authored.VertexSrv, "streaming: authored and runtime descriptors are disjoint");
+
+        FRenderable Resident;
+        // FRenderable stores a mutable pointer. The fixture borrows the upload
+        // owner's live object for read-only rendering.
+        Resident.Mesh = const_cast<FGpuMesh*>(&A->Mesh);
+        Resident.Material = &G.Opaco;
+        Resident.RefreshWorldBounds();
+        const auto& NewResident = G.Scene.AddRenderable(Resident);
+        const u64 ResidentId = NewResident.Id;
+        const auto Handle = NewResident.GpuHandle;
+        const auto BeforePublish = G.Meshes.LayoutInputsVersion();
+        G.Frame(true);
+        Check(G.Meshes.LayoutInputsVersion() == BeforePublish && G.Meshes.PublishedRows()[StreamRow] == Vacant,
+              "streaming: refusing publication preserves old image and version");
+        G.Frame();
+
+        const auto Published = G.Meshes.PublishedRows()[StreamRow];
+        Check(Published.VertexSrv == GeometrySlot && Published.IndexSrv == GeometrySlot + 1 &&
+                  Published.TriangleSrv == GeometrySlot + 2 && Published.GeometryPoolId == StreamPool &&
+                  Published.IndexCount == A->Mesh.GetIndexCount() && Published.LocalAABBMax.X == 1.0f,
+              "streaming: the uploaded mesh owns the expected descriptor trio and pool");
+        FGpuSceneInstanceMeta Meta{};
+        Check(G.Instances.MetaFor(Handle, Meta) && Meta.MeshId == StreamRow && G.Cap(StreamPool) == 1,
+              "streaming: canonical publication reaches its instance and indirect region");
+        Check(G.Meshes.LastDirtyRows() == 1 && G.Meshes.LayoutInputsVersion() > BeforePublish,
+              "streaming: registration publishes one row and advances the layout");
+        CheckEq(GpuPoolViewsFor(G.Meshes.GeometryPools(), Views), GpuPoolViewsOk,
+                "streaming: uploaded pool has valid indirect views");
+        Check(Views[StreamPool].Vertex.BufferLocation == A->Mesh.VertexBufferGPUVA(),
+              "streaming: indirect binds the actual copied buffer");
+
+        Check(G.Scene.RemoveRenderable(ResidentId, {}), "streaming: detach resident before retirement");
+        const FGpuFenceSet Readers{10, 15};
+        Check(G.Meshes.RetireStreamedMesh(A->Mesh, Readers), "streaming: retirement accepts a live streamed mesh");
+        Uploads.Discard(1, Readers);
+        Check(!Register(*A) && !G.Meshes.RetireStreamedMesh(A->Mesh, Readers) &&
+                  G.Meshes.RowOf(&A->Mesh) == 0 && G.Meshes.GeometryPools()[StreamPool].Vacant,
+              "streaming: old pointer and bindings are no longer usable by new frames");
+        Check(G.Meshes.PublishedRows()[StreamRow] == Published, "streaming: retirement is also transactional");
+        G.Frame();
+        Check(G.Meshes.PublishedRows()[StreamRow] == Vacant &&
+                  G.Meshes.LastDirtyRows() == 1 && G.Cap(StreamPool) == 0,
+              "streaming: retirement publishes a disabled row and empties the indirect region");
+
+        G.Meshes.CollectRetiredStreamedMeshes({10, 14});
+        Check(!Register(*B), "streaming: compute fence must preserve the descriptor trio");
+        G.Meshes.CollectRetiredStreamedMeshes({9, 15});
+        Check(!Register(*B), "streaming: direct fence must preserve the descriptor trio");
+        G.Meshes.CollectRetiredStreamedMeshes(Readers);
+        Uploads.Collect(Readers);
+        Check(Register(*B) && G.Meshes.RowOf(&B->Mesh) == StreamRow &&
+                  G.Meshes.GeometrySlotOf(&B->Mesh) == GeometrySlot,
+              "streaming: both fences return the same row and descriptor trio for reuse");
+        G.Frame();
+        Check(G.Meshes.PublishedRows()[StreamRow].LocalAABBMax.X == 2.0f &&
+                  G.Meshes.PublishedRows()[StreamRow].IndexCount == B->Mesh.GetIndexCount() &&
+                  G.Meshes.GeometryPools()[StreamPool].Vertex == B->Mesh.VertexResource(),
+              "streaming: the recycled slot now points at the second uploaded buffer");
+        Check(G.Meshes.Resource() == Table && G.Meshes.Srv() == Srv && G.Heap.UsedSlots() == HeapSlots &&
+                  G.Meshes.PublishedRows()[G.Meshes.RowOf(&G.MalhaA)] == Authored,
+              "streaming: mesh churn must preserve the existing table, descriptors and authored rows");
+        G.Meshes.Release(G.Heap); // fixture frames and COPY have completed
+    }
 }
 
 int main() try {
     std::cout << "Smile.GpuIndirectLayout\n";
+    TestStreamedRows();
 
     auto Rig = std::make_unique<FRig>();
     Rig->Construir();

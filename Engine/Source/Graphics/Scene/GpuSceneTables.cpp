@@ -6,6 +6,7 @@
 #include "Smile/Graphics/Resources/GpuMesh.h"
 #include "Smile/Graphics/Resources/Mesh.h" // sizeof(Vertex): stride do SRV bindless de VB
 #include "Smile/Scene/Scene.h"
+#include "Smile/Scene/CookedMeshGpuUploads.h"
 
 #include "Smile/Core/Logger.h"
 
@@ -28,6 +29,29 @@ namespace Smile {
         u32 TableCapacityFor(u32 RowCount) {
             const u32 Slack = RowCount / 8u;
             return RowCount + (Slack > 32u ? Slack : 32u);
+        }
+
+        FGpuMeshRecord MeshRecordFor(const FGpuMesh& Mesh, const Vec3& Min, const Vec3& Max,
+                                     u32 Descriptor, u32 Pool) {
+            FGpuMeshRecord Row{};
+            Row.LocalAABBMin  = Min;
+            Row.LocalAABBMax  = Max;
+            Row.VertexSrv     = Descriptor;
+            Row.IndexSrv      = Descriptor + 1u;
+            Row.TriangleSrv   = Descriptor + 2u;
+            Row.VertexCount   = Mesh.VertexCount();
+            Row.TriangleCount = Mesh.RTTriangleCount();
+            Row.GeometryPoolId = Pool;
+            GpuMeshFillIndexCount(Row, Mesh.GetIndexCount());
+            GpuMeshFillPoolAddress(Row, Mesh.VertexFirstElement(), Mesh.IndexFirstElement());
+            return Row;
+        }
+
+        FGpuMeshRecord VacantMeshRecord(u32 Pool) {
+            FGpuMeshRecord Row{};
+            Row.GeometryPoolId = Pool;
+            GpuMeshFillIndexCount(Row, 0);
+            return Row;
         }
     }
 
@@ -290,7 +314,11 @@ namespace Smile {
     u32 FGpuMeshTable::RowOf(const FGpuMesh* _Mesh) const {
         if (!_Mesh) return kMissingRow;
         const auto It = RowByMesh_.find(_Mesh);
-        return It == RowByMesh_.end() ? kMissingRow : It->second;
+        if (It == RowByMesh_.end()) return kMissingRow;
+        const u32 Row = It->second;
+        if (Row >= StreamedRowBase_ && GeometryPools_[StreamedPoolBase_ + Row - StreamedRowBase_].Vacant)
+            return kMissingRow;
+        return Row;
     }
 
     u32 FGpuMeshTable::GeometrySlotOf(const FGpuMesh* _Mesh) const {
@@ -301,13 +329,13 @@ namespace Smile {
     }
 
     void FGpuMeshTable::SetupForScene(ID3D12Device* _Device, FTextureSRVHeap& _SRVHeap,
-                                      const FScene& _Scene) {
+                                      const FScene& _Scene, u32 _StreamedSlots) {
         // FAIL-CLOSED, como no material: pronta so no fim, e quem lanca sai LIBERADA — inclusive o
         // range de descritores de geometria que ja tinha sido alocado e escrito.
         Built_    = false;
         Prepared_ = false;
         try {
-            BuildForScene(_Device, _SRVHeap, _Scene);
+            BuildForScene(_Device, _SRVHeap, _Scene, _StreamedSlots);
         } catch (...) {
             Release(_SRVHeap);
             throw;
@@ -319,115 +347,165 @@ namespace Smile {
         Built_         = true;
     }
 
+    void FGpuMeshTable::WriteGeometryDescriptors(ID3D12Device* _Device, FTextureSRVHeap& _Heap,
+                                                 const FGpuMesh& _Mesh, u32 _Row) {
+        const u32 Base = DescriptorBase_ + (_Row - 1u) * kDescriptorsPerMesh;
+        D3D12_SHADER_RESOURCE_VIEW_DESC SRV{};
+        SRV.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        SRV.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        SRV.Format = DXGI_FORMAT_UNKNOWN;
+        SRV.Buffer.FirstElement = _Mesh.VertexFirstElement();
+        SRV.Buffer.NumElements = _Mesh.VertexCount();
+        SRV.Buffer.StructureByteStride = sizeof(Vertex);
+        _Heap.CreateSRV(_Device, _Mesh.VertexResource(), SRV, Base);
+
+        SRV.Format = DXGI_FORMAT_R32_UINT;
+        SRV.Buffer.FirstElement = _Mesh.IndexFirstElement();
+        SRV.Buffer.NumElements = _Mesh.GetIndexCount();
+        SRV.Buffer.StructureByteStride = 0;
+        _Heap.CreateSRV(_Device, _Mesh.IndexResource(), SRV, Base + 1u);
+
+        SRV.Format = DXGI_FORMAT_UNKNOWN;
+        SRV.Buffer.FirstElement = _Mesh.RTTriangleFirstElement();
+        SRV.Buffer.NumElements = _Mesh.RTTriangleCount();
+        SRV.Buffer.StructureByteStride = sizeof(FRTTriangle);
+        _Heap.CreateSRV(_Device, _Mesh.RTTriangleCount() > 0 ? _Mesh.RTTriangleResource() : nullptr,
+                        SRV, Base + 2u);
+    }
+
     void FGpuMeshTable::BuildForScene(ID3D12Device* _Device, FTextureSRVHeap& _SRVHeap,
-                                      const FScene& _Scene) {
-        // UMA enumeracao das malhas unicas, na ordem da cena. Antes ela vivia no
-        // FRaytracingScene::Build e o FDDGI reconstruia a mesma lista com um criterio "identico,
-        // palavra por palavra" — que divergiu. Aqui ela tem dono.
+                                      const FScene& _Scene, u32 _StreamedSlots) {
         UniqueMeshes_.clear();
-        RowMeshes_.clear();
         RowByMesh_.clear();
-        RowMeshes_.push_back(nullptr); // linha 0 = malha ausente
-        // Bounds locais por malha. Vem do RENDERAVEL porque e onde eles moram hoje (copiados do
-        // SMeshEntry no load); todos os renderaveis da mesma malha carregam os mesmos valores,
-        // entao o primeiro que aparecer decide. A duplicacao no renderavel sai na Fase 4.
+        GeometryPools_.clear();
+        FreeStreamedSlots_.clear();
+        RetiredStreamedSlots_.clear();
+        TouchedStreamedRows_.clear();
+
         std::vector<Vec3> Mins, Maxs;
         for (const FRenderable& R : _Scene.Renderables()) {
             if (!R.Mesh || !R.Mesh->IsValid()) continue;
-            if (!RowByMesh_.emplace(R.Mesh, static_cast<u32>(RowMeshes_.size())).second) continue;
-            RowMeshes_.push_back(R.Mesh);
+            if (!RowByMesh_.emplace(R.Mesh, static_cast<u32>(UniqueMeshes_.size() + 1u)).second) continue;
             UniqueMeshes_.push_back(R.Mesh);
             Mins.push_back(R.LocalAABBMin);
             Maxs.push_back(R.LocalAABBMax);
         }
 
+        const u64 Slots = static_cast<u64>(UniqueMeshes_.size()) + _StreamedSlots;
+        if (Slots > FTextureSRVHeap::kCapacity / kDescriptorsPerMesh)
+            throw std::runtime_error("GpuMeshTable: geometry descriptors exceed heap capacity");
         const u32 NumMeshes = static_cast<u32>(UniqueMeshes_.size());
+        StreamedRowBase_ = NumMeshes + 1u;
+        const u32 Rows = StreamedRowBase_ + _StreamedSlots;
+        FreeStreamedSlots_.reserve(_StreamedSlots);
+        RetiredStreamedSlots_.reserve(_StreamedSlots);
+        TouchedStreamedRows_.reserve(_StreamedSlots);
+        RowByMesh_.reserve(static_cast<size_t>(Slots));
 
-        // Descritores de geometria: TRES por malha unica, [VB][IB][RTTri]. Realocados sempre que a
-        // contagem muda — sao contiguos por construcao, entao nao ha free list a manter aqui.
         if (DescriptorBase_ != kInvalidSlot) {
             _SRVHeap.Free(DescriptorBase_, DescriptorCount_);
             DescriptorBase_  = kInvalidSlot;
             DescriptorCount_ = 0;
         }
-        if (NumMeshes > 0) {
-            DescriptorCount_ = NumMeshes * kDescriptorsPerMesh;
-            DescriptorBase_  = _SRVHeap.Allocate(DescriptorCount_);
-
-            D3D12_SHADER_RESOURCE_VIEW_DESC GeoSrv{};
-            GeoSrv.ViewDimension           = D3D12_SRV_DIMENSION_BUFFER;
-            GeoSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            GeoSrv.Format                  = DXGI_FORMAT_UNKNOWN;
-            for (u32 I = 0; I < NumMeshes; ++I) {
-                const FGpuMesh* M      = UniqueMeshes_[I];
-                const u32       VbSlot = DescriptorBase_ + I * kDescriptorsPerMesh;
-
-                GeoSrv.Buffer.FirstElement        = M->VertexFirstElement();
-                GeoSrv.Buffer.NumElements         = M->VertexCount();
-                GeoSrv.Buffer.StructureByteStride = sizeof(Vertex);
-                _SRVHeap.CreateSRV(_Device, M->VertexResource(), GeoSrv, VbSlot);
-
-                // O IB e Buffer<uint>: tipado, sem stride.
-                GeoSrv.Format                     = DXGI_FORMAT_R32_UINT;
-                GeoSrv.Buffer.FirstElement        = M->IndexFirstElement();
-                GeoSrv.Buffer.NumElements         = M->GetIndexCount();
-                GeoSrv.Buffer.StructureByteStride = 0;
-                _SRVHeap.CreateSRV(_Device, M->IndexResource(), GeoSrv, VbSlot + 1);
-
-                GeoSrv.Format                     = DXGI_FORMAT_UNKNOWN;
-                GeoSrv.Buffer.FirstElement        = M->RTTriangleFirstElement();
-                GeoSrv.Buffer.NumElements         = M->RTTriangleCount();
-                GeoSrv.Buffer.StructureByteStride = sizeof(FRTTriangle);
-                _SRVHeap.CreateSRV(_Device,
-                                   M->RTTriangleCount() > 0 ? M->RTTriangleResource() : nullptr,
-                                   GeoSrv, VbSlot + 2);
-            }
+        if (Slots > 0) {
+            const u32 Descriptors = static_cast<u32>(Slots) * kDescriptorsPerMesh;
+            DescriptorBase_ = _SRVHeap.Allocate(Descriptors);
+            DescriptorCount_ = Descriptors;
         }
+        Storage_.Create(_Device, _SRVHeap, kRowBytes, TableCapacityFor(Rows), "GpuMeshTable");
 
-        Storage_.Create(_Device, _SRVHeap, kRowBytes,
-                        TableCapacityFor(static_cast<u32>(RowMeshes_.size())), "GpuMeshTable");
-
-        // As linhas sao funcao pura da malha + dos descritores acabados de escrever, entao dao
-        // para ser montadas aqui de uma vez; o RecordUpload do proximo frame as sobe.
-        Fresh_.assign(RowMeshes_.size(), FGpuMeshRecord{});
-        GeometryPools_.clear();
+        Fresh_.assign(Rows, FGpuMeshRecord{});
         UnrepresentableOffsets_ = 0;
         UnusableIndexCounts_    = 0;
         for (u32 I = 0; I < NumMeshes; ++I) {
-            const FGpuMesh* M = UniqueMeshes_[I];
-            FGpuMeshRecord& Row = Fresh_[I + 1];
-            Row.LocalAABBMin  = Mins[I];
-            Row.LocalAABBMax  = Maxs[I];
-            Row.VertexSrv     = DescriptorBase_ + I * kDescriptorsPerMesh;
-            Row.IndexSrv      = Row.VertexSrv + 1;
-            Row.TriangleSrv   = Row.VertexSrv + 2;
-            Row.VertexCount   = M->VertexCount();
-            // Ver GpuMeshIndexCountUsable: contagem que nao descreve triangulos inteiros sai do
-            // caminho indireto, e nao do raster. TRIANGLELIST descarta primitiva incompleta em
-            // silencio, entao sem esta marca o defeito apareceria como pedaco de malha faltando.
-            if (!GpuMeshFillIndexCount(Row, M->GetIndexCount())) {
+            const FGpuMesh& Mesh = *UniqueMeshes_[I];
+            const u32 Pool = GpuGeometryPoolIdFor(GeometryPools_, {Mesh.VertexResource(), Mesh.IndexResource()});
+            WriteGeometryDescriptors(_Device, _SRVHeap, Mesh, I + 1u);
+            auto& Row = Fresh_[I + 1u];
+            Row = MeshRecordFor(Mesh, Mins[I], Maxs[I], DescriptorBase_ + I * kDescriptorsPerMesh, Pool);
+            if (Row.Flags & GpuMeshIndexCountUnusable) {
                 ++UnusableIndexCounts_;
-                LogError("GpuMeshTable: IndexCount " + std::to_string(M->GetIndexCount()) +
+                LogError("GpuMeshTable: IndexCount " + std::to_string(Mesh.GetIndexCount()) +
                          " nao descreve triangulos inteiros; a malha fica no fallback CPU");
             }
-            Row.TriangleCount = M->RTTriangleCount();
-
-            // O PAR de recursos, e nao so o vertex buffer. No `AddMeshesBatch` os dois sao o mesmo
-            // chunk; no `AddMesh` — cena default, primitivas do editor, preview de material — sao
-            // dois recursos por malha. Identidade por ponteiro: dois chunks distintos sao dois
-            // recursos distintos, sempre.
-            Row.GeometryPoolId = GpuGeometryPoolIdFor(
-                GeometryPools_, FGpuGeometryPool{ M->VertexResource(), M->IndexResource() });
-
-            // Conservador: quem nao cabe perde o caminho INDIRETO, e nao o raster. A politica mora
-            // na funcao compartilhada porque o ramo de poison e inalcancavel a partir daqui — ele
-            // exigiria um pool de 68 GB —, e uma copia inline dele nunca seria exercitada.
-            if (!GpuMeshFillPoolAddress(Row, M->VertexFirstElement(), M->IndexFirstElement())) {
+            if (Row.Flags & GpuMeshOffsetsUnrepresentable) {
                 ++UnrepresentableOffsets_;
                 LogError("GpuMeshTable: offset de pool fora do contrato do argumento indireto "
-                         "(vertice " + std::to_string(M->VertexFirstElement()) +
+                         "(vertice " + std::to_string(Mesh.VertexFirstElement()) +
                          "); a malha fica no fallback CPU");
             }
+        }
+        StreamedPoolBase_ = static_cast<u32>(GeometryPools_.size());
+        GeometryPools_.resize(StreamedPoolBase_ + _StreamedSlots, {nullptr, nullptr, true});
+        for (u32 Slot = _StreamedSlots; Slot > 0; --Slot)
+            FreeStreamedSlots_.push_back(Slot - 1u);
+        for (u32 Slot = 0; Slot < _StreamedSlots; ++Slot)
+            Fresh_[StreamedRowBase_ + Slot] = VacantMeshRecord(StreamedPoolBase_ + Slot);
+    }
+
+    void FGpuMeshTable::TouchStreamedRow(u32 _Row) noexcept {
+        // At most one entry per reserved slot, ordered for copy coalescing.
+        const auto It = std::lower_bound(TouchedStreamedRows_.begin(), TouchedStreamedRows_.end(), _Row);
+        if (It == TouchedStreamedRows_.end() || *It != _Row)
+            TouchedStreamedRows_.insert(It, _Row);
+        Prepared_ = false;
+        Dirty_ = true;
+    }
+
+    bool FGpuMeshTable::TryRegisterStreamedMesh(ID3D12Device* _Device, FTextureSRVHeap& _Heap,
+                                                const FCookedMeshGpuPayload& _Payload) {
+        const auto& Mesh = _Payload.Mesh;
+        if (!Built_ || !Mesh.IsValid()) return false;
+        if (const auto Existing = RowByMesh_.find(&Mesh); Existing != RowByMesh_.end())
+            return Existing->second >= StreamedRowBase_ && RowOf(&Mesh) != kMissingRow;
+        if (FreeStreamedSlots_.empty() || !Mesh.VertexResource() ||
+            Mesh.VertexResource() != Mesh.IndexResource() ||
+            Mesh.VertexResource() != Mesh.RTTriangleResource() ||
+            !GpuMeshIndexCountUsable(Mesh.GetIndexCount()) ||
+            !GpuMeshOffsetsRepresentable(Mesh.VertexFirstElement(), Mesh.IndexFirstElement()))
+            return false;
+
+        const u32 Slot = FreeStreamedSlots_.back();
+        const u32 Row  = StreamedRowBase_ + Slot;
+        const u32 Pool = StreamedPoolBase_ + Slot;
+        const auto& E = _Payload.Entry;
+        const Vec3 Min{E.AABBMin[0], E.AABBMin[1], E.AABBMin[2]};
+        const Vec3 Max{E.AABBMax[0], E.AABBMax[1], E.AABBMax[2]};
+        // The map insertion is the only allocation. It precedes every write to
+        // the row, descriptors and pool. The reserved trio has no live readers.
+        RowByMesh_.emplace(&Mesh, Row);
+        WriteGeometryDescriptors(_Device, _Heap, Mesh, Row);
+        const u32 Descriptor = DescriptorBase_ + (Row - 1u) * kDescriptorsPerMesh;
+        Fresh_[Row] = MeshRecordFor(Mesh, Min, Max, Descriptor, Pool);
+        GeometryPools_[Pool] = {Mesh.VertexResource(), Mesh.IndexResource()};
+        FreeStreamedSlots_.pop_back();
+        TouchStreamedRow(Row);
+        return true;
+    }
+
+    bool FGpuMeshTable::RetireStreamedMesh(const FGpuMesh& _Mesh, const FGpuFenceSet& _Readers) noexcept {
+        const u32 Row = RowOf(&_Mesh);
+        if (Row < StreamedRowBase_) return false;
+        const u32 Slot = Row - StreamedRowBase_;
+        const u32 Pool = StreamedPoolBase_ + Slot;
+        RetiredStreamedSlots_.push_back({&_Mesh, Slot, _Readers});
+        GeometryPools_[Pool] = {nullptr, nullptr, true};
+        Fresh_[Row] = VacantMeshRecord(Pool);
+        TouchStreamedRow(Row);
+        return true;
+    }
+
+    void FGpuMeshTable::CollectRetiredStreamedMeshes(const FGpuFenceSet& _Completed) noexcept {
+        for (size_t I = 0; I < RetiredStreamedSlots_.size();) {
+            const auto Retired = RetiredStreamedSlots_[I];
+            if (!_Completed.Covers(Retired.Readers)) {
+                ++I;
+                continue;
+            }
+            RowByMesh_.erase(Retired.Mesh);
+            FreeStreamedSlots_.push_back(Retired.Slot);
+            RetiredStreamedSlots_[I] = RetiredStreamedSlots_.back();
+            RetiredStreamedSlots_.pop_back();
         }
     }
 
@@ -446,7 +524,11 @@ namespace Smile {
         GeometryPools_.clear();
         UnrepresentableOffsets_ = 0;
         UnusableIndexCounts_    = 0;
-        RowMeshes_.clear();
+        FreeStreamedSlots_.clear();
+        RetiredStreamedSlots_.clear();
+        TouchedStreamedRows_.clear();
+        StreamedRowBase_ = 1;
+        StreamedPoolBase_ = 0;
         RowByMesh_.clear();
         // Sem bump: `GeometryPools_` vazio acima ja muda o numero de pools que o layout compara, e uma
         // tabela sem pool nao tem linha publicada que conte.
@@ -466,11 +548,14 @@ namespace Smile {
         Changed_.clear();
         PreparedPublishes_ = false;
         if (Dirty_) {
-            // Sem recalculo: ao contrario do material, nada de malha muda sem passar por um Setup —
-            // geometria nao e editavel em runtime. As linhas ja estao prontas desde o SetupForScene.
-            //
-            // Transacional, como no material: recusada, shadow, versao e `Dirty_` ficam como estavam.
-            FindChangedRows<FGpuMeshRecord>(Fresh_, Shadow_, Changed_);
+            // O setup sobe a imagem inteira. Depois, compare apenas as linhas
+            // tocadas pelo streaming. Recusa preserva shadow, versao e sujos.
+            if (Fresh_.size() != Shadow_.size()) {
+                FindChangedRows<FGpuMeshRecord>(Fresh_, Shadow_, Changed_);
+            } else {
+                u32 Compared = 0;
+                FindChangedRowsAt<FGpuMeshRecord>(Fresh_, TouchedStreamedRows_, Shadow_, Changed_, Compared);
+            }
             if (!Storage_.AcceptsUpload(_CommandList, Fresh_.data(), Changed_)) return false;
             Shadow_.reserve(Fresh_.size());
             PreparedPublishes_ = !Changed_.empty() || Shadow_.size() != Fresh_.size();
@@ -490,6 +575,7 @@ namespace Smile {
         CommitChangedRows<FGpuMeshRecord>(Fresh_, Changed_, Shadow_);
         // Qualquer linha publicada conta (ver LayoutInputsVersion).
         if (PreparedPublishes_) ++LayoutInputsVersion_;
+        TouchedStreamedRows_.clear();
         Dirty_ = false;
         LastDirtyRows_ = static_cast<u32>(Changed_.size());
         return true;

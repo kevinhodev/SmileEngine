@@ -198,9 +198,10 @@ namespace Smile {
     struct FGpuGeometryPool {
         ID3D12Resource* Vertex = nullptr;
         ID3D12Resource* Index  = nullptr;
+        bool Vacant = false; // explicitly reserved for a streamed mesh
     };
     inline bool operator==(const FGpuGeometryPool& A, const FGpuGeometryPool& B) {
-        return A.Vertex == B.Vertex && A.Index == B.Index;
+        return A.Vertex == B.Vertex && A.Index == B.Index && A.Vacant == B.Vacant;
     }
 
     // Cabe no argumento indireto?
@@ -760,6 +761,8 @@ namespace Smile {
     // malhas unicas da cena. As duas coisas moravam no FRaytracingScene; a segunda ja tinha
     // causado um bug quando o FDDGI reconstruia a mesma lista com um criterio "identico, palavra
     // por palavra".
+    struct FCookedMeshGpuPayload;
+
     class FGpuMeshTable {
     public:
         // Linha 0 e a malha AUSENTE, pelo mesmo motivo da linha 0 de material: um MeshId que caia
@@ -772,8 +775,18 @@ namespace Smile {
         // Enumera as malhas unicas da cena, aloca e escreve os descritores de geometria e monta as
         // linhas. Mesmo contrato de dreno do FGpuTableStorage::Create, e fail-closed como o do
         // material: lancou, sai liberada, com o range de descritores de geometria devolvido.
-        void SetupForScene(ID3D12Device* Device, FTextureSRVHeap& SRVHeap, const FScene& Scene);
+        void SetupForScene(ID3D12Device* Device, FTextureSRVHeap& SRVHeap, const FScene& Scene,
+                           u32 StreamedMeshSlots = 0);
         void Release(FTextureSRVHeap& SRVHeap) noexcept;
+
+        // Call on the render thread before preparing the frame. Payload must
+        // come from a completed streaming upload and own a dedicated pool.
+        // Its owner keeps it alive until the retirement fences pass.
+        bool TryRegisterStreamedMesh(ID3D12Device* Device, FTextureSRVHeap& SRVHeap,
+                                     const FCookedMeshGpuPayload& Payload);
+        // Detach all scene instances before retiring their mesh.
+        bool RetireStreamedMesh(const FGpuMesh& Mesh, const FGpuFenceSet& Readers) noexcept;
+        void CollectRetiredStreamedMeshes(const FGpuFenceSet& Completed) noexcept;
 
         // Mesma publicacao em duas fases do FGpuMaterialTable: preparar antes do BeginFrame (aloca,
         // pode lancar, fail-closed), gravar depois (sem alocar nem lancar, so com preparacao valida).
@@ -784,12 +797,11 @@ namespace Smile {
         }
 
         u32  Srv()      const { return Storage_.Srv(); }
-        u32  RowCount() const { return static_cast<u32>(RowMeshes_.size()); }
+        u32  RowCount() const { return static_cast<u32>(Fresh_.size()); }
         // Setup COMPLETO e nao liberado, como no FGpuMaterialTable.
         bool IsBuilt()  const { return Built_; }
 
-        // Malhas unicas, na ordem em que aparecem na cena. NAO inclui a linha 0. E daqui que o
-        // FRaytracingScene tira a lista para dimensionar os BLAS.
+        // Malhas enumeradas durante o setup, na ordem em que aparecem na cena.
         std::span<const FGpuMesh* const> Meshes() const { return UniqueMeshes_; }
 
         u32 RowOf(const FGpuMesh* Mesh) const;
@@ -806,9 +818,8 @@ namespace Smile {
         // precisa amarrar o do pool antes de cada chamada. Publicar so o id deixaria um numero sem
         // referente.
         //
-        // Ponteiros CRUS, e vivos enquanto o setup vale: cada FGpuMesh segura os ComPtrs dos proprios
-        // recursos, e as malhas do `UniqueMeshes_` vivem na cena. Um Release/SetupForScene refaz a
-        // lista.
+        // Os ponteiros pertencem as malhas. Os slots de streaming ficam fixos
+        // ate o proximo setup e podem estar marcados como vagos.
         std::span<const FGpuGeometryPool> GeometryPools() const { return GeometryPools_; }
 
         u64 PersistentBytes()   const { return Storage_.PersistentBytes(); }
@@ -828,23 +839,34 @@ namespace Smile {
         std::span<const FGpuMeshRecord> PublishedRows() const { return Shadow_; }
         ID3D12Resource* Resource() const { return Storage_.Resource(); }
 
-        // Sobe a CADA republicacao que muda alguma linha, e no Setup. Mais grossa que a do material de
-        // proposito: linha de malha so muda por SetupForScene, que limpa o shadow, entao pool e mascara
-        // de malha inutilizavel nunca mudam sozinhos. Uma comparacao por campo aqui seria defesa sem
-        // caminho que a alcance. O Release nao a move: ele esvazia os pools, e o layout ja compara o
-        // numero de pools. Monotonica pela vida da tabela.
+        // Sobe quando publica alguma linha ou refaz o setup. O layout recarrega
+        // os lotes mesmo quando uma malha muda em um slot de pool ja existente.
         u64 LayoutInputsVersion() const { return LayoutInputsVersion_; }
 
     private:
         // O corpo do Setup, tudo o que pode lancar. Separado para o SetupForScene envolve-lo inteiro.
-        void BuildForScene(ID3D12Device* Device, FTextureSRVHeap& SRVHeap, const FScene& Scene);
+        void BuildForScene(ID3D12Device* Device, FTextureSRVHeap& SRVHeap, const FScene& Scene,
+                           u32 StreamedMeshSlots);
+        void WriteGeometryDescriptors(ID3D12Device* Device, FTextureSRVHeap& SRVHeap,
+                                      const FGpuMesh& Mesh, u32 Row);
+        void TouchStreamedRow(u32 Row) noexcept;
+
+        struct FRetiredMeshSlot {
+            const FGpuMesh* Mesh;
+            u32 Slot;
+            FGpuFenceSet Readers;
+        };
 
         FGpuTableStorage Storage_;
         std::vector<const FGpuMesh*>              UniqueMeshes_;
         std::vector<FGpuGeometryPool>             GeometryPools_;
+        std::vector<u32>                          FreeStreamedSlots_;
+        std::vector<FRetiredMeshSlot>             RetiredStreamedSlots_;
+        std::vector<u32>                          TouchedStreamedRows_;
+        u32                                       StreamedRowBase_ = 1;
+        u32                                       StreamedPoolBase_ = 0;
         u32                                       UnrepresentableOffsets_ = 0;
         u32                                       UnusableIndexCounts_    = 0;
-        std::vector<const FGpuMesh*>              RowMeshes_;   // [0] = nullptr (linha ausente)
         std::unordered_map<const FGpuMesh*, u32>  RowByMesh_;
         std::vector<FGpuMeshRecord>               Shadow_;
         std::vector<FGpuMeshRecord>               Fresh_;

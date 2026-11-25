@@ -2176,9 +2176,26 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > COPY e tickets controlados para as duas filas leitoras. Ignorar a fence
 > do compute faz o teste reprovar por devolução prematura da geometria.
 >
-> A malha pronta ainda precisa ganhar linha e descritores na tabela de
-> cena e BLAS. A demanda da câmera passa a usar a cadeia de disco e COPY
-> quando essa publicação e a retirada de geometria estiverem ligadas.
+> **2026-11-25 — publicação incremental na tabela de malhas.** Um setup
+> opt-in reserva linhas, trios de descritores e IDs de pool. Uma malha
+> pronta da COPY ocupa um slot e só a linha tocada é copiada pelo
+> protocolo de publicação do frame. Os endereços da tabela e das malhas
+> anteriores permanecem estáveis. Pools reservados e vagos têm views
+> nulas e nenhuma capacidade de draw.
+>
+> Depois de desanexar as instâncias, a retirada publica uma linha
+> desabilitada e remove as views dos próximos frames. O trio de
+> descritores e o slot só voltam à lista livre quando as fences da
+> direta e do compute passam. O dono do upload mantém o buffer pelo
+> mesmo ticket de leitores.
+>
+> Em WARP, duas malhas passaram pela COPY e pela tabela. A primeira
+> chegou à publicação das instâncias e à região indireta. O teste leu a
+> tabela da GPU, recusou uma publicação e reaproveitou o mesmo trio após
+> as duas fences. Ignorar a fence do compute fez o teste reprovar.
+>
+> A construção e aposentadoria de BLAS por página e a ligação do
+> catálogo de geometria com a demanda da câmera seguem abertas.
 
 ### Objetivo
 
