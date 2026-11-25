@@ -7,6 +7,8 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <list>
+#include <optional>
+#include <span>
 #include <vector>
 #include <unordered_map>
 
@@ -39,7 +41,8 @@ namespace Smile {
         // um par {descritor da tabela, linha} por instancia.
         void Build(FD3D12Device& Device, FCommandQueue& Queue, FTextureSRVHeap& SRVHeap,
                    const FScene& Scene, const FGpuMaterialTable& Materials,
-                   const FGpuMeshTable& Meshes, const Vec3& TlasOrigin, u32 MinimumCapacity = 0);
+                   const FGpuMeshTable& Meshes, const Vec3& TlasOrigin, u32 MinimumCapacity = 0,
+                   bool CacheStreamingInstances = false);
 
         // Rebuild SO da TLAS (BLAS/pool intactos) na command list do FRAME — p/ transform de
         // renderable mudado no editor (gizmo). Rebuild em vez de update (recomendacao
@@ -48,7 +51,9 @@ namespace Smile {
         // completo resolve — NAO pode ser chamado mid-frame).
         bool RecordTlasRebuild(ID3D12GraphicsCommandList4* CL, const FScene& Scene,
                                const FGpuMaterialTable& Materials, const FGpuMeshTable& Meshes,
-                               const Vec3& TlasOrigin, u32 FrameSlot);
+                               const Vec3& TlasOrigin, u32 FrameSlot, bool MaterialStateChanged);
+        u32 LastTlasSceneRowsScanned() const { return LastTlasSceneRowsScanned_; }
+        u32 LastTlasUploadRowsWritten() const { return LastTlasUploadRowsWritten_; }
 
         // Garante que exista BLAS para cada par {malha, micro-map} EXIGIDO agora, construindo o
         // que faltar. Micro-map nulo pede a variante opaca.
@@ -137,6 +142,10 @@ namespace Smile {
         // O snapshot e posicional: uma remocao suja o sufixo desde a primeira linha movida.
         // Propriedades de material continuam na tabela canonica, sem tocar aqui.
         void MarkInstanceGeoDirty(u32 First = 0);
+        bool HasDirtyInstanceGeo() const { return InstanceGeoDirty_ != 0xFFFFFFFFu; }
+        // One completed page admission or retirement. First is its earliest
+        // changed scene index. Intervening edits force descriptor recollection.
+        void MarkPageInstancesDirty(const FScene& Scene, u32 First);
         // Teto de instancias que os rebuilds por frame conseguem endereçar: TLAS, scratch e
         // uploads foram dimensionados para ele no Build. Passar disso exige Build de novo —
         // quem cria objeto com a cena carregada precisa consultar (Renderer::OnSceneStructureChanged).
@@ -150,8 +159,16 @@ namespace Smile {
     private:
         D3D12_GPU_VIRTUAL_ADDRESS FindBlasAddress(const FGpuMesh* Mesh,
                                                    const FOpacityMicromapData* Omm) const;
-        void CollectInstances(const FScene& Scene, const Vec3& TlasOrigin,
-                              std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& Out) const;
+        void AppendInstances(const FScene& Scene, u32 First, const Vec3& TlasOrigin,
+                             std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& Out,
+                             bool TrackStreamed = false);
+        void WriteInstanceUpload(u32 Slot, const Vec3& Origin,
+                                 std::span<const D3D12_RAYTRACING_INSTANCE_DESC> WorldInstances);
+        struct FTlasSceneVersions {
+            explicit FTlasSceneVersions(const FScene& Scene);
+            u64 Structure, Transforms, StaticCasters;
+            bool operator==(const FTlasSceneVersions&) const = default;
+        };
         void FillInstanceGeo(const FScene& Scene, const FGpuMaterialTable& Materials,
                              const FGpuMeshTable& Meshes, u8* Mapped, u32 First, u32 Count) const;
         void CopyInstanceGeo(ID3D12GraphicsCommandList* CL, u32 Slot, u32 First, u32 End) const;
@@ -185,6 +202,16 @@ namespace Smile {
         // Origem do espaco descrito pelas matrizes da TLAS. O mundo autoral fica intacto; os
         // shaders convertem RayDesc para este espaco e somam a origem ao reconstruir hits.
         Vec3                                   TlasOrigin_{};
+        // The opt-in streaming scene owns compact descriptors in world space.
+        // Each existing upload slice separately tracks its valid prefix and origin.
+        bool CacheStreamingInstances_ = false;
+        std::vector<D3D12_RAYTRACING_INSTANCE_DESC> WorldInstances_;
+        std::optional<FTlasSceneVersions> AccountedTlasVersions_;
+        u32 DirtyTlasSceneFirst_ = 0xFFFFFFFFu;
+        u32 InstanceUploadPrefix_[kInstanceSlots]{};
+        Vec3 InstanceUploadOrigin_[kInstanceSlots]{};
+        u32 LastTlasSceneRowsScanned_ = 0;
+        u32 LastTlasUploadRowsWritten_ = 0;
 
         Microsoft::WRL::ComPtr<ID3D12Resource> InstanceGeoBuf;
         GpuResources::FUploadBuffer            InstanceGeoStaging;
@@ -214,6 +241,8 @@ namespace Smile {
             FGpuFenceSet Readers{};
             D3D12_GPU_VIRTUAL_ADDRESS Address = 0;
             u64 ResultBytes = 0;
+            // Conservative lower bound for any cached reference to this BLAS.
+            u32 FirstCachedSceneIndex = 0xFFFFFFFFu;
             EStreamedBlasState State = EStreamedBlasState::Building;
         };
         std::list<FStreamedBlas> StreamedActive_;

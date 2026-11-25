@@ -133,7 +133,8 @@ int wmain(int Argc, wchar_t** Argv) try {
            "draw_list_scan,instance_scan,instance_dirty,spatial_active,indirect_reason,candidates,"
            "plans,cells_visited,pages_visited,residents_visited,pages_resident,pages_retiring,"
            "instances_resident,instances_retiring,result,cpu_bytes,staging_bytes,geometry_bytes,"
-           "blas_bytes,scratch_bytes,reads_started,active_assets,evictions,fence_refusals\n";
+           "blas_bytes,scratch_bytes,reads_started,active_assets,evictions,fence_refusals,"
+           "tlas_scene_scan,tlas_upload_rows\n";
 
     auto Pose = [&](const Vec3& Position) { R.SetCameraPose(Position, 0, 0); };
     auto Frame = [&](const char* Phase) {
@@ -151,6 +152,8 @@ int wmain(int Argc, wchar_t** Argv) try {
         Require(C.SpatialMainViewActive, "benchmark fell back from the spatial main view");
         if (Result == EInstancePageResult::Applied) {
             Require(C.TlasRecordMs > 0.0, "a page publication needs a recorded TLAS rebuild");
+            Require(C.TlasSceneRowsScanned <= kInstanceLimit,
+                    "page rebuild must reuse the stable TLAS descriptor prefix");
             Require(C.InstanceRowsScanned == FGpuSceneInstanceTable::kColumns * kPageSize &&
                     C.InstanceRowsDirty == kPageSize,
                     "the instance table must visit only the slots in the published page");
@@ -176,7 +179,7 @@ int wmain(int Argc, wchar_t** Argv) try {
             << Pg.RetiringInstances << ',' << static_cast<unsigned>(Result) << ','
             << G.CpuBytes << ',' << G.StagingBytes << ',' << G.GeometryBytes << ',' << G.BlasBytes << ','
             << G.ScratchBytes << ',' << G.ReadsStarted << ',' << G.ActiveAssets << ',' << Pg.Evictions << ','
-            << Pg.FenceRefusals << '\n';
+            << Pg.FenceRefusals << ',' << C.TlasSceneRowsScanned << ',' << C.TlasUploadRowsWritten << '\n';
         Csv.flush();
     };
     auto Frames = [&](const char* Phase, u32 Count) {

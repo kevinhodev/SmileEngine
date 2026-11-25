@@ -2304,11 +2304,45 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > preparação. O renderer confere geração e linha zerada no buffer GPU.
 > O benchmark exige as 1.024 comparações em toda publicação do fixture.
 >
-> A coleta e a gravação da TLAS continuam sendo o maior custo, em
-> 146,06–147,70 ms de CPU nos frames de troca. A partição CPU das listas
-> também continua proporcional à cena. A promoção a padrão e o rollback
-> seguem pendentes. Máscaras com OMM seguem pelo caminho de carga e
-> rebake existente.
+> Na medição acima, a coleta e gravação da TLAS custaram 146,06–147,70
+> ms de CPU por frame de troca.
+>
+> **2026-11-25 — cache de descritores da TLAS nas cenas com streaming.**
+> A cena mantém uma lista compacta de descritores DXR em coordenadas de
+> mundo, com os InstanceIDs estritamente ordenados pelos índices de cena.
+> A publicação de página certifica o primeiro índice alterado e os três
+> bumps esperados da cena. A coleta reaproveita o prefixo e recompõe o
+> sufixo a partir daquele índice. Edições sem certificado e alterações de
+> flags de material refazem a coleta inteira. A retirada de um BLAS
+> invalida o cache a partir do menor índice que pode referenciá-lo.
+>
+> Cada slot de upload mantém sua própria origem e extensão do prefixo
+> válido. Mudar a origem reescreve os descritores daquele slot a partir
+> das coordenadas de mundo, com a mesma subtração da coleta completa.
+> Voltar a um slot com a origem certa preserva os bytes ainda válidos.
+> O BeginFrame continua protegendo o slot. O cache CPU opt-in reserva
+> 64 B por entrada da capacidade da TLAS, 68 MB na cena de 1M. A GPU
+> continua construindo a TLAS completa. InstanceGeo e aposentadoria usam
+> os mesmos IDs e fences de antes.
+>
+> Nas duas rodadas do mesmo benchmark em 1M, a mediana de gravação da
+> TLAS em CPU passou de 146,06–147,70 ms para 0,090 ms nos frames de troca.
+> Cada troca examinou até 768 entradas da cena, e alguns frames
+> reutilizaram o upload inteiro. Mudança de origem ainda pode escrever
+> mais de 1M descritores. A mediana do frame com troca caiu de
+> 195,03–196,69 ms para 49,99–50,57 ms, com pico de 60,68 ms. O teleporte
+> manteve 20 frames e passou de 2,02–2,08 s para 0,665–0,666 s.
+>
+> O teste compara os descritores produzidos com a coleta completa após
+> admissão, movimento da origem, edição de flags e retirada junto de
+> uma edição na base. RayQuery verifica a identidade e a posição no
+> mundo após rebasing. O benchmark confere o limite de visitas à cena
+> em cada publicação de página.
+>
+> A partição CPU de draws ainda visita toda a cena em mudanças de
+> estrutura, e a GPU continua refazendo a TLAS. A promoção a padrão e
+> o rollback seguem pendentes. Máscaras com OMM seguem pelo caminho de
+> carga e rebake existente.
 
 ### Catálogo de streaming v1
 

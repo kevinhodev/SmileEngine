@@ -170,7 +170,7 @@ namespace Smile {
         // TlasFlagsDirty cobre ainda mask/two-sided de material (opacidade e do OMM, nao flag da TLAS).
         if (RaytracingScene.IsBuilt() &&
             (SceneState->Scene.TransformsVersion() != SceneState->TlasTransformsVersion ||
-             SceneState->TlasFlagsDirty ||
+             RaytracingScene.HasDirtyInstanceGeo() || SceneState->TlasFlagsDirty ||
              RaytracingScene.NeedsStreamedTlasReplacement() ||
              !RaytracingScene.IsTlasOriginCurrent(Vw.CameraPosition))) {
             FCpuScopeTimer TlasTimer(CpuStatsBuilding.TlasRecordMs);
@@ -178,7 +178,9 @@ namespace Smile {
             if (SUCCEEDED(CommandList->QueryInterface(IID_PPV_ARGS(&TlasCL))) &&
                 RaytracingScene.RecordTlasRebuild(TlasCL.Get(), SceneState->Scene,
                                                   MaterialTable, MeshTable,
-                                                  Vw.CameraPosition, FrameSlot)) {
+                                                  Vw.CameraPosition, FrameSlot, SceneState->TlasFlagsDirty)) {
+                CpuStatsBuilding.TlasSceneRowsScanned = RaytracingScene.LastTlasSceneRowsScanned();
+                CpuStatsBuilding.TlasUploadRowsWritten = RaytracingScene.LastTlasUploadRowsWritten();
                 SceneState->TlasTransformsVersion = SceneState->Scene.TransformsVersion();
                 SceneState->TlasFlagsDirty        = false;
                 _Ctx.RebuiltTlas                   = true;

@@ -158,8 +158,8 @@ namespace Smile {
         Backend->ComputeQueue.WaitIdle();
         ResetCameraGeometryStreaming(false);
         u32 MinimumCapacity = 0;
-        if (const auto* Streaming = SceneState->GeometryStreaming.get();
-            Streaming && Streaming->ImportedInstanceReserve) {
+        const auto* Streaming = SceneState->GeometryStreaming.get();
+        if (Streaming && Streaming->ImportedInstanceReserve) {
             const u64 Required = SceneState->Scene.Renderables().size() + Streaming->ImportedInstanceReserve;
             if (Required > kMaxTemporalInstanceCount)
                 throw std::length_error("Streaming instance reserve exceeds DXR instance IDs");
@@ -177,7 +177,7 @@ namespace Smile {
         RebuildSceneTables();
         RaytracingScene.Build(Backend->Device, Backend->DirectQueue, Backend->SRVHeap,
                               SceneState->Scene, MaterialTable, MeshTable,
-                              SceneState->Camera.GetPosition(), MinimumCapacity);
+                              SceneState->Camera.GetPosition(), MinimumCapacity, Streaming != nullptr);
         SceneState->TlasTransformsVersion = SceneState->Scene.TransformsVersion();
     }
 
@@ -1074,7 +1074,7 @@ namespace Smile {
         }
         if (Applied != Result::Applied) return Applied;
 
-        RaytracingScene.MarkInstanceGeoDirty(FirstChanged);
+        RaytracingScene.MarkPageInstancesDirty(Scene, FirstChanged);
         MeshLights.Survey(Scene);
         InvalidateSceneStructureRegion(&Change.Minimum, &Change.Maximum);
         Settings().NotifySceneStructureChanged();

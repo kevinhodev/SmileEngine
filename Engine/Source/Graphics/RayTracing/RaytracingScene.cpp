@@ -73,6 +73,18 @@ namespace Smile {
         // Smile::FGpuInstanceGeo, ao lado das outras tabelas canonicas. A montagem continua aqui,
         // porque quem preenche tem de ser o dono da correspondencia com a TLAS.
         using FRTInstanceGeo = FGpuInstanceGeo;
+
+        u32 CheckedTlasSceneCount(const FScene& Scene) {
+            // DXR InstanceID is 24 bits and the temporal surface stores (id + 1) as float.
+            const auto Count = Scene.Renderables().size();
+            if (Count > kMaxTemporalInstanceCount)
+                throw std::runtime_error("TLAS instance IDs exceed the temporal and DXR limit");
+            return static_cast<u32>(Count);
+        }
+
+        bool SameOrigin(const Vec3& A, const Vec3& B) {
+            return A.X == B.X && A.Y == B.Y && A.Z == B.Z;
+        }
     }
 
     static_assert(FRaytracingScene::kInstanceSlots == FCommandQueue::kFramesInFlight,
@@ -110,7 +122,13 @@ namespace Smile {
         for (u32 s = 0; s < kInstanceSlots; ++s) {
             InstanceUpload[s].Reset();
             InstanceMapped[s] = nullptr;
+            InstanceUploadPrefix_[s] = 0;
         }
+        std::vector<D3D12_RAYTRACING_INSTANCE_DESC>{}.swap(WorldInstances_);
+        CacheStreamingInstances_ = false;
+        AccountedTlasVersions_.reset();
+        DirtyTlasSceneFirst_ = kInvalidSlot;
+        LastTlasSceneRowsScanned_ = LastTlasUploadRowsWritten_ = 0;
         InstanceCapacity_ = 0;
         TlasOrigin_     = {};
         Built          = false;
@@ -134,6 +152,7 @@ namespace Smile {
             RetiredBlas_.reserve(RetiredBlas_.size() + 1);
 
         MeshIt->second.erase(AddressIt);
+        AccountedTlasVersions_.reset();
         // A CHAVE sai daqui — o ponteiro do micro-map morto —, que sem isto ficaria pendurada e um
         // bake futuro poderia reusar o mesmo endereco de heap.
         //
@@ -572,6 +591,9 @@ namespace Smile {
             It->Readers.Direct = StreamedBuildFence_;
             StreamedRetired_.splice(StreamedRetired_.end(), StreamedActive_, It);
         } else {
+            // Revisit every possible cached reference. If the caller has not
+            // detached all instances, collection still rejects the retired BLAS.
+            DirtyTlasSceneFirst_ = std::min(DirtyTlasSceneFirst_, It->FirstCachedSceneIndex);
             StreamedAwaitingTlas_.splice(StreamedAwaitingTlas_.end(), StreamedActive_, It);
         }
         return true;
@@ -605,25 +627,16 @@ namespace Smile {
         }
     }
 
-    void FRaytracingScene::CollectInstances(const FScene& _Scene, const Vec3& _TlasOrigin,
-                                            std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& _Out) const {
-        // O InstanceID viaja ate os passes temporais por um canal FLOAT da superficie, como
-        // (id + 1). Acima de kMaxTemporalInstanceId ele deixa de round-tripar, e o desfecho nao e
-        // erro: e o objeto VIZINHO, em silencio. Recusar aqui e o unico ponto em que isso ainda e
-        // um diagnostico.
-        //
-        // O InstanceID do DXR tambem tem 24 bits, entao o mesmo teto vale para ele.
-        if (_Scene.Renderables().size() > kMaxTemporalInstanceCount)
-            throw std::runtime_error(
-                "TLAS com mais renderaveis que o InstanceID consegue enderecar (" +
-                std::to_string(_Scene.Renderables().size()) + " > " +
-                std::to_string(kMaxTemporalInstanceCount) + ")");
+    FRaytracingScene::FTlasSceneVersions::FTlasSceneVersions(const FScene& Scene)
+        : Structure(Scene.StructureVersion()), Transforms(Scene.TransformsVersion()),
+          StaticCasters(Scene.StaticCastersVersion()) {}
 
-        _Out.clear();
-        _Out.reserve(_Scene.Renderables().size());
-        u32 Idx = 0;
-        for (const FRenderable& R : _Scene.Renderables()) {
-            const u32 ThisIdx = Idx++;
+    void FRaytracingScene::AppendInstances(const FScene& _Scene, u32 First, const Vec3& _TlasOrigin,
+                                            std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& _Out,
+                                            bool TrackStreamed) {
+        const auto& Renderables = _Scene.Renderables();
+        for (u32 ThisIdx = First; ThisIdx < Renderables.size(); ++ThisIdx) {
+            const auto& R = Renderables[ThisIdx];
             if (!_Scene.GpuSlots().IsAlive(R.RaytracingHandle())) continue;
             const bool AlphaTest = R.Material && R.Material->Constants.AlphaTest;
             const FOpacityMicromapData* Omm = AlphaTest ? R.OpacityMicromap.get() : nullptr;
@@ -692,11 +705,51 @@ namespace Smile {
                 Inst.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
             Inst.AccelerationStructure               = BlasAddress;
             _Out.push_back(Inst);
+            if (TrackStreamed && !Omm && !StreamedByMesh_.empty()) {
+                const auto It = StreamedByMesh_.find(R.Mesh);
+                if (It != StreamedByMesh_.end()) {
+                    auto& FirstCached = It->second->FirstCachedSceneIndex;
+                    FirstCached = std::min(FirstCached, ThisIdx);
+                }
+            }
         }
     }
 
-    // Irma do CollectInstances: as duas percorrem a MESMA lista na MESMA ordem, e e essa ordem que
-    // liga as duas — o InstanceID que a TLAS carrega e o indice deste vetor, e e por ele que o hit
+    void FRaytracingScene::MarkPageInstancesDirty(const FScene& Scene, u32 First) {
+        InstanceGeoDirty_ = std::min(InstanceGeoDirty_, First);
+        if (!AccountedTlasVersions_) return;
+        const FTlasSceneVersions Current(Scene);
+        const auto& Previous = *AccountedTlasVersions_;
+        if (Current.Structure != Previous.Structure + 1 ||
+            Current.Transforms != Previous.Transforms + 1 ||
+            Current.StaticCasters != Previous.StaticCasters + 1) {
+            AccountedTlasVersions_.reset();
+            return;
+        }
+        AccountedTlasVersions_ = Current;
+        DirtyTlasSceneFirst_ = std::min(DirtyTlasSceneFirst_, First);
+    }
+
+    void FRaytracingScene::WriteInstanceUpload(
+        u32 Slot, const Vec3& Origin, std::span<const D3D12_RAYTRACING_INSTANCE_DESC> WorldInstances) {
+        const u32 Count = static_cast<u32>(WorldInstances.size());
+        const u32 First = SameOrigin(InstanceUploadOrigin_[Slot], Origin)
+            ? std::min(InstanceUploadPrefix_[Slot], Count) : 0;
+        auto* Destination = InstanceMapped[Slot];
+        for (u32 I = First; I < Count; ++I) {
+            auto Relative = WorldInstances[I];
+            Relative.Transform[0][3] -= Origin.X;
+            Relative.Transform[1][3] -= Origin.Y;
+            Relative.Transform[2][3] -= Origin.Z;
+            std::memcpy(Destination + static_cast<size_t>(I) * sizeof(Relative), &Relative, sizeof(Relative));
+        }
+        InstanceUploadPrefix_[Slot] = Count;
+        InstanceUploadOrigin_[Slot] = Origin;
+        LastTlasUploadRowsWritten_ = Count - First;
+    }
+
+    // AppendInstances usa a mesma lista e preserva a ordem pelos indices de cena.
+    // Essa ordem — o InstanceID que a TLAS carrega e o indice deste vetor, e e por ele que o hit
     // de RT indexa o snapshot. Preencher aqui, e nao no dono do volume DDGI, e o que garante que
     // as duas nunca sejam construidas em momentos diferentes.
     void FRaytracingScene::FillInstanceGeo(const FScene& _Scene, const FGpuMaterialTable& _Materials,
@@ -728,6 +781,7 @@ namespace Smile {
 
     void FRaytracingScene::MarkInstanceGeoDirty(u32 _First) {
         InstanceGeoDirty_ = std::min(InstanceGeoDirty_, _First);
+        AccountedTlasVersions_.reset();
     }
 
     void FRaytracingScene::CopyInstanceGeo(ID3D12GraphicsCommandList* _CL, u32 _Slot,
@@ -772,22 +826,52 @@ namespace Smile {
     bool FRaytracingScene::RecordTlasRebuild(ID3D12GraphicsCommandList4* _CL, const FScene& _Scene,
                                              const FGpuMaterialTable& _Materials,
                                              const FGpuMeshTable& _Meshes,
-                                             const Vec3& _TlasOrigin, u32 _FrameSlot) {
+                                             const Vec3& _TlasOrigin, u32 _FrameSlot,
+                                             bool MaterialStateChanged) {
+        LastTlasSceneRowsScanned_ = LastTlasUploadRowsWritten_ = 0;
         if (!Built || !Tlas || !TlasScratch || !_CL) return false;
 
-        std::vector<D3D12_RAYTRACING_INSTANCE_DESC> Instances;
-        CollectInstances(_Scene, _TlasOrigin, Instances);
-        if (Instances.empty() || _Scene.Renderables().size() > InstanceCapacity_) return false;
+        const u32 SceneCount = CheckedTlasSceneCount(_Scene);
+        if (SceneCount > InstanceCapacity_) return false;
 
         const u32 Slot = _FrameSlot % kInstanceSlots;
-        std::memcpy(InstanceMapped[Slot], Instances.data(),
-                    Instances.size() * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
+        u32 Count = 0;
+        if (CacheStreamingInstances_) {
+            const FTlasSceneVersions Versions(_Scene);
+            const u32 First = !MaterialStateChanged && AccountedTlasVersions_ == Versions
+                ? std::min(DirtyTlasSceneFirst_, SceneCount) : 0;
+            const auto Prefix = std::lower_bound(WorldInstances_.begin(), WorldInstances_.end(), First,
+                [](const auto& Instance, u32 SceneIndex) { return Instance.InstanceID < SceneIndex; });
+            const u32 Keep = static_cast<u32>(Prefix - WorldInstances_.begin());
+            for (u32& Uploaded : InstanceUploadPrefix_) Uploaded = std::min(Uploaded, Keep);
+
+            // An invalid OMM/BLAS can throw while collecting. On retry a
+            // partially rewritten suffix must force a full recollection.
+            AccountedTlasVersions_.reset();
+            WorldInstances_.resize(Keep);
+            AppendInstances(_Scene, First, {}, WorldInstances_, true);
+            LastTlasSceneRowsScanned_ = SceneCount - First;
+            AccountedTlasVersions_ = Versions;
+            DirtyTlasSceneFirst_ = kInvalidSlot;
+            Count = static_cast<u32>(WorldInstances_.size());
+            if (!Count) return false;
+            WriteInstanceUpload(Slot, _TlasOrigin, WorldInstances_);
+        } else {
+            std::vector<D3D12_RAYTRACING_INSTANCE_DESC> Instances;
+            Instances.reserve(SceneCount);
+            AppendInstances(_Scene, 0, _TlasOrigin, Instances);
+            Count = static_cast<u32>(Instances.size());
+            if (!Count) return false;
+            std::memcpy(InstanceMapped[Slot], Instances.data(), Instances.size() * sizeof(Instances.front()));
+            LastTlasSceneRowsScanned_ = SceneCount;
+            LastTlasUploadRowsWritten_ = Count;
+        }
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS TInputs{};
         TInputs.Type          = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
         TInputs.DescsLayout   = D3D12_ELEMENTS_LAYOUT_ARRAY;
         TInputs.Flags         = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-        TInputs.NumDescs      = static_cast<UINT>(Instances.size());
+        TInputs.NumDescs      = Count;
         TInputs.InstanceDescs = InstanceUpload[Slot]->GetGPUVirtualAddress();
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC TBuild{};
@@ -799,7 +883,7 @@ namespace Smile {
         GlobalUAVBarrier(_CL);
         RecordInstanceGeoUpload(_CL, _FrameSlot, _Scene, _Materials, _Meshes);
 
-        InstanceCount_ = static_cast<u32>(Instances.size());
+        InstanceCount_ = Count;
         TlasOrigin_     = _TlasOrigin;
         return true;
     }
@@ -808,7 +892,7 @@ namespace Smile {
                                  FTextureSRVHeap& _SRVHeap, const FScene& _Scene,
                                  const FGpuMaterialTable& _Materials,
                                  const FGpuMeshTable& _Meshes, const Vec3& _TlasOrigin,
-                                 u32 MinimumCapacity) {
+                                 u32 MinimumCapacity, bool CacheStreamingInstances) {
         if (!_Device.RaytracingSupported() || !_Device.Device5())
             throw std::runtime_error("DXR Tier 1.2 obrigatorio para construir a cena OMM");
 
@@ -1077,8 +1161,11 @@ namespace Smile {
         }
         BlasCount_ = NumBlas;
 
+        const u32 SceneCount = CheckedTlasSceneCount(_Scene);
+        const u32 Capacity = std::max(MinimumCapacity, SceneCapacityFor(SceneCount));
         std::vector<D3D12_RAYTRACING_INSTANCE_DESC> Instances;
-        CollectInstances(_Scene, _TlasOrigin, Instances);
+        Instances.reserve(CacheStreamingInstances ? Capacity : SceneCount);
+        AppendInstances(_Scene, 0, CacheStreamingInstances ? Vec3{} : _TlasOrigin, Instances);
         InstanceCount_ = static_cast<u32>(Instances.size());
 
         if (!Instances.empty()) {
@@ -1087,8 +1174,7 @@ namespace Smile {
             // os renderables, pois Visible pode ligar depois do load.
             // Capacidade COM folga (SceneCapacityFor): sem ela, o primeiro objeto criado no
             // editor ja nao cabia e o RecordTlasRebuild recusava, forcando um Build inteiro.
-            InstanceCapacity_ = std::max(MinimumCapacity,
-                SceneCapacityFor(static_cast<u32>(_Scene.Renderables().size())));
+            InstanceCapacity_ = Capacity;
             const UINT64 UploadSize =
                 static_cast<UINT64>(InstanceCapacity_) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
             for (u32 s = 0; s < kInstanceSlots; ++s) {
@@ -1097,8 +1183,10 @@ namespace Smile {
                 InstanceUpload[s] = Upload.Resource;
                 InstanceMapped[s] = Upload.Mapped;
             }
-            std::memcpy(InstanceMapped[0], Instances.data(),
-                        Instances.size() * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
+            if (CacheStreamingInstances)
+                WriteInstanceUpload(0, _TlasOrigin, Instances);
+            else
+                std::memcpy(InstanceMapped[0], Instances.data(), Instances.size() * sizeof(Instances.front()));
 
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS TInputs{};
             TInputs.Type          = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
@@ -1162,6 +1250,11 @@ namespace Smile {
         GeoBufSrv.Buffer.StructureByteStride = sizeof(FRTInstanceGeo);
         _SRVHeap.CreateSRV(_Device.Native(), InstanceGeoBuf.Get(), GeoBufSrv, InstanceGeoSRVSlot_);
 
+        if (CacheStreamingInstances) {
+            WorldInstances_ = std::move(Instances);
+            AccountedTlasVersions_.emplace(_Scene);
+            CacheStreamingInstances_ = true;
+        }
         Built = true;
         TlasOrigin_ = _TlasOrigin;
         const double BuildMB   = static_cast<double>(TotalBuild)   / (1024.0 * 1024.0);

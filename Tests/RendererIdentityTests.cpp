@@ -685,8 +685,10 @@ namespace Smile {
 
             Check(Pages.Source(B)->Geometry == Pages.Source(C)->Geometry, "shared pages need one catalog asset");
 
+            u32 SubmittedSlot = 0;
             const auto Frame = [&] {
                 R.RenderFrame();
+                SubmittedSlot = R.Backend->DirectQueue.FrameIndex();
                 R.PresentFrame();
                 CheckDevice(R);
                 const auto Stat = R.CameraGeometryStreamingStats();
@@ -706,6 +708,15 @@ namespace Smile {
             };
             const auto Trace = [&](const FTransform& Where) {
                 return TraceStreamedBlasProbe(R, Where.Position - Vec3{0, 0, 5});
+            };
+            const auto CheckDescriptors = [&] {
+                std::vector<D3D12_RAYTRACING_INSTANCE_DESC> Reference;
+                auto& Rt = R.RaytracingScene;
+                Rt.AppendInstances(Scene, 0, R.GetCameraPos(), Reference);
+                Check(Rt.InstanceCount() == Reference.size() &&
+                      std::memcmp(Reference.data(), Rt.InstanceMapped[SubmittedSlot],
+                                  Reference.size() * sizeof(D3D12_RAYTRACING_INSTANCE_DESC)) == 0,
+                      "cached TLAS upload must match a full recollection at the current origin");
             };
 
             R.SetCameraPose(AtA.Position, 0, 0);
@@ -742,6 +753,24 @@ namespace Smile {
                       R.CameraGeometryStreamingStats().BlasBytes > 0 &&
                       R.CameraGeometryStreamingStats().ReadsStarted == 2,
                   "the admitted page must own one uploaded mesh and a BLAS");
+            Check(R.CpuStats().TlasSceneRowsScanned == 1,
+                  "admitting one object must recollect only the TLAS suffix");
+            CheckDescriptors();
+
+            R.SetCameraPose(AtB.Position + Vec3{0.25f, 0, 0}, 0, 0);
+            Frame();
+            Check(R.CpuStats().TlasSceneRowsScanned == 0 &&
+                  R.CpuStats().TlasUploadRowsWritten == R.RaytracingScene.InstanceCount(),
+                  "moving the origin must rewrite this slice without recollecting scene descriptors");
+            CheckDescriptors();
+            Check(Trace(AtB) == static_cast<u32>(Scene.IndexOfRenderable(BId)) + 1u,
+                  "a rebased cached instance must remain at the same world position");
+
+            R.SetCameraPose(AtB.Position, 0, 0);
+            Frame(); // rotates back onto the slot that already contains this origin
+            Check(R.CpuStats().TlasSceneRowsScanned == 0 && R.CpuStats().TlasUploadRowsWritten == 0,
+                  "returning to a matching upload slice must keep the entire valid prefix");
+            CheckDescriptors();
 
             R.SetCameraPose(AtC.Position, 0, 0);
             Frame();
@@ -756,9 +785,33 @@ namespace Smile {
                   "shared geometry must survive a handoff between pages with only one resident slot");
             Check(Trace(AtC) == static_cast<u32>(Scene.IndexOfRenderable(CId)) + 1u && Trace(AtB) == 0,
                   "shared handoff must update the TLAS to the new cell only");
+            CheckDescriptors();
 
+            const bool TwoSided = R.DefaultMaterial.TwoSided;
+            R.DefaultMaterial.TwoSided = !TwoSided;
+            R.SceneState->TlasFlagsDirty = true;
+            Frame();
+            Check(R.CpuStats().TlasSceneRowsScanned == Scene.Renderables().size(),
+                  "material flag edits without a transform bump must invalidate cached descriptors");
+            CheckDescriptors();
+            R.DefaultMaterial.TwoSided = TwoSided;
+            R.SceneState->TlasFlagsDirty = true;
+            Frame();
+
+            // In the same frame, hide a base object and evict C. The page suffix
+            // alone cannot describe the new hole near the beginning of the list.
+            Scene.Renderables().front().Visible = false;
+            Scene.BumpTransformsVersion(0);
+            Scene.BumpStaticCastersVersion(0);
             R.SetCameraPose(AtA.Position, 0, 0);
+            Frame();
+            Check(Pages.ResidentIds(C).empty() &&
+                  R.CpuStats().TlasSceneRowsScanned == Scene.Renderables().size(),
+                  "a concurrent base edit must prevent prefix reuse across page eviction");
+            CheckDescriptors();
+
             const u64 AId = WaitPage(A);
+            CheckDescriptors();
             Check(Pages.ResidentIds(C).empty() && R.CameraGeometryStreamingStats().ActiveAssets == 1 &&
                       R.CameraGeometryStreamingStats().ReadsStarted == 3 &&
                       Trace(AtA) == static_cast<u32>(Scene.IndexOfRenderable(AId)) + 1u && Trace(AtC) == 0,
