@@ -351,6 +351,14 @@ set_target_properties(SmileSceneInstancePageTests PROPERTIES
 add_test(NAME Smile.SceneInstancePages COMMAND SmileSceneInstancePageTests)
 set_tests_properties(Smile.SceneInstancePages PROPERTIES LABELS "scene;gpu-driven;cpu" TIMEOUT 180)
 
+add_executable(SmileCookedMeshStreamTests CookedMeshStreamTests.cpp)
+target_compile_features(SmileCookedMeshStreamTests PRIVATE cxx_std_20)
+target_link_libraries(SmileCookedMeshStreamTests PRIVATE SmileEngine)
+set_target_properties(SmileCookedMeshStreamTests PROPERTIES
+    AUTOMOC OFF AUTOUIC OFF AUTORCC OFF FOLDER "Tests")
+add_test(NAME Smile.CookedMeshStream COMMAND SmileCookedMeshStreamTests)
+set_tests_properties(Smile.CookedMeshStream PROPERTIES LABELS "scene;gpu-driven;cpu" TIMEOUT 30)
+
 # Lista de candidatos e ranges (Fase 4). A logica e CPU pura; o device WARP existe so porque um
 # FGpuMesh valido precisa apontar para um pool D3D12 de verdade.
 add_executable(SmileGpuSceneCandidateTests

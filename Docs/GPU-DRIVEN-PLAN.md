@@ -2143,7 +2143,24 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > na ordem de submissão. Após a coleta, a admissão seguinte usa a nova
 > geração no buffer de candidatos.
 >
-> I/O assíncrono de geometria e orçamento em bytes seguem abertos.
+> **2026-11-25 — leitura assíncrona de geometria cozida.** O leitor abre
+> um `.smesh` v8 e busca apenas a entrada e os três intervalos da malha
+> pedida: VB, IB e triângulos de RT. O tamanho do catálogo tem de bater
+> com o payload antes das alocações. Um worker limita pedidos e bytes de
+> payload CPU, dedupando por caminho de catálogo e índice. O resultado
+> pronto fica reservado até ser consumido e descartado pelo chamador.
+>
+> Cancelar um pedido pendente devolve o crédito na hora. Se o worker já
+> começou, ele termina a leitura, descarta o resultado obsoleto e só então
+> devolve o crédito. A prova segura o worker num teleporte simulado,
+> recusa a página de destino com o orçamento ocupado e publica apenas o
+> resultado novo após liberar a leitura. A leitura parcial também bate
+> byte a byte com o importador para os três intervalos de um fixture v8.
+> Devolver o crédito antes da leitura cancelada terminar faz o teste falhar.
+>
+> A fila entrega geometria CPU. A ligação com a demanda da câmera, o upload
+> sem bloqueio e o orçamento de staging/VRAM até as fences de aposentadoria
+> seguem abertos.
 
 ### Objetivo
 

@@ -2,6 +2,7 @@
 #include "Smile/Core/Logger.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <fstream>
@@ -36,6 +37,71 @@ namespace Smile {
             const size_t Bytes = static_cast<size_t>(Count) * Stride;
             return Bytes <= Total - Offset;
         }
+
+        bool MeshRangesFit(const SMeshEntry& Entry, u64 BlobBytes) {
+            auto Fits = [BlobBytes](u64 Offset, u32 Count, u64 Stride) {
+                return Offset <= BlobBytes && Count * Stride <= BlobBytes - Offset;
+            };
+            return Fits(Entry.VertexOffset, Entry.VertexCount, sizeof(Vertex)) &&
+                   Fits(Entry.IndexOffset, Entry.IndexCount, sizeof(u32)) &&
+                   Fits(Entry.RTTriangleOffset, Entry.RTTriangleCount, sizeof(FRTTriangle));
+        }
+
+        bool ReadAt(std::ifstream& File, u64 Offset, void* Destination, u64 Bytes) {
+            return static_cast<bool>(
+                File.seekg(static_cast<std::streamoff>(Offset))
+                    .read(static_cast<char*>(Destination), static_cast<std::streamsize>(Bytes)));
+        }
+
+        template<class T>
+        bool ReadMeshArray(std::ifstream& File, u64 Offset, u32 Count, std::vector<T>& Out) {
+            Out.resize(Count);
+            return ReadAt(File, Offset, Out.data(), static_cast<u64>(Count) * sizeof(T));
+        }
+    }
+
+    u64 CookedMeshPayloadBytes(const SMeshEntry& Entry) {
+        return static_cast<u64>(Entry.VertexCount) * sizeof(Vertex) +
+               static_cast<u64>(Entry.IndexCount) * sizeof(u32) +
+               static_cast<u64>(Entry.RTTriangleCount) * sizeof(FRTTriangle);
+    }
+
+    std::optional<FCookedMeshPayload> ReadCookedMesh(const FCookedMeshSource& Source,
+                                                   u64 ReservedBytes) {
+        std::ifstream File(Source.MeshFile, std::ios::binary | std::ios::ate);
+        const std::streamoff FileSize = File.tellg();
+        if (FileSize < static_cast<std::streamoff>(sizeof(SMeshHeader))) return std::nullopt;
+        const auto FileBytes = static_cast<u64>(FileSize);
+        SMeshHeader Header{};
+        if (!ReadAt(File, 0, &Header, sizeof(Header)) || Header.Magic != kSMeshMagic ||
+            Header.Version != kCookedVersion || Source.MeshIndex >= Header.MeshCount)
+            return std::nullopt;
+
+        const u64 Blob = sizeof(Header) + static_cast<u64>(Header.MeshCount) * sizeof(SMeshEntry);
+        if (Blob > FileBytes) return std::nullopt;
+        FCookedMeshPayload Payload;
+        auto& Entry = Payload.Entry;
+        const u64 Position = sizeof(Header) + static_cast<u64>(Source.MeshIndex) * sizeof(Entry);
+        if (!ReadAt(File, Position, &Entry, sizeof(Entry)) ||
+            Entry.VertexCount == 0 || Entry.IndexCount == 0 || Entry.IndexCount % 3u != 0 ||
+            Entry.RTTriangleCount != Entry.IndexCount / 3u ||
+            CookedMeshPayloadBytes(Entry) != ReservedBytes ||
+            !MeshRangesFit(Entry, FileBytes - Blob))
+            return std::nullopt;
+
+        for (u32 Axis = 0; Axis < 3; ++Axis) {
+            if (!std::isfinite(Entry.AABBMin[Axis]) || !std::isfinite(Entry.AABBMax[Axis]) ||
+                Entry.AABBMin[Axis] > Entry.AABBMax[Axis])
+                return std::nullopt;
+        }
+        auto& Mesh = Payload.Mesh;
+        if (!ReadMeshArray(File, Blob + Entry.VertexOffset, Entry.VertexCount, Mesh.Vertices) ||
+            !ReadMeshArray(File, Blob + Entry.IndexOffset, Entry.IndexCount, Mesh.Indices) ||
+            !ReadMeshArray(File, Blob + Entry.RTTriangleOffset, Entry.RTTriangleCount, Mesh.RTTriangles) ||
+            std::any_of(Mesh.Indices.begin(), Mesh.Indices.end(),
+                        [&](u32 Index) { return Index >= Entry.VertexCount; }))
+            return std::nullopt;
+        return Payload;
     }
 
     FSceneImportResultPtr LoadCookedSceneData(const std::wstring& _ScenePath) {
@@ -123,15 +189,7 @@ namespace Smile {
             }
 
             for (const SMeshEntry& Entry : Imported->MeshEntries) {
-                if (Entry.VertexOffset > std::numeric_limits<size_t>::max() ||
-                    Entry.IndexOffset > std::numeric_limits<size_t>::max() ||
-                    Entry.RTTriangleOffset > std::numeric_limits<size_t>::max() ||
-                    !ArrayFits(static_cast<size_t>(Entry.VertexOffset), Entry.VertexCount,
-                               sizeof(Vertex), GeometryBytes) ||
-                    !ArrayFits(static_cast<size_t>(Entry.IndexOffset), Entry.IndexCount,
-                               sizeof(u32), GeometryBytes) ||
-                    !ArrayFits(static_cast<size_t>(Entry.RTTriangleOffset), Entry.RTTriangleCount,
-                               sizeof(FRTTriangle), GeometryBytes)) {
+                if (!MeshRangesFit(Entry, GeometryBytes)) {
                     LogError("LoadCookedScene: blob de geometria truncado");
                     return {};
                 }
