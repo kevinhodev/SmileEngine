@@ -2389,9 +2389,34 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > mostrou ganho no tempo de frame (2,26 ms antes e 2,49 ms depois
 > nos frames com troca).
 >
-> A GPU continua construindo a TLAS completa. A promoção a padrão e
-> o rollback seguem pendentes. Máscaras com OMM seguem pelo caminho
-> de carga e rebake existente.
+> **2026-11-25 — custo da TLAS na fila direta.**
+> O escopo `TLAS build` cobre o build DXR na GPU e sua barreira UAV.
+> A escrita dos descritores no upload pela CPU e a cópia do
+> `InstanceGeo` ficam fora desse escopo. O benchmark une os tempos
+> brutos da fila direta ao CSV de CPU pelo identificador do frame
+> submetido. O readback chega pelo ring de fences que já existe, com
+> dois frames extras no fim para completar as amostras.
+>
+> Na RTX 3060 Ti, as duas rodadas com 1M tiveram 34 trocas cada.
+> Nessas trocas, a TLAS foi de 8,55–8,84 ms na GPU na mediana, 88% do
+> intervalo GPU medido do frame. O tempo na CPU para preparar e gravar
+> o comando foi cerca de 0,095 ms na mediana. O primeiro lote de
+> admissões à célula A teve picos de 38,8–39,4 ms no escopo da TLAS.
+> A volta à mesma célula ficou entre 8,2 e 9,9 ms. A medição não isolou
+> a causa desse custo maior na primeira chegada.
+>
+> Com a câmera parada, nenhum dos 32 frames residentes por rodada
+> gravou build. Em 16 passos subcélula sem publicação de página, mudar
+> a origem reescreveu 1.001.024 descritores por frame sem revarrer a
+> cena. A mediana ficou em 7,08–7,10 ms na CPU e 11,80–12,26 ms na GPU.
+> Na rodada de 100 mil, as medianas na GPU foram 1,08 ms nas trocas
+> e 1,21 ms na mudança de origem isolada.
+>
+> O intervalo GPU e o tempo de parede medem etapas diferentes.
+> `wall_ms` abrange `RenderFrame` e `PresentFrame`, incluindo a espera
+> do slot, que pode refletir trabalho submetido em frames anteriores.
+> A promoção a padrão e o rollback seguem pendentes. Máscaras com OMM
+> seguem pelo caminho de carga e rebake existente.
 
 ### Catálogo de streaming v1
 

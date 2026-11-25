@@ -6,11 +6,16 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <locale>
+#include <sstream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace {
     using namespace Smile;
@@ -127,40 +132,92 @@ int wmain(int Argc, wchar_t** Argv) try {
     Require(Pages.Stats().LogicalInstances == kLogicalPages * kPageSize &&
             Pages.Stats().ResidentPages == 0, "fixture catalog did not start entirely logical");
 
+    const auto& Profiler = R.GetGpuProfiler();
+    Require(Profiler.IsInitialized(), "GPU timestamps unavailable");
     std::ofstream Csv(Output / "frames.csv");
+    Require(static_cast<bool>(Csv), "could not open timing CSV");
     Csv.imbue(std::locale::classic());
     Csv << "phase,frame,wall_ms,plan_ms,publish_ms,table_ms,main_view_ms,tlas_ms,draw_lists_ms,renderables,"
            "draw_list_scan,instance_scan,instance_dirty,spatial_active,indirect_reason,candidates,"
            "plans,cells_visited,pages_visited,residents_visited,pages_resident,pages_retiring,"
            "instances_resident,instances_retiring,result,cpu_bytes,staging_bytes,geometry_bytes,"
            "blas_bytes,scratch_bytes,reads_started,active_assets,evictions,fence_refusals,"
-           "tlas_scene_scan,tlas_upload_rows\n";
+           "tlas_scene_scan,tlas_upload_rows,tlas_build_instances,tlas_origin_changed,"
+           "gpu_source_frame,gpu_frame_ms,tlas_gpu_ms\n";
+
+    // A profiler result belongs to the previous occupant of a fence-protected
+    // frame slot. Keep the CPU row until that exact submitted frame is resolved.
+    struct FPendingSample {
+        u64 Frame;
+        bool BuiltTlas;
+        std::string CpuColumns;
+    };
+    std::deque<FPendingSample> Pending;
+    const auto CollectGpu = [&] {
+        if (Pending.empty() || Profiler.Results().empty() ||
+            Profiler.ResultsFrameIndex() < Pending.front().Frame) return;
+        const auto& Sample = Pending.front();
+        Require(Profiler.ResultsFrameIndex() == Sample.Frame, "GPU timestamps skipped a submitted CPU row");
+        u32 FrameScopes = 0, TlasScopes = 0;
+        f64 GpuFrameMs = 0, TlasGpuMs = 0;
+        for (const auto& Scope : Profiler.Results()) {
+            const std::string_view Name = Scope.Name;
+            if (Name == "Frame (GPU)") {
+                ++FrameScopes;
+                GpuFrameMs = Scope.RawMilliseconds;
+            }
+            if (Name == FRaytracingScene::kTlasBuildGpuScope) {
+                ++TlasScopes;
+                TlasGpuMs = Scope.RawMilliseconds;
+            }
+        }
+        Require(FrameScopes == 1 && GpuFrameMs > 0, "missing or invalid GPU frame timing");
+        Require(TlasScopes == static_cast<u32>(Sample.BuiltTlas) &&
+                (!Sample.BuiltTlas || (TlasGpuMs > 0 && TlasGpuMs <= GpuFrameMs)),
+                "GPU TLAS timestamps must match the recorded build");
+        Csv << Sample.CpuColumns << ',' << Profiler.ResultsFrameIndex() << ',' << GpuFrameMs << ',' << TlasGpuMs << '\n';
+        Csv.flush();
+        Require(static_cast<bool>(Csv), "could not write timing CSV");
+        Pending.pop_front();
+    };
 
     auto Pose = [&](const Vec3& Position) { R.SetCameraPose(Position, 0, 0); };
-    auto Frame = [&](const char* Phase) {
+    const auto SubmitFrame = [&] {
         const auto FrameBefore = R.GetFrameIndex();
         const auto Start = Clock::now();
         R.RenderFrame();
         R.PresentFrame();
         const double Wall = Milliseconds(Start);
-        Require(R.GetFrameIndex() == FrameBefore + 1, "renderer did not submit a frame");
+        Require(R.GetFrameIndex() == FrameBefore + 1 && R.CpuStats().SourceFrameIndex == FrameBefore,
+                "renderer did not publish the submitted frame's CPU stats");
+        CollectGpu();
+        return Wall;
+    };
+    auto Frame = [&](std::string_view Phase) {
+        const double Wall = SubmitFrame();
         const auto& C = R.CpuStats();
         const auto Pg = Pages.Stats();
         const auto& Plan = Pages.CameraPlan();
         const auto G = R.CameraGeometryStreamingStats();
         const auto Result = R.LastCameraInstancePageResult();
         Require(C.SpatialMainViewActive, "benchmark fell back from the spatial main view");
-        if (std::string_view(Phase) != "warmup") {
+        if (Phase != "warmup") {
             Require(C.DrawListCacheActive && C.DrawListSceneScanned <= kInstanceLimit,
                     "streaming must patch the draw list without scanning the base scene");
         }
         if (Result == EInstancePageResult::Applied) {
-            Require(C.TlasRecordMs > 0.0, "a page publication needs a recorded TLAS rebuild");
+            Require(C.TlasBuildInstances > 0, "a page publication needs a recorded TLAS rebuild");
             Require(C.TlasSceneRowsScanned <= kInstanceLimit,
                     "page rebuild must reuse the stable TLAS descriptor prefix");
             Require(C.InstanceRowsScanned == FGpuSceneInstanceTable::kColumns * kPageSize &&
                     C.InstanceRowsDirty == kPageSize,
                     "the instance table must visit only the slots in the published page");
+        }
+        if (Phase == "rebase_b") {
+            Require(Result == EInstancePageResult::Unchanged && Pg.ResidentPages == kPageLimit &&
+                    C.TlasOriginChanged && C.TlasBuildInstances > 0 &&
+                    C.TlasSceneRowsScanned == 0 && C.TlasUploadRowsWritten == C.TlasBuildInstances,
+                    "within-cell motion must only change the TLAS origin and rewrite the upload slice");
         }
         Require(Pg.ResidentPages + Pg.RetiringPages <= kPageLimit &&
                 Pg.ResidentInstances + Pg.RetiringInstances <= kInstanceLimit &&
@@ -172,7 +229,9 @@ int wmain(int Argc, wchar_t** Argv) try {
                 G.GeometryBytes <= kGeometryBudget && G.BlasBytes + G.ScratchBytes <= kBlasBudget,
                 "streaming exceeded an allocation budget");
 
-        Csv << Phase << ',' << FrameBefore << ',' << Wall << ',' << C.CameraPagePlanMs << ','
+        std::ostringstream Cpu;
+        Cpu.imbue(std::locale::classic());
+        Cpu << Phase << ',' << C.SourceFrameIndex << ',' << Wall << ',' << C.CameraPagePlanMs << ','
             << C.CameraPagePublishMs << ',' << C.SceneTablePrepareMs << ',' << C.MainViewPrepareMs << ','
             << C.TlasRecordMs << ','
             << C.BuildDrawListsMs << ',' << C.Renderables << ',' << C.DrawListSceneScanned << ','
@@ -183,8 +242,10 @@ int wmain(int Argc, wchar_t** Argv) try {
             << Pg.RetiringInstances << ',' << static_cast<unsigned>(Result) << ','
             << G.CpuBytes << ',' << G.StagingBytes << ',' << G.GeometryBytes << ',' << G.BlasBytes << ','
             << G.ScratchBytes << ',' << G.ReadsStarted << ',' << G.ActiveAssets << ',' << Pg.Evictions << ','
-            << Pg.FenceRefusals << ',' << C.TlasSceneRowsScanned << ',' << C.TlasUploadRowsWritten << '\n';
-        Csv.flush();
+            << Pg.FenceRefusals << ',' << C.TlasSceneRowsScanned << ',' << C.TlasUploadRowsWritten << ','
+            << C.TlasBuildInstances << ',' << C.TlasOriginChanged;
+        Pending.push_back({C.SourceFrameIndex, C.TlasBuildInstances > 0, std::move(Cpu).str()});
+        Require(Pending.size() <= FCommandQueue::kFramesInFlight, "GPU timings lagged past the frame-slot ring");
     };
     auto Frames = [&](const char* Phase, u32 Count) {
         for (u32 I = 0; I < Count; ++I) Frame(Phase);
@@ -221,6 +282,10 @@ int wmain(int Argc, wchar_t** Argv) try {
     Require(std::ranges::none_of(OldIds, [&](u64 Id) { return Scene.FindRenderable(Id); }),
             "the old destination still has live identities");
     Frames("steady_b", 16);
+    for (u32 I = 1; I <= 16; ++I) {
+        R.SetCameraPose(kB + Vec3{static_cast<f32>(I) * 0.125f, 0, 0}, 0, 0, false);
+        Frame("rebase_b");
+    }
     for (u32 I = 0; I < 10; ++I) {
         Pose(I % 2 == 0 ? kA : kB);
         Frame("oscillation");
@@ -235,6 +300,8 @@ int wmain(int Argc, wchar_t** Argv) try {
             !G.CpuBytes && !G.StagingBytes && !G.GeometryBytes && !G.BlasBytes && !G.ScratchBytes) {
             std::cout << "evict frames=" << I + 1 << " base=" << BaseCount
                       << " logical=" << Pages.Stats().LogicalInstances << std::endl;
+            for (u32 Tail = 0; Tail < FCommandQueue::kFramesInFlight; ++Tail) SubmitFrame();
+            Require(Pending.empty(), "missing GPU timestamps at the tail of the run");
             R.Shutdown();
             return 0;
         }

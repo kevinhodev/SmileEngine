@@ -168,17 +168,20 @@ namespace Smile {
         // O TLAS vive relativo a camera (Cyberpunk 2077, GPU Zen 3, sec. 7.3.1): mover a camera
         // muda a translacao de TODAS as instancias, mesmo quando o mundo autoral ficou parado.
         // TlasFlagsDirty cobre ainda mask/two-sided de material (opacidade e do OMM, nao flag da TLAS).
+        const bool OriginChanged = !RaytracingScene.IsTlasOriginCurrent(Vw.CameraPosition);
         if (RaytracingScene.IsBuilt() &&
             (SceneState->Scene.TransformsVersion() != SceneState->TlasTransformsVersion ||
              RaytracingScene.HasDirtyInstanceGeo() || SceneState->TlasFlagsDirty ||
              RaytracingScene.NeedsStreamedTlasReplacement() ||
-             !RaytracingScene.IsTlasOriginCurrent(Vw.CameraPosition))) {
+             OriginChanged)) {
             FCpuScopeTimer TlasTimer(CpuStatsBuilding.TlasRecordMs);
             Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> TlasCL;
             if (SUCCEEDED(CommandList->QueryInterface(IID_PPV_ARGS(&TlasCL))) &&
-                RaytracingScene.RecordTlasRebuild(TlasCL.Get(), SceneState->Scene,
+                RaytracingScene.RecordTlasRebuild(TlasCL.Get(), Backend->DirectProfiler, SceneState->Scene,
                                                   MaterialTable, MeshTable,
                                                   Vw.CameraPosition, FrameSlot, SceneState->TlasFlagsDirty)) {
+                CpuStatsBuilding.TlasBuildInstances = RaytracingScene.InstanceCount();
+                CpuStatsBuilding.TlasOriginChanged = OriginChanged;
                 CpuStatsBuilding.TlasSceneRowsScanned = RaytracingScene.LastTlasSceneRowsScanned();
                 CpuStatsBuilding.TlasUploadRowsWritten = RaytracingScene.LastTlasUploadRowsWritten();
                 SceneState->TlasTransformsVersion = SceneState->Scene.TransformsVersion();

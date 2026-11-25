@@ -15,6 +15,7 @@
 namespace Smile {
     class FD3D12Device;
     class FCommandQueue;
+    class FGpuProfiler;
     class FTextureSRVHeap;
     class FScene;
     class FGpuMesh;
@@ -49,7 +50,8 @@ namespace Smile {
         // NVIDIA/UE p/ TLAS); in-place: mesmo buffer/VA, o SRV segue valido. Retorna false
         // se nao ha TLAS ou se ha mais instancias que a capacidade do load (ai so o Build
         // completo resolve — NAO pode ser chamado mid-frame).
-        bool RecordTlasRebuild(ID3D12GraphicsCommandList4* CL, const FScene& Scene,
+        static constexpr const char* kTlasBuildGpuScope = "TLAS build";
+        bool RecordTlasRebuild(ID3D12GraphicsCommandList4* CL, FGpuProfiler& Profiler, const FScene& Scene,
                                const FGpuMaterialTable& Materials, const FGpuMeshTable& Meshes,
                                const Vec3& TlasOrigin, u32 FrameSlot, bool MaterialStateChanged);
         u32 LastTlasSceneRowsScanned() const { return LastTlasSceneRowsScanned_; }

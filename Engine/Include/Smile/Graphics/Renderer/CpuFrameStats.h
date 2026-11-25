@@ -156,6 +156,8 @@ namespace Smile {
         f64 SceneTablePrepareMs = 0.0;
         f64 MainViewPrepareMs = 0.0;
         f64 TlasRecordMs = 0.0; // CPU instance collection and command recording
+        u32 TlasBuildInstances = 0; // descriptors handed to a successfully recorded DXR build
+        bool TlasOriginChanged = false;
         u32 TlasSceneRowsScanned = 0;
         u32 TlasUploadRowsWritten = 0;
 
@@ -298,7 +300,8 @@ namespace Smile {
         void ResetFrame() {
             BuildDrawListsMs = CullSortMs = BatchSortMs = ShadowListsMs = SubmitMs = 0.0;
             CameraPagePlanMs = CameraPagePublishMs = SceneTablePrepareMs = MainViewPrepareMs = TlasRecordMs = 0.0;
-            TlasSceneRowsScanned = TlasUploadRowsWritten = 0;
+            TlasBuildInstances = TlasSceneRowsScanned = TlasUploadRowsWritten = 0;
+            TlasOriginChanged = false;
             DrawItems = VisibleItems = OccludedItems = 0;
             DrawListCacheActive = false;
             DrawListSceneScanned = DrawListRowsPatched = DrawListCullVisited = 0;

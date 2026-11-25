@@ -2,6 +2,7 @@
 #include "Smile/Graphics/Backend/D3D12/GpuResources.h"
 #include "Smile/Graphics/Backend/D3D12/D3D12Device.h"
 #include "Smile/Graphics/Debug/VramTracker.h"
+#include "Smile/Graphics/Debug/GpuProfiler.h"
 #include "Smile/Graphics/Backend/D3D12/CommandQueue.h"
 #include "Smile/Scene/CapturedIdentity.h"
 #include "Smile/Graphics/Backend/D3D12/TextureSRVHeap.h"
@@ -823,7 +824,8 @@ namespace Smile {
         InstanceGeoDirty_ = kInvalidSlot;
     }
 
-    bool FRaytracingScene::RecordTlasRebuild(ID3D12GraphicsCommandList4* _CL, const FScene& _Scene,
+    bool FRaytracingScene::RecordTlasRebuild(ID3D12GraphicsCommandList4* _CL, FGpuProfiler& Profiler,
+                                             const FScene& _Scene,
                                              const FGpuMaterialTable& _Materials,
                                              const FGpuMeshTable& _Meshes,
                                              const Vec3& _TlasOrigin, u32 _FrameSlot,
@@ -878,9 +880,12 @@ namespace Smile {
         TBuild.Inputs                           = TInputs;
         TBuild.ScratchAccelerationStructureData = TlasScratch->GetGPUVirtualAddress();
         TBuild.DestAccelerationStructureData    = Tlas->GetGPUVirtualAddress();
-        _CL->BuildRaytracingAccelerationStructure(&TBuild, 0, nullptr);
-        // WAR/RAW: o proximo consumidor (trace) e o proximo rebuild (scratch) esperam o build.
-        GlobalUAVBarrier(_CL);
+        {
+            FGpuScope Scope(Profiler, _CL, kTlasBuildGpuScope);
+            _CL->BuildRaytracingAccelerationStructure(&TBuild, 0, nullptr);
+            // WAR/RAW: o proximo consumidor (trace) e o proximo rebuild (scratch) esperam o build.
+            GlobalUAVBarrier(_CL);
+        }
         RecordInstanceGeoUpload(_CL, _FrameSlot, _Scene, _Materials, _Meshes);
 
         InstanceCount_ = Count;
