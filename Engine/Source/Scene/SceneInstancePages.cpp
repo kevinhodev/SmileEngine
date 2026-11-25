@@ -47,6 +47,15 @@ namespace Smile {
     }
 
     bool FSceneInstancePages::RegisterSpatial(u64 Page, u64 Prototype, std::vector<FTransform> Transforms) {
+        return RegisterInCell(Page, Prototype, 0, std::move(Transforms));
+    }
+
+    bool FSceneInstancePages::RegisterStreamedSpatial(u64 Page, u64 Geometry, std::vector<FTransform> Transforms) {
+        return RegisterInCell(Page, 0, Geometry, std::move(Transforms));
+    }
+
+    bool FSceneInstancePages::RegisterInCell(u64 Page, u64 Prototype, u64 Geometry,
+                                             std::vector<FTransform> Transforms) {
         if (Transforms.empty() || Pages_.contains(Page)) return false;
         const auto Cell = CellFor(Transforms.front().Position);
         if (!Cell || std::any_of(Transforms.begin(), Transforms.end(), [&](const FTransform& T) {
@@ -58,7 +67,7 @@ namespace Smile {
         try {
             if (Members.size() == Members.capacity())
                 Members.reserve(std::max<size_t>(1, Members.capacity() * 2));
-            if (!Register(Page, Prototype, std::move(Transforms))) {
+            if (!RegisterPage(Page, Prototype, Geometry, std::move(Transforms))) {
                 if (Added) CameraCells_.erase(Bucket);
                 return false;
             }
@@ -110,8 +119,10 @@ namespace Smile {
                         const bool Resident = Entry.State == EState::Resident;
                         if (!Resident) {
                             if (!Near) continue;
-                            const auto* Prototype = Scene.FindRenderable(Entry.Prototype);
-                            if (!Prototype || Prototype->FromInstancePage) continue;
+                            if (!Entry.Geometry) {
+                                const auto* Prototype = Scene.FindRenderable(Entry.Prototype);
+                                if (!Prototype || Prototype->FromInstancePage) continue;
+                            }
                         }
                         Choices.push_back({Id, static_cast<u32>(Entry.Transforms.size()), Distance, Resident});
                     }
@@ -153,14 +164,21 @@ namespace Smile {
     }
 
     bool FSceneInstancePages::Register(u64 Page, u64 Prototype, std::vector<FTransform> Transforms) {
-        if (!Page || !Prototype || Transforms.empty() || Transforms.size() > std::numeric_limits<u32>::max())
+        return RegisterPage(Page, Prototype, 0, std::move(Transforms));
+    }
+
+    bool FSceneInstancePages::RegisterPage(u64 Page, u64 Prototype, u64 Geometry,
+                                          std::vector<FTransform> Transforms) {
+        if (!Page || bool(Prototype) == bool(Geometry) || Transforms.empty() || Transforms.size() > std::numeric_limits<u32>::max())
             return false;
         if (std::any_of(Transforms.begin(), Transforms.end(), [](const FTransform& T) {
             return !Finite(T.Position) || !Finite(T.RotationEuler) || !Finite(T.Scale);
         })) return false;
         const size_t Count = Transforms.size();
-        if (!Pages_.try_emplace(Page, FPage{ Prototype, std::move(Transforms), {}, {}, EState::Logical }).second)
-            return false;
+        const auto [It, Inserted] = Pages_.try_emplace(Page,
+            FPage{ Prototype, std::move(Transforms), {}, {}, EState::Logical });
+        if (!Inserted) return false;
+        It->second.Geometry = Geometry;
         ++Stats_.LogicalPages;
         Stats_.LogicalInstances += Count;
         return true;
@@ -180,7 +198,8 @@ namespace Smile {
     std::optional<FInstancePageSource> FSceneInstancePages::Source(u64 Page) const {
         const auto It = Pages_.find(Page);
         if (It == Pages_.end()) return std::nullopt;
-        return FInstancePageSource{It->second.Prototype, static_cast<u32>(It->second.Transforms.size())};
+        return FInstancePageSource{It->second.Prototype, static_cast<u32>(It->second.Transforms.size()),
+                                   It->second.Geometry};
     }
 
     std::span<const u64> FSceneInstancePages::ResidentIds(u64 Page) const {
@@ -188,7 +207,8 @@ namespace Smile {
         return It != Pages_.end() ? std::span<const u64>(It->second.Residents) : std::span<const u64>{};
     }
 
-    EInstancePageResult FSceneInstancePages::Admit(FScene& Scene, u64 Page, FInstancePageChange& Change) {
+    EInstancePageResult FSceneInstancePages::Admit(FScene& Scene, u64 Page, FInstancePageChange& Change,
+                                                   const FRenderable* StreamedTemplate) {
         using E = EInstancePageResult;
         const auto It = Pages_.find(Page);
         if (It == Pages_.end()) return E::UnknownPage;
@@ -212,7 +232,9 @@ namespace Smile {
             return E::WaitingForFences;
         }
 
-        const auto* Prototype = Scene.FindRenderable(Entry.Prototype);
+        if (Entry.Geometry && (!StreamedTemplate || !StreamedTemplate->Mesh ||
+                               !StreamedTemplate->Mesh->IsValid())) return E::GeometryPending;
+        const auto* Prototype = Entry.Geometry ? StreamedTemplate : Scene.FindRenderable(Entry.Prototype);
         if (!Prototype || Prototype->FromInstancePage) return E::MissingPrototype;
         std::vector<FRenderable> Batch(Count, *Prototype);
         for (u32 Index = 0; Index < Count; ++Index) {
@@ -296,8 +318,9 @@ namespace Smile {
         Retiring_.resize(Kept);
     }
 
-    EInstancePageResult FScene::AdmitInstancePage(u64 Page, FInstancePageChange& Change) {
-        return InstancePages_.Admit(*this, Page, Change);
+    EInstancePageResult FScene::AdmitInstancePage(u64 Page, FInstancePageChange& Change,
+                                                  const FRenderable* StreamedTemplate) {
+        return InstancePages_.Admit(*this, Page, Change, StreamedTemplate);
     }
 
     EInstancePageResult FScene::EvictInstancePage(u64 Page, const FGpuFenceSet& Required,

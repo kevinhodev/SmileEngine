@@ -79,6 +79,23 @@ namespace Smile {
     class FScene;
     enum class EInstancePageResult : u8;
     struct FInstancePageCameraPlan;
+    struct FCookedMeshSource;
+    struct FTransform;
+    struct FRenderable;
+    struct FCameraGeometryStreamingConfig {
+        u32 MeshSlots = 0;
+        u32 ReadRequests = 0;
+        u64 CpuBytes = 0;
+        u64 StagingBytes = 0;
+        u64 GeometryBytes = 0;
+        u64 BlasBytes = 0;
+    };
+    struct FCameraGeometryStreamingStats {
+        u64 CpuBytes = 0, StagingBytes = 0, GeometryBytes = 0;
+        u64 BlasBytes = 0, ScratchBytes = 0;
+        u64 ReadsStarted = 0;
+        u32 ActiveAssets = 0;
+    };
     class FRenderBackend;
     struct FRendererSceneState;
     struct FRendererFrameState;
@@ -342,6 +359,12 @@ namespace Smile {
         // Apply one transition on the same explicit submission boundary as scene edits.
         EInstancePageResult ApplyCameraInstancePage();
         EInstancePageResult LastCameraInstancePageResult() const;
+        // One-time opt-in setup reserves slots at a submission boundary.
+        // Streamed pages use the renderer's opaque default material.
+        bool EnableCameraGeometryStreaming(FCameraGeometryStreamingConfig Config);
+        bool RegisterStreamedInstancePage(u64 Page, const FCookedMeshSource& Source, u64 PayloadBytes,
+                                          std::vector<FTransform> Transforms);
+        FCameraGeometryStreamingStats CameraGeometryStreamingStats() const;
 
         // Invalida apenas a regiao afetada do DDGI. Em mudancas espaciais, informe os bounds
         // antigo e novo; mudancas de energia tambem exigem MarkSceneContentDirty().
@@ -770,6 +793,9 @@ namespace Smile {
         // A caixa opcional e a AABB de mundo do objeto que nasceu ou morreu: so as sondas do
         // DDGI ali dentro reavaliam, em vez do atlas inteiro (ver FDDGI::InvalidateRegion).
         EInstancePageResult TryPublishCameraInstancePage(const FInstancePageCameraPlan& Plan);
+        void TickCameraGeometryStreaming(const FInstancePageCameraPlan* Plan, const FGpuFenceSet& Completed);
+        EInstancePageResult PrepareCameraStreamedGeometry(u64 Geometry, FRenderable& Prototype);
+        void ResetCameraGeometryStreaming(bool ClearCatalog);
         bool SceneStructureNeedsResize(u64 Count, u64 Slots) const;
         void InvalidateSceneStructureRegion(const Vec3* ChangedMin, const Vec3* ChangedMax);
         void OnSceneStructureChanged(const Vec3* ChangedMin = nullptr,

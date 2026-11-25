@@ -27,8 +27,15 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <semaphore>
 
 namespace Smile {
+    struct FCookedMeshStreamTestAccess {
+        static std::unique_ptr<FCookedMeshStream> Make(u64 Bytes, u32 Jobs, auto Reader) {
+            return std::unique_ptr<FCookedMeshStream>(new FCookedMeshStream(Bytes, Jobs, std::move(Reader)));
+        }
+    };
+
     struct FRendererIdentityTestAccess {
         struct FVolumeFrame {u32 Frame,Sample,Compacted;std::vector<u32> Ids,Counts;std::array<u8,640> Constants;};
         static FVolumeFrame ObserveVolume(Renderer& R) {
@@ -550,6 +557,163 @@ namespace Smile {
             Check(Rt.StreamedOpaqueBlasState(B->Mesh) == State::Unknown &&
                       Rt.StreamedBlasStats().ResultBytes == 0 && Rt.StreamedBlasStats().ScratchBytes == 0,
                   "the cancelled build must return both charges without publishing its address");
+        }
+
+        static void CheckCameraGeometryStreaming(Renderer& R, const wchar_t* ReloadPath) {
+            using Result = EInstancePageResult;
+            auto Check = [](bool Valid, const char* What) {
+                if (!Valid) throw std::runtime_error(What);
+            };
+
+            struct FFixtureFile {
+                std::filesystem::path Path;
+                ~FFixtureFile() {
+                    std::error_code Ignored;
+                    std::filesystem::remove(Path, Ignored);
+                }
+            } Fixture;
+            Fixture.Path = std::filesystem::temp_directory_path() /
+                ("smile-camera-geometry-" +
+                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".smesh");
+            FMesh Mesh = FMesh::CreateCube();
+            const u32 Verts = static_cast<u32>(Mesh.Vertices.size());
+            const u32 Indices = static_cast<u32>(Mesh.Indices.size());
+            BuildRTTriangles(Mesh.Vertices.data(), Verts, Mesh.Indices.data(), Indices, Mesh.RTTriangles);
+            const u64 Vb = Verts * sizeof(Vertex);
+            const u64 Ib = Indices * sizeof(u32);
+            const u64 Rt = Mesh.RTTriangles.size() * sizeof(FRTTriangle);
+            const u64 Bytes = Vb + Ib + Rt;
+            const SMeshHeader Header{kSMeshMagic, kCookedVersion, 2, 0};
+            SMeshEntry Entries[2]{};
+            for (u32 I = 0; I < 2; ++I) {
+                auto& E = Entries[I];
+                E.VertexCount = Verts;
+                E.IndexCount = Indices;
+                E.RTTriangleCount = static_cast<u32>(Mesh.RTTriangles.size());
+                E.AABBMin[0] = E.AABBMin[1] = E.AABBMin[2] = -0.5f;
+                E.AABBMax[0] = E.AABBMax[1] = E.AABBMax[2] = 0.5f;
+                E.VertexOffset = I * Bytes;
+                E.IndexOffset = E.VertexOffset + Vb;
+                E.RTTriangleOffset = E.IndexOffset + Ib;
+            }
+            {
+                std::ofstream Out(Fixture.Path, std::ios::binary);
+                Out.write(reinterpret_cast<const char*>(&Header), sizeof(Header));
+                Out.write(reinterpret_cast<const char*>(Entries), sizeof(Entries));
+                for (u32 I = 0; I < 2; ++I) {
+                    Out.write(reinterpret_cast<const char*>(Mesh.Vertices.data()), Vb);
+                    Out.write(reinterpret_cast<const char*>(Mesh.Indices.data()), Ib);
+                    Out.write(reinterpret_cast<const char*>(Mesh.RTTriangles.data()), Rt);
+                }
+                Check(static_cast<bool>(Out), "could not write the camera-streaming mesh fixture");
+            }
+
+            auto* Device = R.Backend->Device.Native();
+            const u64 PackedRt = (Vb + Ib + sizeof(FRTTriangle) - 1) / sizeof(FRTTriangle) * sizeof(FRTTriangle);
+            const auto Desc = GpuResources::BufferDesc(PackedRt + Rt);
+            const u64 Allocation = Device->GetResourceAllocationInfo(0, 1, &Desc).SizeInBytes;
+            Check(R.EnableCameraGeometryStreaming({1, 2, Bytes, Allocation, Allocation, 16ull << 20}),
+                  "failed to reserve exactly one streamed mesh slot and one mesh of CPU and GPU bytes");
+
+            struct FReadGate {
+                std::binary_semaphore Started{0};
+                std::binary_semaphore Release{0};
+                bool Held = false; // used by the worker
+            };
+            const auto Gate = std::make_shared<FReadGate>();
+            R.SceneState->GeometryStreaming->Reads = FCookedMeshStreamTestAccess::Make(Bytes, 2,
+                [Gate](const FCookedMeshSource& Source, u64 Size) -> std::optional<FCookedMeshPayload> {
+                    auto Payload = ReadCookedMesh(Source, Size);
+                    if (Source.MeshIndex == 0 && !Gate->Held) {
+                        Gate->Held = true;
+                        Gate->Started.release();
+                        if (!Gate->Release.try_acquire_for(std::chrono::seconds(10))) return std::nullopt;
+                    }
+                    return Payload;
+                });
+
+            auto& Scene = R.GetScene();
+            auto& Pages = Scene.InstancePages();
+            Check(Pages.SetBudget({1, 1}) && Pages.SetCameraPolicy({32, 0, 0, true, true}),
+                  "could not configure camera-driven pages");
+            constexpr u64 A = 10001, B = 10002, C = 10003;
+            FTransform AtA, AtB, AtC;
+            AtA.Position = {17408.0f, 12.0f, 8.0f};
+            AtB.Position = AtA.Position + Vec3{128.0f, 0.0f, 0.0f};
+            AtC.Position = AtB.Position + Vec3{128.0f, 0.0f, 0.0f};
+            Check(R.RegisterStreamedInstancePage(A, {Fixture.Path, 0}, Bytes, {AtA}) &&
+                  R.RegisterStreamedInstancePage(B, {Fixture.Path, 1}, Bytes, {AtB}) &&
+                  R.RegisterStreamedInstancePage(C, {Fixture.Path, 1}, Bytes, {AtC}),
+                  "could not register three pages backed by two disk entries");
+            Check(Pages.Source(B)->Geometry == Pages.Source(C)->Geometry, "shared pages need one catalog asset");
+
+            const auto Frame = [&] {
+                R.RenderFrame();
+                R.PresentFrame();
+                CheckDevice(R);
+                const auto Stat = R.CameraGeometryStreamingStats();
+                Check(Stat.CpuBytes <= Bytes && Stat.GeometryBytes <= Allocation && Stat.StagingBytes <= Allocation,
+                      "camera streaming exceeded the one-mesh budget");
+            };
+            const auto WaitPage = [&](u64 Page) -> u64 {
+                for (u32 I = 0; I < 150 && Pages.ResidentIds(Page).empty(); ++I) {
+                    Frame();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (Pages.ResidentIds(Page).size() != 1) {
+                    throw std::runtime_error("camera did not publish the ready page " + std::to_string(Page) +
+                        ", result=" + std::to_string(static_cast<int>(R.LastCameraInstancePageResult())));
+                }
+                return Pages.ResidentIds(Page).front();
+            };
+            const auto Trace = [&](const FTransform& Where) {
+                return TraceStreamedBlasProbe(R, Where.Position - Vec3{0, 0, 5});
+            };
+
+            R.SetCameraPose(AtA.Position, 0, 0);
+            Frame();
+            Check(Gate->Started.try_acquire_for(std::chrono::seconds(5)),
+                  "camera must request the first cell from disk");
+            Check(Pages.ResidentIds(A).empty() && R.CameraGeometryStreamingStats().CpuBytes == Bytes,
+                  "a delayed disk payload cannot admit a page");
+
+            R.SetCameraPose(AtB.Position, 0, 0);
+            Frame();
+            Check(R.LastCameraInstancePageResult() == Result::GeometryBudget &&
+                      Pages.ResidentIds(A).empty() && Pages.ResidentIds(B).empty() &&
+                      R.CameraGeometryStreamingStats().ReadsStarted == 1,
+                  "teleport must wait for the cancelled read to return its charge");
+            Gate->Release.release();
+            const u64 BId = WaitPage(B);
+            const auto BAddress = Scene.FindRenderable(BId)->Mesh->VertexBufferGPUVA();
+            Check(Pages.ResidentIds(A).empty() &&
+                      Trace(AtB) == static_cast<u32>(Scene.IndexOfRenderable(BId)) + 1u,
+                  "the destination must appear in the actual TLAS without the cancelled page");
+            Check(R.CameraGeometryStreamingStats().GeometryBytes == Allocation &&
+                      R.CameraGeometryStreamingStats().BlasBytes > 0 &&
+                      R.CameraGeometryStreamingStats().ReadsStarted == 2,
+                  "the admitted page must own one uploaded mesh and a BLAS");
+
+            R.SetCameraPose(AtC.Position, 0, 0);
+            const u64 CId = WaitPage(C);
+            Check(Pages.ResidentIds(B).empty() &&
+                      Scene.FindRenderable(CId)->Mesh->VertexBufferGPUVA() == BAddress &&
+                      R.CameraGeometryStreamingStats().ReadsStarted == 2,
+                  "shared geometry must survive a handoff between pages with only one resident slot");
+            Check(Trace(AtC) == static_cast<u32>(Scene.IndexOfRenderable(CId)) + 1u && Trace(AtB) == 0,
+                  "shared handoff must update the TLAS to the new cell only");
+
+            R.SetCameraPose(AtA.Position, 0, 0);
+            const u64 AId = WaitPage(A);
+            Check(Pages.ResidentIds(C).empty() && R.CameraGeometryStreamingStats().ActiveAssets == 1 &&
+                      R.CameraGeometryStreamingStats().ReadsStarted == 3 &&
+                      Trace(AtA) == static_cast<u32>(Scene.IndexOfRenderable(AId)) + 1u && Trace(AtC) == 0,
+                  "an unrelated page must reuse the retired resource budget and replace the TLAS hit");
+            Check(R.LoadCookedScene(ReloadPath), "reload with a streamed page resident failed");
+            const auto After = R.CameraGeometryStreamingStats();
+            Check(!Pages.Source(A) && After.ActiveAssets == 0 && After.CpuBytes == 0 &&
+                      After.StagingBytes == 0 && After.GeometryBytes == 0 && After.BlasBytes == 0,
+                  "reload must clear streamed instances, catalog and GPU charges");
         }
 
         static FQueuedGeoRead QueueGeoRead(Renderer& R, u32 Index) {
@@ -2478,6 +2642,7 @@ int wmain(int Argc, wchar_t** Argv) try {
     }
     FRendererIdentityTestAccess::CheckOrderedSelectionFixture(R);
     FRendererIdentityTestAccess::CheckStreamedBlas(R);
+    FRendererIdentityTestAccess::CheckCameraGeometryStreaming(R, Argv[1]);
     R.Shutdown();
     std::cout << "PASS: renderer lifecycle, pending pick, slot reuse, visibility, reload e A/B "
                  "do picking bindless\n";

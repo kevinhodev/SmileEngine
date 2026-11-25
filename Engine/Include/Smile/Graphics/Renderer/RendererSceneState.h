@@ -4,6 +4,10 @@
 #include "Smile/Graphics/Renderer/PassContext.h"
 #include "Smile/Graphics/Scene/GpuRasterFallback.h"
 #include "Smile/Scene/Scene.h"
+#include "Smile/Graphics/Renderer/Renderer.h"
+#include "Smile/Scene/CookedMeshStream.h"
+#include "Smile/Scene/CookedMeshGpuUploads.h"
+#include <map>
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -67,12 +71,37 @@ namespace Smile {
         }
     };
 
+    struct FCameraGeometryStreaming {
+        struct FCatalogEntry { FCookedMeshSource Source; u64 Bytes; };
+        struct FAsset {
+            u64 Ticket = 0;
+            u32 ResidentPages = 0;
+            bool Uploaded = false;
+            bool Registered = false;
+            bool Retiring = false;
+        };
+
+        FCameraGeometryStreaming(ID3D12Device& Device, FUploadQueue& Queue,
+                                 FCameraGeometryStreamingConfig Limits)
+            : Config(Limits), Reads(std::make_unique<FCookedMeshStream>(Limits.CpuBytes, Limits.ReadRequests)),
+              Uploads(Device, Queue, {Limits.StagingBytes, Limits.GeometryBytes}) {}
+
+        FCameraGeometryStreamingConfig Config;
+        std::unique_ptr<FCookedMeshStream> Reads;
+        FCookedMeshGpuUploads Uploads;
+        std::vector<FCatalogEntry> Catalog;
+        std::map<std::pair<std::filesystem::path, u32>, u64> CatalogIds;
+        std::unordered_map<u64, FAsset> Assets;
+        std::unordered_map<u64, u64> ResidentPages;
+    };
+
     // Estado CPU persistente que descreve a cena observada pelo renderer.
     struct FRendererSceneState {
         FCamera Camera;
         FScene  Scene;
         FDrawListCache DrawLists;
         EInstancePageResult LastCameraPageResult = EInstancePageResult::Unchanged;
+        std::unique_ptr<FCameraGeometryStreaming> GeometryStreaming;
 
         // O Id sobrevive a mudancas nas listas; o indice e apenas o cache do frame atual.
         FSceneObjectRef Selection;

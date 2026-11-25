@@ -1154,7 +1154,7 @@ namespace Smile {
     void GpuSceneSetupTables(FGpuMaterialTable& Materials, FGpuMeshTable& Meshes,
                              FGpuSceneInstanceTable& Instances, ID3D12Device* Device,
                              FTextureSRVHeap& SRVHeap, std::span<FMaterial* const> MaterialList,
-                             const FScene& Scene);
+                             const FScene& Scene, u32 StreamedMeshSlots = 0);
     // Nao aloca nem lanca: e o rollback da transacao, e uma liberacao interrompida no meio deixaria
     // as tabelas seguintes intactas.
     void GpuSceneReleaseTables(FGpuMaterialTable& Materials, FGpuMeshTable& Meshes,

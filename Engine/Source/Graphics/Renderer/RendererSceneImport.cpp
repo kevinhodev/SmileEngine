@@ -239,6 +239,7 @@ namespace Smile {
             // A compute tambem: o Clear vai aposentar as residencias, e o ticket exige as DUAS
             // filas. Drenar so a direta deixaria o Collect abaixo sem poder liberar nada.
             Backend->ComputeQueue.WaitIdle();
+            ResetCameraGeometryStreaming(true);
 
             // Sequencia DRENADA do reload, e a ordem importa:
             //     Clear/RetireAll(required) -> Collect(completed) -> alocar a nova cena.

@@ -824,7 +824,10 @@ namespace Smile {
         // command list aberto.
         UpdateFrameCapture();
         const auto& PagePlan = SceneState->Scene.PlanInstancePages(SceneState->Camera.GetPosition());
-        SceneState->LastCameraPageResult = SceneState->Scene.InstancePages().AutomaticallyPublishes()
+        const bool PagePublication = SceneState->Scene.InstancePages().AutomaticallyPublishes() &&
+            !CaptureState->Session.Busy() && !CaptureState->Session.HasPendingRestore();
+        TickCameraGeometryStreaming(PagePublication ? &PagePlan : nullptr, Completed);
+        SceneState->LastCameraPageResult = PagePublication
             ? TryPublishCameraInstancePage(PagePlan) : EInstancePageResult::Unchanged;
 
         // A PUBLICACAO das tabelas canonicas decide se ha frame, antes de abrir a command list e

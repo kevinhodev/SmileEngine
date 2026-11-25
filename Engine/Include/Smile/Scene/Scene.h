@@ -204,12 +204,13 @@ namespace Smile {
     enum class EInstancePageResult : u8 {
         Applied, Unchanged, UnknownPage, MissingPrototype, OverBudget,
         WaitingForFences, SceneCapacity, InvalidResident, SceneUnavailable,
-        RequiresExplicitPublication
+        RequiresExplicitPublication, GeometryPending, GeometryBudget, GeometryUnavailable
     };
 
     struct FInstancePageSource {
         u64 Prototype;
         u32 Instances;
+        u64 Geometry;
     };
 
     struct FInstancePageChange {
@@ -226,6 +227,7 @@ namespace Smile {
         // All origins in a spatial page belong to the same world cell. Explicitly
         // registered pages stay under manual control and still charge the budget.
         bool RegisterSpatial(u64 Page, u64 Prototype, std::vector<FTransform> Transforms);
+        bool RegisterStreamedSpatial(u64 Page, u64 Geometry, std::vector<FTransform> Transforms);
         const FInstancePageCameraPlan& CameraPlan() const { return CameraPlan_; }
         bool AutomaticallyPublishes() const { return CameraPolicy_.Enabled && CameraPolicy_.AutomaticPublication; }
         std::optional<FInstancePageSource> Source(u64 Page) const;
@@ -257,6 +259,7 @@ namespace Smile {
             EState State = EState::Logical;
             std::optional<FCell> Cell;
             size_t CameraResidentIndex = 0;
+            u64 Geometry = 0;
         };
 
         void Reset() noexcept {
@@ -281,7 +284,10 @@ namespace Smile {
             CameraPlan_.Valid = false;
         }
         const FInstancePageCameraPlan& PlanForCamera(const FScene& Scene, const Vec3& World);
-        EInstancePageResult Admit(FScene& Scene, u64 Page, FInstancePageChange& Change);
+        bool RegisterPage(u64 Page, u64 Prototype, u64 Geometry, std::vector<FTransform> Transforms);
+        bool RegisterInCell(u64 Page, u64 Prototype, u64 Geometry, std::vector<FTransform> Transforms);
+        EInstancePageResult Admit(FScene& Scene, u64 Page, FInstancePageChange& Change,
+                                  const FRenderable* StreamedTemplate);
         EInstancePageResult Evict(FScene& Scene, u64 Page, const FGpuFenceSet& Required,
                                   FInstancePageChange& Change);
 
@@ -313,7 +319,8 @@ namespace Smile {
         const FInstancePageCameraPlan& PlanInstancePages(const Vec3& Camera) {
             return InstancePages_.PlanForCamera(*this, Camera);
         }
-        EInstancePageResult AdmitInstancePage(u64 Page, FInstancePageChange& Change);
+        EInstancePageResult AdmitInstancePage(u64 Page, FInstancePageChange& Change,
+                                              const FRenderable* StreamedTemplate = nullptr);
         EInstancePageResult EvictInstancePage(u64 Page, const FGpuFenceSet& Required, FInstancePageChange& Change);
 
         // Mutacao da ESTRUTURA da lista. Diferente de mexer num CAMPO de um renderavel que ja

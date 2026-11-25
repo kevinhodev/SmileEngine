@@ -155,6 +155,7 @@ namespace Smile {
     void Renderer::BuildRaytracingScene() {
         Backend->DirectQueue.Flush();
         Backend->ComputeQueue.WaitIdle();
+        ResetCameraGeometryStreaming(false);
         // As tabelas canonicas vem ANTES do snapshot que as referencia: o InstanceGeo grava
         // descritor e linha das duas, entao construi-lo primeiro gravaria descritor invalido em
         // toda instancia. A de meshes vem antes tambem porque o Build le a lista de malhas unicas
@@ -587,8 +588,10 @@ namespace Smile {
             // tracing consome. Sao duas coisas distintas com o mesmo apelido.
             Raw.push_back(&DefaultMaterial);
             for (const auto& M : ImportedMaterials) Raw.push_back(M.get());
+            const auto* Streaming = SceneState->GeometryStreaming.get();
             GpuSceneSetupTables(MaterialTable, MeshTable, InstanceTable, Backend->Device.Native(),
-                                Backend->SRVHeap, Raw, SceneState->Scene);
+                                Backend->SRVHeap, Raw, SceneState->Scene,
+                                Streaming ? Streaming->Config.MeshSlots : 0);
             HiZ.SetInstanceBounds(Backend->Device.Native(), Backend->SRVHeap,
                                   InstanceTable.BoundsSrv(), InstanceTable.Capacity());
         } catch (...) {
@@ -750,6 +753,11 @@ namespace Smile {
 
     EInstancePageResult Renderer::EvictInstancePage(u64 Page) {
         if (!Initialized) return EInstancePageResult::SceneUnavailable;
+        if (const auto Source = SceneState->Scene.InstancePages().Source(Page); Source && Source->Geometry) {
+            FInstancePageCameraPlan Plan;
+            Plan.Evict.push_back(Page);
+            return TryPublishCameraInstancePage(Plan);
+        }
         FInstancePageChange Change;
         const auto Result = SceneState->Scene.EvictInstancePage(Page, CurrentFenceSet(), Change);
         if (Result == EInstancePageResult::Applied)
@@ -769,6 +777,204 @@ namespace Smile {
         return SceneState->LastCameraPageResult;
     }
 
+    bool Renderer::EnableCameraGeometryStreaming(FCameraGeometryStreamingConfig Config) {
+        if (!Initialized || !RaytracingScene.IsBuilt() || SceneState->GeometryStreaming ||
+            !Config.MeshSlots || !Config.ReadRequests || !Config.CpuBytes ||
+            !Config.StagingBytes || !Config.GeometryBytes || !Config.BlasBytes) return false;
+        const auto& Heap = Backend->SRVHeap;
+        const u64 Needed = static_cast<u64>(Config.MeshSlots) * FGpuMeshTable::kDescriptorsPerMesh;
+        if (Needed + Heap.UsedSlots() + Heap.RetiredSlots() > Heap.CapacitySlots()) return false;
+
+        SceneState->GeometryStreaming = std::make_unique<FCameraGeometryStreaming>(
+            *Backend->Device.Native(), Backend->UploadQueue, Config);
+        BuildRaytracingScene();
+        SetupGIForScene(SceneState->BoundsMin, SceneState->BoundsMax);
+        Settings().NotifySceneStructureChanged();
+        return true;
+    }
+
+    bool Renderer::RegisterStreamedInstancePage(u64 Page, const FCookedMeshSource& Source, u64 PayloadBytes,
+                                                 std::vector<FTransform> Transforms) {
+        auto* Stream = SceneState->GeometryStreaming.get();
+        if (!Stream || !Source.MeshFile.is_absolute() || !PayloadBytes ||
+            PayloadBytes > Stream->Config.CpuBytes) return false;
+
+        auto Key = std::make_pair(Source.MeshFile.lexically_normal(), Source.MeshIndex);
+        auto Existing = Stream->CatalogIds.find(Key);
+        if (Existing != Stream->CatalogIds.end()) {
+            const u64 Geometry = Existing->second;
+            return Stream->Catalog[Geometry - 1].Bytes == PayloadBytes &&
+                SceneState->Scene.InstancePages().RegisterStreamedSpatial(Page, Geometry, std::move(Transforms));
+        }
+
+        const u64 Geometry = Stream->Catalog.size() + 1;
+        Stream->Catalog.push_back({{Key.first, Key.second}, PayloadBytes});
+        try {
+            const auto Inserted = Stream->CatalogIds.emplace(std::move(Key), Geometry).first;
+            try {
+                if (SceneState->Scene.InstancePages().RegisterStreamedSpatial(Page, Geometry, std::move(Transforms)))
+                    return true;
+            } catch (...) {
+                Stream->CatalogIds.erase(Inserted);
+                throw;
+            }
+            Stream->CatalogIds.erase(Inserted);
+        } catch (...) {
+            Stream->Catalog.pop_back();
+            throw;
+        }
+        Stream->Catalog.pop_back();
+        return false;
+    }
+
+    FCameraGeometryStreamingStats Renderer::CameraGeometryStreamingStats() const {
+        const auto* Stream = SceneState->GeometryStreaming.get();
+        if (!Stream) return {};
+        const auto Read = Stream->Reads->Stats();
+        const auto Copy = Stream->Uploads.Stats();
+        const auto Blas = RaytracingScene.StreamedBlasStats();
+        return {Read.ReservedBytes, Copy.StagingBytes, Copy.GeometryBytes, Blas.ResultBytes,
+                Blas.ScratchBytes, Read.ReadsStarted, static_cast<u32>(Stream->Assets.size())};
+    }
+
+    void Renderer::TickCameraGeometryStreaming(const FInstancePageCameraPlan* Plan,
+                                                 const FGpuFenceSet& Completed) {
+        auto* Stream = SceneState->GeometryStreaming.get();
+        if (!Stream) return;
+        MeshTable.CollectRetiredStreamedMeshes(Completed);
+        Stream->Uploads.Collect(Completed);
+
+        u64 Wanted = 0;
+        if (Plan && !Plan->Admit.empty()) {
+            const auto Source = SceneState->Scene.InstancePages().Source(Plan->Admit.front());
+            if (Source) Wanted = Source->Geometry;
+        }
+        for (auto It = Stream->Assets.begin(); It != Stream->Assets.end();) {
+            auto& Asset = It->second;
+            if (Asset.ResidentPages || (!Asset.Retiring && It->first == Wanted)) {
+                ++It;
+                continue;
+            }
+
+            if (!Asset.Uploaded) {
+                Stream->Reads->Discard(Asset.Ticket);
+                Asset.Retiring = true;
+                if (Stream->Reads->Status(Asset.Ticket) != ECookedMeshRead::Unknown) {
+                    ++It;
+                    continue;
+                }
+            } else {
+                const auto* Mesh = Stream->Uploads.Ready(Asset.Ticket);
+                if (Mesh) {
+                    const auto State = RaytracingScene.StreamedOpaqueBlasState(Mesh->Mesh);
+                    if (State != EStreamedBlasState::Unknown) {
+                        RaytracingScene.RetireStreamedOpaqueBlas(Mesh->Mesh);
+                        Asset.Retiring = true;
+                        ++It;
+                        continue;
+                    }
+                    // BLAS collection has proved that the old TLAS and its readers
+                    // are gone. Keep the descriptor and allocation tickets paired.
+                    if (Asset.Registered && !MeshTable.RetireStreamedMesh(Mesh->Mesh, Completed))
+                        throw std::logic_error("Streamed mesh lost its registration before retirement");
+                }
+                Stream->Uploads.Discard(Asset.Ticket, Completed);
+            }
+            It = Stream->Assets.erase(It);
+        }
+    }
+
+    EInstancePageResult Renderer::PrepareCameraStreamedGeometry(u64 Geometry, FRenderable& Prototype) {
+        using Result = EInstancePageResult;
+        auto* Stream = SceneState->GeometryStreaming.get();
+        if (!Stream || !Geometry || Geometry > Stream->Catalog.size() || !RaytracingScene.IsBuilt())
+            return Result::GeometryUnavailable;
+        auto& Asset = Stream->Assets[Geometry];
+        if (Asset.Retiring) return Result::GeometryPending;
+        if (!Asset.Ticket) {
+            const auto& Source = Stream->Catalog[Geometry - 1];
+            const auto New = Stream->Reads->Request(Source.Source, Source.Bytes);
+            Asset.Ticket = New.Id;
+            if (New.Result == ECookedMeshRequest::ByteBudget) return Result::GeometryBudget;
+            if (New.Result == ECookedMeshRequest::InvalidSource) return Result::GeometryUnavailable;
+            return Result::GeometryPending;
+        }
+        if (!Asset.Uploaded) {
+            const auto* Payload = Stream->Reads->Ready(Asset.Ticket);
+            if (!Payload) return Stream->Reads->Status(Asset.Ticket) == ECookedMeshRead::Failed
+                ? Result::GeometryUnavailable : Result::GeometryPending;
+            const auto Queued = Stream->Uploads.TryQueue(Asset.Ticket, *Payload);
+            if (Queued == ECookedMeshUpload::CopyBusy) return Result::GeometryPending;
+            if (Queued == ECookedMeshUpload::StagingBudget || Queued == ECookedMeshUpload::GeometryBudget)
+                return Result::GeometryBudget;
+            if (Queued != ECookedMeshUpload::Submitted) return Result::GeometryUnavailable;
+            Asset.Uploaded = true;
+            Stream->Reads->Discard(Asset.Ticket);
+            return Result::GeometryPending;
+        }
+
+        const auto* Payload = Stream->Uploads.Ready(Asset.Ticket);
+        if (!Payload) return Result::GeometryPending;
+        const auto State = RaytracingScene.StreamedOpaqueBlasState(Payload->Mesh);
+        if (State == EStreamedBlasState::Unknown) {
+            const auto Build = RaytracingScene.TryBuildStreamedOpaqueBlas(*Backend->Device.Device5(),
+                Backend->DirectQueue, Payload->Mesh, Stream->Config.BlasBytes);
+            if (Build == EStreamedBlasBuild::Budget) return Result::GeometryBudget;
+            if (Build == EStreamedBlasBuild::InvalidGeometry || Build == EStreamedBlasBuild::AllocationFailed)
+                return Result::GeometryUnavailable;
+            return Result::GeometryPending;
+        }
+        if (State != EStreamedBlasState::Ready) return Result::GeometryPending;
+        if (!Asset.Registered) {
+            if (!MeshTable.TryRegisterStreamedMesh(Backend->Device.Native(), Backend->SRVHeap, *Payload))
+                return Result::GeometryBudget;
+            Asset.Registered = true;
+        }
+
+        const auto& Row = Payload->Entry;
+        // The upload owner retains the object. FRenderable uses a mutable pointer
+        // for the legacy geometry paths; streamed geometry is immutable.
+        Prototype.Mesh = const_cast<FGpuMesh*>(&Payload->Mesh);
+        Prototype.Material = &DefaultMaterial;
+        Prototype.LocalAABBMin = {Row.AABBMin[0], Row.AABBMin[1], Row.AABBMin[2]};
+        Prototype.LocalAABBMax = {Row.AABBMax[0], Row.AABBMax[1], Row.AABBMax[2]};
+        return Result::Applied;
+    }
+
+    void Renderer::ResetCameraGeometryStreaming(bool ClearCatalog) {
+        auto* Stream = SceneState->GeometryStreaming.get();
+        if (!Stream) return;
+        auto& Scene = SceneState->Scene;
+        const auto Required = CurrentFenceSet();
+        for (auto It = Stream->ResidentPages.begin(); It != Stream->ResidentPages.end();) {
+            if (!Scene.InstancePages().ResidentIds(It->first).empty()) {
+                FInstancePageChange Bounds;
+                if (Scene.EvictInstancePage(It->first, Required, Bounds) != EInstancePageResult::Applied)
+                    throw std::logic_error("Could not detach streamed page before rebuilding the scene");
+                RaytracingScene.MarkInstanceGeoDirty();
+            }
+            --Stream->Assets.at(It->second).ResidentPages;
+            It = Stream->ResidentPages.erase(It);
+        }
+        if (Stream->Uploads.Stats().TrackedMeshes) {
+            Backend->UploadQueue.WaitIdle();
+            // The caller has already drained direct and compute. Drop the old
+            // snapshots and bindings before returning geometry to its owner.
+            RaytracingScene.Release(Backend->SRVHeap);
+            MeshTable.Release(Backend->SRVHeap);
+        }
+        for (const auto& [Geometry, Asset] : Stream->Assets) {
+            if (!Asset.Uploaded) Stream->Reads->Discard(Asset.Ticket);
+            else Stream->Uploads.Discard(Asset.Ticket, Required);
+        }
+        Stream->Uploads.Collect(CompletedFenceSet());
+        Stream->Assets.clear();
+        if (ClearCatalog) {
+            Stream->Catalog.clear();
+            Stream->CatalogIds.clear();
+        }
+    }
+
     EInstancePageResult Renderer::TryPublishCameraInstancePage(const FInstancePageCameraPlan& Plan) {
         using Result = EInstancePageResult;
         if (Plan.Evict.empty() && Plan.Admit.empty()) return Result::Unchanged;
@@ -780,11 +986,16 @@ namespace Smile {
         const auto& Slots = Scene.GpuSlots();
         const bool Evict = !Plan.Evict.empty();
         const u64 Page = Evict ? Plan.Evict.front() : Plan.Admit.front();
+        const auto Source = Pages.Source(Page);
+        if (!Source) return Result::UnknownPage;
         u64 Count = Scene.Renderables().size();
         u32 FirstChanged = static_cast<u32>(Count);
         u64 SlotCapacity = Slots.Capacity();
 
         if (Evict) {
+            if (Source->Geometry && (!SceneState->GeometryStreaming ||
+                                     !SceneState->GeometryStreaming->ResidentPages.contains(Page)))
+                return Result::GeometryUnavailable;
             const auto Residents = Pages.ResidentIds(Page);
             if (Residents.empty()) return Result::InvalidResident;
             for (const u64 Id : Residents) {
@@ -806,12 +1017,11 @@ namespace Smile {
                 if (!HasSurvivor) return Result::RequiresExplicitPublication;
             }
         } else {
-            const auto Source = Pages.Source(Page);
-            if (!Source) return Result::UnknownPage;
-            const auto* Prototype = Scene.FindRenderable(Source->Prototype);
-            if (!Prototype || Prototype->FromInstancePage) return Result::MissingPrototype;
-            // Appending is index-stable, but adding a light would require new MeshLights storage.
-            if (FMeshLights::TracksRenderable(*Prototype)) return Result::RequiresExplicitPublication;
+            if (!Source->Geometry) {
+                const auto* Prototype = Scene.FindRenderable(Source->Prototype);
+                if (!Prototype || Prototype->FromInstancePage) return Result::MissingPrototype;
+                if (FMeshLights::TracksRenderable(*Prototype)) return Result::RequiresExplicitPublication;
+            }
             Count += Source->Instances;
             SlotCapacity = Slots.CapacityAfterAllocating(Source->Instances);
         }
@@ -821,8 +1031,33 @@ namespace Smile {
 
         const FGpuFenceSet Required = CurrentFenceSet();
         FInstancePageChange Change;
-        const auto Applied = Evict ? Scene.EvictInstancePage(Page, Required, Change)
-                                  : Scene.AdmitInstancePage(Page, Change);
+        Result Applied;
+        if (Evict) {
+            Applied = Scene.EvictInstancePage(Page, Required, Change);
+            if (Applied == Result::Applied && Source->Geometry) {
+                auto& Stream = *SceneState->GeometryStreaming;
+                --Stream.Assets.at(Source->Geometry).ResidentPages;
+                Stream.ResidentPages.erase(Page);
+            }
+        } else if (Source->Geometry) {
+            FRenderable Prototype;
+            const auto Prepared = PrepareCameraStreamedGeometry(Source->Geometry, Prototype);
+            if (Prepared != Result::Applied) return Prepared;
+            auto& Stream = *SceneState->GeometryStreaming;
+            auto& Asset = Stream.Assets.at(Source->Geometry);
+            const auto [Inserted, NewPage] = Stream.ResidentPages.emplace(Page, Source->Geometry);
+            if (!NewPage) return Result::Unchanged;
+            try {
+                Applied = Scene.AdmitInstancePage(Page, Change, &Prototype);
+            } catch (...) {
+                Stream.ResidentPages.erase(Inserted);
+                throw;
+            }
+            if (Applied == Result::Applied) ++Asset.ResidentPages;
+            else Stream.ResidentPages.erase(Inserted);
+        } else {
+            Applied = Scene.AdmitInstancePage(Page, Change);
+        }
         if (Applied != Result::Applied) return Applied;
 
         RaytracingScene.MarkInstanceGeoDirty(FirstChanged);

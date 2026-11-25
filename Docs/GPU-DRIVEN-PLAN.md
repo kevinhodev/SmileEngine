@@ -2216,9 +2216,29 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > Liberar o BLAS só pelas fences antigas, antes de substituir a TLAS,
 > reprova antes de enfileirar qualquer novo raio.
 >
-> Ainda falta ligar a demanda da câmera ao catálogo e às etapas de disco,
-> COPY, tabela e BLAS, com a retirada dos demais recursos na ordem correta.
-> Máscaras com OMM seguem pelo caminho de carga e rebake existente.
+> **2026-11-25 — catálogo de geometria acionado pela câmera.** Uma
+> configuração opt-in reserva slots de malha e limita pedidos, payloads
+> CPU, staging, geometria e BLAS. Páginas espaciais registradas pela API
+> nativa apontam para malhas de arquivos .smesh v8 e usam o material
+> opaco padrão. Fontes iguais compartilham a leitura e os recursos,
+> inclusive na troca entre páginas com apenas uma página
+> residente permitida.
+>
+> A primeira admissão pendente pode iniciar a leitura, a COPY e o build
+> do BLAS sem esperar no frame. A página só instancia a malha depois
+> que o BLAS está pronto e a linha foi registrada na tabela canônica.
+> Ao sair a última página, a geometria e os descritores aguardam a
+> TLAS substituta e as fences dos leitores antes de devolver orçamento.
+>
+> O teste de hardware segura uma leitura durante o teleporte, confere o
+> backpressure e verifica por RayQuery que só a página admitida aparece
+> na TLAS. Também verifica o compartilhamento entre páginas, a reutilização
+> do orçamento após a retirada e a devolução das reservas no reload.
+>
+> Ainda faltam a autoria e a ingestão do catálogo para cenas reais, a
+> medição de escala e de rajadas, e a promoção do caminho padrão com
+> rollback validado. Máscaras com OMM seguem pelo caminho de carga e
+> rebake existente.
 
 ### Objetivo
 

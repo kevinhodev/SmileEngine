@@ -1028,10 +1028,10 @@ namespace Smile {
     void GpuSceneSetupTables(FGpuMaterialTable& _Materials, FGpuMeshTable& _Meshes,
                              FGpuSceneInstanceTable& _Instances, ID3D12Device* _Device,
                              FTextureSRVHeap& _SRVHeap, std::span<FMaterial* const> _MaterialList,
-                             const FScene& _Scene) {
+                             const FScene& _Scene, u32 StreamedMeshSlots) {
         try {
             _Materials.SetupForMaterials(_Device, _SRVHeap, _MaterialList);
-            _Meshes.SetupForScene(_Device, _SRVHeap, _Scene);
+            _Meshes.SetupForScene(_Device, _SRVHeap, _Scene, StreamedMeshSlots);
             _Instances.SetupForScene(_Device, _SRVHeap, _Scene);
         } catch (...) {
             // A que lancou ja saiu liberada. As outras tambem saem: a que completou descreve a cena

@@ -653,6 +653,11 @@ namespace Smile {
     void Renderer::Shutdown() {
         if (!Initialized) return;
         Backend->FlushDirect();
+        if (SceneState->GeometryStreaming) {
+            Backend->ComputeQueue.WaitIdle();
+            ResetCameraGeometryStreaming(false);
+            SceneState->GeometryStreaming.reset();
+        }
         CaptureState->Session.Release();
         // Os descritores e recursos da cadeia pertencem ao mesmo device/heap do backend. Solte-os
         // enquanto ambos ainda existem; depois de Backend->Shutdown seria tarde para devolver o
