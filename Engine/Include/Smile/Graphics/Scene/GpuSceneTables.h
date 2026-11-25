@@ -434,9 +434,8 @@ namespace Smile {
     // por instancia — a duplicacao que obrigava toda edicao de material a reescrever a cena
     // inteira, num upload heap sem versao por frame, com as duas filas drenadas.
     //
-    // Continua morando em upload heap e continua sendo montado pela FRaytracingScene: quem
-    // preenche tem de ser o dono da correspondencia com a TLAS, e essa correspondencia (a ordem,
-    // com os buracos preservados) e o contrato da Fase 1 que nao se mexe aqui.
+    // FRaytracingScene monta e publica a imagem em DEFAULT junto da TLAS. A ordem preserva
+    // os buracos da lista de cena, pois o InstanceID continua sendo o indice nessa lista.
     struct FGpuInstanceGeo {
         // DESNORMALIZADO de proposito, e e a unica excecao: o payload por triangulo e o caminho
         // MAIS QUENTE do ray tracing — o AlphaTestPass roda por CANDIDATO de travessia, nao por

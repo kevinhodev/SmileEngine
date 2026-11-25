@@ -769,8 +769,7 @@ namespace Smile {
         // Reancora tudo que enderecava a cena por indice depois de a lista mudar de tamanho.
         // A caixa opcional e a AABB de mundo do objeto que nasceu ou morreu: so as sondas do
         // DDGI ali dentro reavaliam, em vez do atlas inteiro (ver FDDGI::InvalidateRegion).
-        EInstancePageResult TryPublishCameraInstancePage(const FInstancePageCameraPlan& Plan,
-                                                         const FGpuFenceSet& Completed);
+        EInstancePageResult TryPublishCameraInstancePage(const FInstancePageCameraPlan& Plan);
         bool SceneStructureNeedsResize(u64 Count, u64 Slots) const;
         void InvalidateSceneStructureRegion(const Vec3* ChangedMin, const Vec3* ChangedMax);
         void OnSceneStructureChanged(const Vec3* ChangedMin = nullptr,

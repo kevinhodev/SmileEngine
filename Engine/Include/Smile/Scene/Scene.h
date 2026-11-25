@@ -204,7 +204,7 @@ namespace Smile {
     enum class EInstancePageResult : u8 {
         Applied, Unchanged, UnknownPage, MissingPrototype, OverBudget,
         WaitingForFences, SceneCapacity, InvalidResident, SceneUnavailable,
-        WaitingForGpuReaders, RequiresExplicitPublication
+        RequiresExplicitPublication
     };
 
     struct FInstancePageSource {

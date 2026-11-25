@@ -175,6 +175,7 @@ namespace Smile {
             Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> TlasCL;
             if (SUCCEEDED(CommandList->QueryInterface(IID_PPV_ARGS(&TlasCL))) &&
                 RaytracingScene.RecordTlasRebuild(TlasCL.Get(), SceneState->Scene,
+                                                  MaterialTable, MeshTable,
                                                   Vw.CameraPosition, FrameSlot)) {
                 SceneState->TlasTransformsVersion = SceneState->Scene.TransformsVersion();
                 SceneState->TlasFlagsDirty        = false;

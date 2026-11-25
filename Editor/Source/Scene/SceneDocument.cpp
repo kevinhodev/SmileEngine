@@ -168,7 +168,7 @@ namespace SmileEditor {
             // remocao no mesmo mapa mascarava tudo, porque ela sim fecha o ciclo.
             //
             // ⚠️ CUSTO, medido em leitura de codigo e NAO otimizado: cada chamada faz o ciclo
-            // INTEIRO — dreno das duas filas, RefreshInstanceGeo (varre a cena), RebuildMeshLights
+            // INTEIRO — dreno e rebuild de MeshLights, mais publicacao do InstanceGeo
             // (novo survey + realocacao de buffers e descritores) e invalidacao de historico. Com
             // M copias sobre N objetos isso tende a O(M*N), mais M realocacoes de mesh lights. A
             // folga do SceneCapacityFor evita SO o caminho pesado (BLAS + SetupGIForScene); ela

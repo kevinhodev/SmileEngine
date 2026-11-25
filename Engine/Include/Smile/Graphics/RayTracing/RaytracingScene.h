@@ -2,6 +2,7 @@
 
 #include "Smile/Core/Types.h"
 #include "Smile/Math/Math.h"
+#include "Smile/Graphics/Backend/D3D12/GpuResources.h"
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <vector>
@@ -16,8 +17,10 @@ namespace Smile {
     class FGpuMaterialTable;
     class FGpuMeshTable;
     struct FOpacityMicromapData;
+    struct FRendererIdentityTestAccess;
 
     class FRaytracingScene {
+        friend struct FRendererIdentityTestAccess;
     public:
         // A tabela de materiais entra como PARAMETRO, e nao como membro: o RT e consumidor dela,
         // nao dono (decisao D12 do GPU-DRIVEN-PLAN). O que ele guarda do material passou a ser
@@ -32,6 +35,7 @@ namespace Smile {
         // se nao ha TLAS ou se ha mais instancias que a capacidade do load (ai so o Build
         // completo resolve — NAO pode ser chamado mid-frame).
         bool RecordTlasRebuild(ID3D12GraphicsCommandList4* CL, const FScene& Scene,
+                               const FGpuMaterialTable& Materials, const FGpuMeshTable& Meshes,
                                const Vec3& TlasOrigin, u32 FrameSlot);
 
         // Garante que exista BLAS para cada par {malha, micro-map} EXIGIDO agora, construindo o
@@ -100,23 +104,11 @@ namespace Smile {
         // ja descreve a mesma cena de RT: a TLAS enderecada pelo mesmo InstanceID e o conjunto
         // de malhas geometricas. Uma malha pode ter varios BLAS por causa dos OMM por material.
         u32  InstanceGeoSRV()      const { return InstanceGeoSRVSlot_; }
-        // Quantas instancias o snapshot consegue descrever. Alocado no Build pelo tamanho da cena
-        // de entao, COM folga (SceneCapacityFor); o RefreshInstanceGeo trunca nele. Quem cria
-        // objeto com a cena ja carregada precisa consultar antes (Renderer::OnSceneStructureChanged).
         u32  InstanceGeoCapacity() const { return InstanceGeoCount; }
-        // Re-upload do snapshot sem refazer o Build. Depois da Fase 2 isto e necessario apenas
-        // quando a ESTRUTURA muda — renderavel criado/removido, malha ou material trocado num
-        // renderavel —, e nao mais quando uma PROPRIEDADE de material muda: aquelas vivem na
-        // FGpuMaterialTable e sobem por linha suja, sem tocar aqui.
-        //
-        // ⚠️ CONTRATO: o chamador drena as DUAS filas antes — Flush na direta e WaitIdle na
-        // compute, nesta ordem. E upload heap sem versao por frame em voo, entao escrever com
-        // trabalho em voo corrompe o que ele le; e o consumidor nao esta so na direta, porque o
-        // update do DDGI roda na COMPUTE e chega ao snapshot pela tabela de trace dele. Drenar so
-        // a direta deixa passar exatamente esse leitor. Nao da para drenar aqui dentro: as filas
-        // sao do Renderer.
-        void RefreshInstanceGeo(const FScene& Scene, const FGpuMaterialTable& Materials,
-                                const FGpuMeshTable& Meshes);
+
+        // O snapshot e posicional: uma remocao suja o sufixo desde a primeira linha movida.
+        // Propriedades de material continuam na tabela canonica, sem tocar aqui.
+        void MarkInstanceGeoDirty(u32 First = 0);
         // Teto de instancias que os rebuilds por frame conseguem endereçar: TLAS, scratch e
         // uploads foram dimensionados para ele no Build. Passar disso exige Build de novo —
         // quem cria objeto com a cena carregada precisa consultar (Renderer::OnSceneStructureChanged).
@@ -130,9 +122,14 @@ namespace Smile {
     private:
         void CollectInstances(const FScene& Scene, const Vec3& TlasOrigin,
                               std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& Out) const;
-        // Definido no .cpp (FRTInstanceGeo e local daquele arquivo); _Mapped tem _Count entradas.
         void FillInstanceGeo(const FScene& Scene, const FGpuMaterialTable& Materials,
-                             const FGpuMeshTable& Meshes, u8* Mapped, u32 Count) const;
+                             const FGpuMeshTable& Meshes, u8* Mapped, u32 First, u32 Count) const;
+        void CopyInstanceGeo(ID3D12GraphicsCommandList* CL, u32 Slot, u32 First, u32 End) const;
+        // Gravado junto da TLAS, apos BeginFrame liberar o staging do slot. A espera GPU-side
+        // do DDGI no frame anterior protege o destino compartilhado contra leitores da compute.
+        void RecordInstanceGeoUpload(ID3D12GraphicsCommandList* CL, u32 FrameSlot,
+                                     const FScene& Scene, const FGpuMaterialTable& Materials,
+                                     const FGpuMeshTable& Meshes);
 
         bool   Built          = false;
         u32    TlasSRVSlot_    = 0xFFFFFFFFu;
@@ -159,11 +156,11 @@ namespace Smile {
         // shaders convertem RayDesc para este espaco e somam a origem ao reconstruir hits.
         Vec3                                   TlasOrigin_{};
 
-        // Snapshot InstanceGeo (ver os acessores acima). Upload heap sem versao por frame: o
-        // conteudo so e reescrito quando as filas terminaram de ler o snapshot.
         Microsoft::WRL::ComPtr<ID3D12Resource> InstanceGeoBuf;
-        u8*                                    MappedInstanceGeo = nullptr;
-        u32                                    InstanceGeoCount    = 0; // capacidade, nao a cena
+        GpuResources::FUploadBuffer            InstanceGeoStaging;
+        u32                                    InstanceGeoCount    = 0; // capacidade
+        u32                                    InstanceGeoRows_    = 0; // ultima imagem gravada
+        u32                                    InstanceGeoDirty_   = 0xFFFFFFFFu;
         u32                                    InstanceGeoSRVSlot_ = 0xFFFFFFFFu;
         // Um BLAS reconstruido fora do pool pelo EnsureBlasFor, com tudo o que precisa viver junto
         // dele: o BlasByMesh guarda GPUVA, que nao segura nada, e o OMM Array e uma acceleration

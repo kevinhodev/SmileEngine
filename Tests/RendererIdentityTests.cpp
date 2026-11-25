@@ -11,6 +11,7 @@
 #include "Smile/Graphics/Resources/Mesh.h"
 #include "Smile/Graphics/Resources/Texture.h"
 #include "Smile/Graphics/RayTracing/OpacityMicromap.h"
+#include "Smile/Core/HResultCheck.h"
 #include <iostream>
 #include <stdexcept>
 #include <cstring>
@@ -19,6 +20,10 @@
 #include <string_view>
 #include <fstream>
 #include <cmath>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 namespace Smile {
     struct FRendererIdentityTestAccess {
@@ -310,24 +315,99 @@ namespace Smile {
             R.Backend->DirectQueue.Flush();
             R.Backend->ComputeQueue.WaitIdle();
         }
-        static void SubmitComputeFence(Renderer& R) {
-            auto& Queue = R.Backend->ComputeQueue;
-            Queue.Begin();
-            Queue.SubmitAfter(nullptr, 0);
-        }
-        static bool HasPageSnapshot(const Renderer& R) {
-            return R.RaytracingScene.InstanceGeoCapacity() > 0;
-        }
-        static EInstancePageResult TryPublishCameraPage(Renderer& R, const FGpuFenceSet& Completed) {
-            const auto& Plan = R.GetScene().PlanInstancePages(R.SceneState->Camera.GetPosition());
-            return R.TryPublishCameraInstancePage(Plan, Completed);
-        }
         static EInstancePageResult TryPublishCameraPageWithoutCapacity(Renderer& R) {
+            const auto& Plan = R.GetScene().PlanInstancePages(R.SceneState->Camera.GetPosition());
             const u32 Saved = R.MaxObjects;
             R.MaxObjects = R.GetSceneRenderableCount();
-            const auto Result = TryPublishCameraPage(R, R.CompletedFenceSet());
+            const auto Result = R.TryPublishCameraInstancePage(Plan);
             R.MaxObjects = Saved;
             return Result;
+        }
+
+        // Hold two real submissions in flight. The watchdog unblocks the queue if a
+        // regression waits on the CPU, so the test can report a failure and clean up.
+        static bool WithDirectWorkInFlight(Renderer& R, auto&& Body) {
+            Drain(R);
+            auto& Queue = R.Backend->DirectQueue;
+            Microsoft::WRL::ComPtr<ID3D12Fence> Gate;
+            SMILE_HR(R.Backend->Device.Native()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&Gate)));
+            std::mutex Mutex;
+            std::condition_variable_any Wake;
+            bool TimedOut = false;
+            HRESULT Unblocked = E_FAIL;
+            std::jthread Watchdog([&](std::stop_token Stop) {
+                std::unique_lock Lock(Mutex);
+                Wake.wait_for(Lock, Stop, std::chrono::seconds(5), [] { return false; });
+                TimedOut = !Stop.stop_requested();
+                Unblocked = Gate->Signal(1);
+            });
+            auto Finish = [&] {
+                Watchdog.request_stop();
+                Watchdog.join();
+                SMILE_HR(Unblocked);
+                Drain(R);
+            };
+            try {
+                Queue.GpuWait(Gate.Get(), 1);
+                Queue.ResetForRecording();
+                Queue.SubmitSegmentAndContinue();
+                SMILE_HR(Queue.List()->Close());
+                Body();
+            } catch (...) {
+                Finish();
+                throw;
+            }
+            Finish();
+            return !TimedOut;
+        }
+
+        struct FQueuedGeoRead {
+            Microsoft::WRL::ComPtr<ID3D12Resource> Buffer;
+            Microsoft::WRL::ComPtr<ID3D12CommandAllocator> Allocator;
+            Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> List;
+
+            FGpuInstanceGeo Read() const {
+                FGpuInstanceGeo Row{};
+                const D3D12_RANGE Range{0, sizeof(Row)};
+                void* Mapped = nullptr;
+                SMILE_HR(Buffer->Map(0, &Range, &Mapped));
+                std::memcpy(&Row, Mapped, sizeof(Row));
+                const D3D12_RANGE Empty{};
+                Buffer->Unmap(0, &Empty);
+                return Row;
+            }
+        };
+        static FQueuedGeoRead QueueGeoRead(Renderer& R, u32 Index) {
+            auto* Device = R.Backend->Device.Native();
+            auto* Snapshot = R.RaytracingScene.InstanceGeoBuf.Get();
+            if (!Snapshot || Index >= R.RaytracingScene.InstanceGeoCapacity())
+                throw std::runtime_error("test needs an RT snapshot row within capacity");
+            FQueuedGeoRead Read;
+            Read.Buffer = GpuResources::CreateReadbackBuffer(Device, sizeof(FGpuInstanceGeo));
+            SMILE_HR(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&Read.Allocator)));
+            SMILE_HR(Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, Read.Allocator.Get(), nullptr,
+                                               IID_PPV_ARGS(&Read.List)));
+            D3D12_RESOURCE_BARRIER B{};
+            B.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            B.Transition = {Snapshot, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                            FGpuTableStorage::kShaderReadState, D3D12_RESOURCE_STATE_COPY_SOURCE};
+            Read.List->ResourceBarrier(1, &B);
+            Read.List->CopyBufferRegion(Read.Buffer.Get(), 0, Snapshot,
+                                        static_cast<u64>(Index) * sizeof(FGpuInstanceGeo), sizeof(FGpuInstanceGeo));
+            std::swap(B.Transition.StateBefore, B.Transition.StateAfter);
+            Read.List->ResourceBarrier(1, &B);
+            SMILE_HR(Read.List->Close());
+            ID3D12CommandList* Lists[]{Read.List.Get()};
+            R.Backend->DirectQueue.Native()->ExecuteCommandLists(1, Lists);
+            return Read;
+        }
+        static FGpuInstanceGeo ExpectedInstanceGeo(Renderer& R, const FRenderable& Obj) {
+            const u32 Mesh = R.MeshTable.RowOf(Obj.Mesh);
+            return FGpuInstanceGeo{
+                .TriangleSrv = R.MeshTable.GeometrySlotOf(Obj.Mesh) + 2u,
+                .MeshSrv = R.MeshTable.Srv(), .MeshId = Mesh,
+                .MaterialSrv = R.MaterialTable.Srv(), .MaterialId = R.MaterialTable.RowOf(Obj.Material)
+            };
         }
         static void CollectCompletedSceneSlots(Renderer& R) {
             Drain(R);
@@ -1949,48 +2029,68 @@ int wmain(int Argc, wchar_t** Argv) try {
 
             Require(Pages.SetCameraPolicy({32, 0, 1, true, true}), "automatic page policy refused");
             const u64 AutoStartFrame = R.GetFrameIndex();
-            FRendererIdentityTestAccess::SubmitComputeFence(R);
-            FRendererIdentityTestAccess::Drain(R);
             const FGpuFenceSet Submitted = R.CurrentFenceSet();
-            const FGpuFenceSet Completed = R.CompletedFenceSet();
-            Require(Submitted.Direct && Submitted.AsyncCompute && Completed.Covers(Submitted),
-                    "automatic page fixture needs a completed fence from each queue");
-            if (FRendererIdentityTestAccess::HasPageSnapshot(R)) {
-                // Both queues are idle in fact. Only the supplied fence observation is stale.
-                Require(FRendererIdentityTestAccess::TryPublishCameraPage(
-                            R, {Submitted.Direct - 1, Completed.AsyncCompute}) == PageResult::WaitingForGpuReaders &&
-                        FRendererIdentityTestAccess::TryPublishCameraPage(
-                            R, {Completed.Direct, Submitted.AsyncCompute - 1}) == PageResult::WaitingForGpuReaders,
-                        "either outstanding reader must defer publication of the shared RT snapshot");
-            }
             Require(FRendererIdentityTestAccess::TryPublishCameraPageWithoutCapacity(R) ==
                         PageResult::RequiresExplicitPublication &&
                     Pages.ResidentIds(41).empty() && R.CurrentFenceSet().Direct == Submitted.Direct &&
                     R.CurrentFenceSet().AsyncCompute == Submitted.AsyncCompute,
-                    "deferred page work must leave residency unchanged and never submit a drain");
+                    "capacity refusal must leave residency unchanged and never submit a drain");
 
-            Require(FRendererIdentityTestAccess::TryPublishCameraPage(R, Completed) == PageResult::Applied &&
-                        R.CurrentFenceSet().Direct == Submitted.Direct &&
-                        R.CurrentFenceSet().AsyncCompute == Submitted.AsyncCompute,
-                    "a supported automatic transition must apply without signaling either queue");
-            const auto AutoFirstHandle = Scene.FindRenderable(Pages.ResidentIds(41).front())->GpuHandle;
-            Frames(R,1);
-            Require(HasSpatialHandle(AutoFirstHandle) &&
-                        FRendererIdentityTestAccess::SpatialCandidateBufferMatches(R),
-                    "automatic admission must reach the actual GPU candidate buffer");
+            const u32 PageRow = R.GetSceneRenderableCount();
+            const auto ExpectedGeo = FRendererIdentityTestAccess::ExpectedInstanceGeo(
+                R, *Scene.FindRenderable(SpatialMover));
+            const bool GIWas = Settings.GetUseGI();
+            const bool AsyncWas = Settings.GetUseAsyncCompute();
+            Settings.SetUseGI(true);
+            Settings.SetUseAsyncCompute(true);
+            FGpuSceneHandle AutoFirstHandle;
+            std::array<FRendererIdentityTestAccess::FQueuedGeoRead, 3> Readbacks;
+            const bool SubmittedWithoutWaiting = FRendererIdentityTestAccess::WithDirectWorkInFlight(R, [&] {
+                Require(!R.CompletedFenceSet().Covers(R.CurrentFenceSet()),
+                        "the queue must still have submitted work before automatic admission");
+                Readbacks[0] = FRendererIdentityTestAccess::QueueGeoRead(R, PageRow);
+                // Deliberately omit Present while the queue is held. Both frame slots were idle
+                // before the gate, so two RenderFrame calls can submit without reusing a slot.
+                R.RenderFrame();
+                Require(R.LastCameraInstancePageResult() == PageResult::Applied &&
+                            Pages.ResidentIds(41).size() == 1,
+                        "frame must admit the page even with an earlier direct reader in flight");
+                AutoFirstHandle = Scene.FindRenderable(Pages.ResidentIds(41).front())->GpuHandle;
+                Require(HasSpatialHandle(AutoFirstHandle), "admission must reach the candidate producer");
+                const u64 AsyncReader = R.CurrentFenceSet().AsyncCompute;
+                Require(AsyncReader > Submitted.AsyncCompute &&
+                            R.CompletedFenceSet().AsyncCompute < AsyncReader,
+                        "the admitted frame must have queued an actual async DDGI reader");
+                Readbacks[1] = FRendererIdentityTestAccess::QueueGeoRead(R, PageRow);
 
-            R.SetCameraPose(NextCamera, -25, 0);
-            FRendererIdentityTestAccess::Drain(R);
-            Frames(R,1);
-            Require(R.LastCameraInstancePageResult() == PageResult::Applied &&
-                        Pages.ResidentIds(41).empty() && Pages.ResidentIds(42).empty() &&
-                        Pages.Stats().RetiringInstances == 1 && !HasSpatialHandle(AutoFirstHandle),
-                    "the frame must automatically evict first and hold the retiring credit");
-            FRendererIdentityTestAccess::Drain(R);
+                R.SetCameraPose(NextCamera, -25, 0);
+                R.RenderFrame();
+                Require(R.LastCameraInstancePageResult() == PageResult::Applied &&
+                            Pages.ResidentIds(41).empty() && Pages.ResidentIds(42).empty() &&
+                            Pages.Stats().RetiringInstances == 1 && !HasSpatialHandle(AutoFirstHandle),
+                        "teleport must evict first and hold the retiring credit");
+                Readbacks[2] = FRendererIdentityTestAccess::QueueGeoRead(R, PageRow);
+                Require(R.CurrentFenceSet().AsyncCompute > AsyncReader,
+                        "the evicted frame must also queue its async DDGI reader");
+                Require(!R.CompletedFenceSet().Covers(R.CurrentFenceSet()),
+                        "both frame submissions must precede completion of the queued reader");
+            });
+            Require(SubmittedWithoutWaiting, "CPU waited for an old reader before publishing residency");
+            const FGpuInstanceGeo Empty{0, 0, 0, 0, 0};
+            const auto InitialGeo = Readbacks[0].Read();
+            const auto Admitted = Readbacks[1].Read();
+            const auto Evicted = Readbacks[2].Read();
+            Require(std::memcmp(&InitialGeo, &Empty, sizeof(Empty)) == 0 &&
+                        std::memcmp(&Admitted, &ExpectedGeo, sizeof(ExpectedGeo)) == 0 &&
+                        std::memcmp(&Evicted, &Empty, sizeof(Empty)) == 0,
+                    "queued RT reads must see absent, admitted and evicted rows in submission order");
+            Settings.SetUseGI(GIWas);
+            Settings.SetUseAsyncCompute(AsyncWas);
+            R.PresentFrame();
             Frames(R,1);
             Require(R.LastCameraInstancePageResult() == PageResult::Applied &&
                         Pages.ResidentIds(42).size() == 1u && R.GetFrameIndex() == AutoStartFrame + 3,
-                    "a later frame must collect and automatically admit the destination");
+                    "the next frame must collect and automatically admit the destination");
             const auto AutoNextHandle = Scene.FindRenderable(Pages.ResidentIds(42).front())->GpuHandle;
             Require(AutoNextHandle.Slot == AutoFirstHandle.Slot &&
                         AutoNextHandle.Generation != AutoFirstHandle.Generation &&

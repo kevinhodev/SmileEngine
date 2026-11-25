@@ -824,7 +824,7 @@ namespace Smile {
         UpdateFrameCapture();
         const auto& PagePlan = SceneState->Scene.PlanInstancePages(SceneState->Camera.GetPosition());
         SceneState->LastCameraPageResult = SceneState->Scene.InstancePages().AutomaticallyPublishes()
-            ? TryPublishCameraInstancePage(PagePlan, Completed) : EInstancePageResult::Unchanged;
+            ? TryPublishCameraInstancePage(PagePlan) : EInstancePageResult::Unchanged;
 
         // A PUBLICACAO das tabelas canonicas decide se ha frame, antes de abrir a command list e
         // antes do ObjectCB (Fase 5): as tres, ou nenhum frame.

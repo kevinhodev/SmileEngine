@@ -769,8 +769,7 @@ namespace Smile {
         return SceneState->LastCameraPageResult;
     }
 
-    EInstancePageResult Renderer::TryPublishCameraInstancePage(const FInstancePageCameraPlan& Plan,
-                                                               const FGpuFenceSet& Completed) {
+    EInstancePageResult Renderer::TryPublishCameraInstancePage(const FInstancePageCameraPlan& Plan) {
         using Result = EInstancePageResult;
         if (Plan.Evict.empty() && Plan.Admit.empty()) return Result::Unchanged;
         if (CaptureState->Session.Busy() || CaptureState->Session.HasPendingRestore())
@@ -782,6 +781,7 @@ namespace Smile {
         const bool Evict = !Plan.Evict.empty();
         const u64 Page = Evict ? Plan.Evict.front() : Plan.Admit.front();
         u64 Count = Scene.Renderables().size();
+        u32 FirstChanged = static_cast<u32>(Count);
         u64 SlotCapacity = Slots.Capacity();
 
         if (Evict) {
@@ -791,6 +791,7 @@ namespace Smile {
                 const int Index = Scene.IndexOfRenderable(Id);
                 if (Index < 0) return Result::InvalidResident;
                 // Removing before a published light would change that task's InstanceGeo index.
+                FirstChanged = std::min(FirstChanged, static_cast<u32>(Index));
                 if (!MeshLights.CanEraseFromSceneIndex(static_cast<u32>(Index)))
                     return Result::RequiresExplicitPublication;
             }
@@ -819,17 +820,12 @@ namespace Smile {
             return Result::RequiresExplicitPublication;
 
         const FGpuFenceSet Required = CurrentFenceSet();
-        // InstanceGeo is a single mapped buffer used by both queues. A busy frame
-        // leaves the request pending, so it cannot turn a page transition into a drain.
-        if (RaytracingScene.InstanceGeoCapacity() > 0 && !Completed.Covers(Required))
-            return Result::WaitingForGpuReaders;
-
         FInstancePageChange Change;
         const auto Applied = Evict ? Scene.EvictInstancePage(Page, Required, Change)
                                   : Scene.AdmitInstancePage(Page, Change);
         if (Applied != Result::Applied) return Applied;
 
-        RaytracingScene.RefreshInstanceGeo(Scene, MaterialTable, MeshTable);
+        RaytracingScene.MarkInstanceGeoDirty(FirstChanged);
         MeshLights.Survey(Scene);
         InvalidateSceneStructureRegion(&Change.Minimum, &Change.Maximum);
         Settings().NotifySceneStructureChanged();
@@ -881,10 +877,7 @@ namespace Smile {
             BuildRaytracingScene();
             SetupGIForScene(SceneState->BoundsMin, SceneState->BoundsMax);
         } else {
-            // InstanceGeo nao e versionado por frame e pode estar sendo lido nas duas filas.
-            Backend->DirectQueue.Flush();
-            Backend->ComputeQueue.WaitIdle();
-            RaytracingScene.RefreshInstanceGeo(SceneState->Scene, MaterialTable, MeshTable);
+            RaytracingScene.MarkInstanceGeoDirty();
             // As tasks de MeshLights guardam InstanceIndex e precisam ser reconstruidas.
             RebuildMeshLights();
         }

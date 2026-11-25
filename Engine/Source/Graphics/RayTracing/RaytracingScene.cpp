@@ -72,10 +72,11 @@ namespace Smile {
             _SRVHeap.Free(InstanceGeoSRVSlot_, 1);
             InstanceGeoSRVSlot_ = kInvalidSlot;
         }
-        if (MappedInstanceGeo) InstanceGeoBuf->Unmap(0, nullptr);
-        MappedInstanceGeo = nullptr;
+        InstanceGeoStaging = {};
         InstanceGeoBuf.Reset();
         InstanceGeoCount = 0;
+        InstanceGeoRows_ = 0;
+        InstanceGeoDirty_ = kInvalidSlot;
         BlasPool.Reset();
         RebuiltBlas.clear();
         RetiredBlas_.clear();
@@ -532,10 +533,10 @@ namespace Smile {
     // as duas nunca sejam construidas em momentos diferentes.
     void FRaytracingScene::FillInstanceGeo(const FScene& _Scene, const FGpuMaterialTable& _Materials,
                                            const FGpuMeshTable& _Meshes, u8* _Mapped,
-                                           u32 _Count) const {
+                                           u32 _First, u32 _Count) const {
         const u32 MaterialSrv = _Materials.Srv();
         const u32 MeshSrv     = _Meshes.Srv();
-        for (u32 i = 0; i < _Count; ++i) {
+        for (u32 i = _First; i < _Count; ++i) {
             const FRenderable& R = _Scene.Renderables()[i];
             FRTInstanceGeo g{};
             g.MaterialSrv = MaterialSrv;
@@ -557,22 +558,58 @@ namespace Smile {
         }
     }
 
-    void FRaytracingScene::RefreshInstanceGeo(const FScene& _Scene,
-                                              const FGpuMaterialTable& _Materials,
-                                              const FGpuMeshTable& _Meshes) {
-        if (!MappedInstanceGeo) return;
-        const u32 Count = std::min(InstanceGeoCount,
-                                   static_cast<u32>(_Scene.Renderables().size()));
-        FillInstanceGeo(_Scene, _Materials, _Meshes, MappedInstanceGeo, Count);
+    void FRaytracingScene::MarkInstanceGeoDirty(u32 _First) {
+        InstanceGeoDirty_ = std::min(InstanceGeoDirty_, _First);
+    }
+
+    void FRaytracingScene::CopyInstanceGeo(ID3D12GraphicsCommandList* _CL, u32 _Slot,
+                                          u32 _First, u32 _End) const {
+        constexpr auto ReadState = FGpuTableStorage::kShaderReadState;
+        D3D12_RESOURCE_BARRIER Barrier{};
+        Barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        Barrier.Transition = { InstanceGeoBuf.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                               ReadState, D3D12_RESOURCE_STATE_COPY_DEST };
+        _CL->ResourceBarrier(1, &Barrier);
+        const u64 Begin = static_cast<u64>(_First) * sizeof(FRTInstanceGeo);
+        const u64 Bytes = static_cast<u64>(_End - _First) * sizeof(FRTInstanceGeo);
+        _CL->CopyBufferRegion(InstanceGeoBuf.Get(), Begin, InstanceGeoStaging.Get(),
+                             _Slot * InstanceGeoStaging.SliceBytes + Begin, Bytes);
+        std::swap(Barrier.Transition.StateBefore, Barrier.Transition.StateAfter);
+        _CL->ResourceBarrier(1, &Barrier);
+    }
+
+    void FRaytracingScene::RecordInstanceGeoUpload(ID3D12GraphicsCommandList* _CL, u32 _FrameSlot,
+                                                  const FScene& _Scene,
+                                                  const FGpuMaterialTable& _Materials,
+                                                  const FGpuMeshTable& _Meshes) {
+        if (!InstanceGeoBuf || InstanceGeoDirty_ == kInvalidSlot) return;
+        const u32 Count = static_cast<u32>(_Scene.Renderables().size());
+        if (Count > InstanceGeoCount)
+            throw std::logic_error("InstanceGeo excedeu a capacidade da TLAS");
+
+        const u32 Slot = _FrameSlot % kInstanceSlots;
+        const u32 First = InstanceGeoDirty_;
+        const u32 End = std::max(Count, InstanceGeoRows_);
+        u8* const Mapped = InstanceGeoStaging.Slice(Slot);
+        FillInstanceGeo(_Scene, _Materials, _Meshes, Mapped, First, Count);
+        // Ao encolher, apague as linhas abandonadas da imagem anterior.
+        if (Count < InstanceGeoRows_)
+            std::memset(Mapped + static_cast<u64>(Count) * sizeof(FRTInstanceGeo), 0,
+                        static_cast<u64>(InstanceGeoRows_ - Count) * sizeof(FRTInstanceGeo));
+        if (First < End) CopyInstanceGeo(_CL, Slot, First, End);
+        InstanceGeoRows_ = Count;
+        InstanceGeoDirty_ = kInvalidSlot;
     }
 
     bool FRaytracingScene::RecordTlasRebuild(ID3D12GraphicsCommandList4* _CL, const FScene& _Scene,
+                                             const FGpuMaterialTable& _Materials,
+                                             const FGpuMeshTable& _Meshes,
                                              const Vec3& _TlasOrigin, u32 _FrameSlot) {
         if (!Built || !Tlas || !TlasScratch || !_CL) return false;
 
         std::vector<D3D12_RAYTRACING_INSTANCE_DESC> Instances;
         CollectInstances(_Scene, _TlasOrigin, Instances);
-        if (Instances.empty() || Instances.size() > InstanceCapacity_) return false;
+        if (Instances.empty() || _Scene.Renderables().size() > InstanceCapacity_) return false;
 
         const u32 Slot = _FrameSlot % kInstanceSlots;
         std::memcpy(InstanceMapped[Slot], Instances.data(),
@@ -592,6 +629,7 @@ namespace Smile {
         _CL->BuildRaytracingAccelerationStructure(&TBuild, 0, nullptr);
         // WAR/RAW: o proximo consumidor (trace) e o proximo rebuild (scratch) esperam o build.
         GlobalUAVBarrier(_CL);
+        RecordInstanceGeoUpload(_CL, _FrameSlot, _Scene, _Materials, _Meshes);
 
         InstanceCount_ = static_cast<u32>(Instances.size());
         TlasOrigin_     = _TlasOrigin;
@@ -913,6 +951,18 @@ namespace Smile {
             TBuild.ScratchAccelerationStructureData = TlasScratch->GetGPUVirtualAddress();
             TBuild.DestAccelerationStructureData    = Tlas->GetGPUVirtualAddress();
             CL->BuildRaytracingAccelerationStructure(&TBuild, 0, nullptr);
+
+            // O SRV acompanha a TLAS. Inicialize o snapshot nesta mesma submissao de carga.
+            InstanceGeoCount = InstanceCapacity_;
+            const u64 Bytes = static_cast<u64>(InstanceGeoCount) * sizeof(FRTInstanceGeo);
+            InstanceGeoBuf = GpuResources::CreateBuffer(Dev5, Bytes, D3D12_RESOURCE_FLAG_NONE,
+                FGpuTableStorage::kShaderReadState, EVramCategory::RaytracingAS, "RT InstanceGeo");
+            InstanceGeoStaging = GpuResources::CreateUploadBuffer(Dev5, Bytes, kInstanceSlots, false);
+            InstanceGeoRows_ = static_cast<u32>(_Scene.Renderables().size());
+            FillInstanceGeo(_Scene, _Materials, _Meshes, InstanceGeoStaging.Slice(0), 0, InstanceGeoRows_);
+            const auto UsedBytes = static_cast<u64>(InstanceGeoRows_) * sizeof(FRTInstanceGeo);
+            std::memset(InstanceGeoStaging.Slice(0) + UsedBytes, 0, Bytes - UsedBytes);
+            CopyInstanceGeo(CL.Get(), 0, 0, InstanceGeoCount);
         }
 
         SMILE_HR(CL->Close());
@@ -932,43 +982,14 @@ namespace Smile {
         SRV.RaytracingAccelerationStructure.Location = Tlas->GetGPUVirtualAddress();
         _SRVHeap.CreateSRV(_Device.Native(), nullptr, SRV, TlasSRVSlot_);
 
-        // === Snapshot InstanceGeo ==========================================================
-        // Depois da TLAS, e nao antes, porque o snapshot so tem sentido acompanhado dela: quem o
-        // le chega pelo InstanceID de um hit. Sem TLAS o Build ja retornou acima, e ai o
-        // InstanceGeoSRV segue invalido — o mesmo criterio que o FDDGI aplicava quando era dono
-        // disto (ele desistia com TlasSRVSlot == kInvalidSlot).
-        //
-        // Os descritores bindless de geometria — TRES por malha unica, [VB][IB][RTTri] — moravam
-        // AQUI ate a Fase 2 e passaram para a FGpuMeshTable. Nao e arrumacao: a decisao D12 do
-        // plano diz que o ray tracing e consumidor da cena e nao dono dela, e a enumeracao das
-        // malhas unicas que acompanhava esses descritores ja tinha divergido uma vez quando o
-        // FDDGI a reconstruia "com um criterio identico, palavra por palavra". Agora ela tem um
-        // dono so, e este Build le a lista de la (ver o laco dos BLAS acima).
-
-        // Com folga (SceneCapacityFor): objeto criado no editor cabe sem realocar descritor nem
-        // refazer o Build. So os [0, NumRenderables) sao preenchidos — FillInstanceGeo le a lista
-        // da cena, e ir alem dela seria leitura fora do vetor. A cauda vai a zero: nenhuma
-        // instancia da TLAS aponta para la (a TLAS so tem as reais), mas zero e um estado legivel
-        // se algum dia um indice errado chegar ate aqui.
-        const u32 NumRenderables = static_cast<u32>(_Scene.Renderables().size());
-        const u32 GeoCapacity    = SceneCapacityFor(NumRenderables);
-        const GpuResources::FUploadBuffer GeoUpload = GpuResources::CreateUploadBuffer(
-            Dev5, static_cast<UINT64>(GeoCapacity) * sizeof(FRTInstanceGeo), 1,
-            /*ForConstantBuffer*/ false);
-        InstanceGeoBuf   = GeoUpload.Resource;
-        MappedInstanceGeo = GeoUpload.Mapped;
-        InstanceGeoCount = GeoCapacity;
-        FillInstanceGeo(_Scene, _Materials, _Meshes, GeoUpload.Mapped, NumRenderables);
-        std::memset(GeoUpload.Mapped + static_cast<size_t>(NumRenderables) * sizeof(FRTInstanceGeo),
-                    0, static_cast<size_t>(GeoCapacity - NumRenderables) * sizeof(FRTInstanceGeo));
-
+        // Os hits da TLAS enderecam a imagem posicional que a mesma carga gravou acima.
         InstanceGeoSRVSlot_ = _SRVHeap.Allocate(1);
         D3D12_SHADER_RESOURCE_VIEW_DESC GeoBufSrv{};
         GeoBufSrv.ViewDimension              = D3D12_SRV_DIMENSION_BUFFER;
         GeoBufSrv.Shader4ComponentMapping    = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         GeoBufSrv.Format                     = DXGI_FORMAT_UNKNOWN;
         GeoBufSrv.Buffer.FirstElement        = 0;
-        GeoBufSrv.Buffer.NumElements         = GeoCapacity; // = tamanho do buffer, nao da cena
+        GeoBufSrv.Buffer.NumElements         = InstanceGeoCount;
         GeoBufSrv.Buffer.StructureByteStride = sizeof(FRTInstanceGeo);
         _SRVHeap.CreateSRV(_Device.Native(), InstanceGeoBuf.Get(), GeoBufSrv, InstanceGeoSRVSlot_);
 

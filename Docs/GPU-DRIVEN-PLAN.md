@@ -2114,24 +2114,35 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > ignorar páginas manuais no orçamento fez o teste reprovar.
 > Release completo 76/76 e Debug focado 3/3.
 >
-> **2026-11-24 — publicação automática em capacidade existente.** A política
-> da câmera pode aplicar uma retirada ou admissão por frame antes de abrir a
-> command list. É opt-in. A retirada tem prioridade e o crédito continua
-> reservado até a coleta. A captura determinística suspende essas trocas.
+> **2026-11-24 — publicação automática em capacidade existente.** Opt-in,
+> uma retirada ou admissão por frame. A retirada tem prioridade e mantém o
+> crédito reservado até a coleta. A captura determinística suspende as trocas.
+> A transição precisa caber nas estruturas atuais e preservar as tarefas
+> emissivas e seus índices. A retirada preserva ao menos uma instância RT
+> quando há TLAS. Os casos que exigem reconstrução seguem pelo caminho
+> explícito.
 >
-> A transição só segue se couber nas estruturas atuais e preservar a lista de
-> tarefas emissivas e seus índices. A retirada também preserva ao menos uma
-> instância RT quando há uma TLAS construída. Os casos que exigem reconstrução
-> ficam disponíveis pela aplicação explícita. Com `InstanceGeo` publicado,
-> ambas as filas precisam ter concluído as leituras anteriores antes da
-> reescrita. Se houver leitor em voo, o frame segue com a residência atual.
+> **Snapshot de RT com uploads por frame.** Os passes mantêm um único SRV
+> para o `InstanceGeo` em DEFAULT. A CPU prepara o slice protegido pela fence
+> de `BeginFrame`. A lista direta copia o trecho alterado junto do rebuild
+> da TLAS correspondente, antes de qualquer trace. O DDGI assíncrono espera
+> esse segmento, e a direta espera o DDGI antes de fechar o frame. Por isso
+> uma cópia do frame seguinte já está ordenada depois das leituras anteriores
+> nas duas filas. Um futuro leitor externo a essa ordem precisa participar
+> do mesmo contrato.
 >
-> O teste do renderer verifica a recusa por capacidade, a pendência por cada
-> fila, a aplicação sem novo sinal de fence e o teleporte em dois frames,
-> incluindo a nova geração no buffer de candidatos lido da GPU.
+> A admissão copia as linhas anexadas. A retirada começa no primeiro índice
+> removido, copia o sufixo deslocado e zera a cauda abandonada. Sem mudanças
+> na lista, a câmera pode atualizar a TLAS sem copiar o snapshot. O custo
+> reservado é de 20 B/linha em DEFAULT e dois slices UPLOAD de 20 B/linha.
+> Para 1 M de objetos com a folga atual, são 21,25 MB + 42,5 MB de conteúdo,
+> antes de alinhamento. O custo de GPU em cena grande segue por medir.
 >
-> Publicar com leitores de RT em voo ainda exige versionar o snapshot.
-> Enquanto ele for único, GPU continuamente ocupada pode adiar a troca.
+> A validação enfileira admissão e retirada enquanto as filas ainda têm
+> trabalho. O readback vê a linha vazia, a linha admitida e a linha zerada,
+> na ordem de submissão. Após a coleta, a admissão seguinte usa a nova
+> geração no buffer de candidatos.
+>
 > I/O assíncrono de geometria e orçamento em bytes seguem abertos.
 
 ### Objetivo

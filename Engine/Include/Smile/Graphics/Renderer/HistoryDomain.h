@@ -23,7 +23,7 @@
 namespace Smile {
 
     // Um bit por historico que sobrevive ao frame. Nao entram aqui coisas que sao REFRESH e
-    // nao acumulacao (Flush da fila, RefreshInstanceGeo, TlasFlagsDirty): aquilo e trabalho a
+    // nao acumulacao (Flush da fila, publicar o InstanceGeo, TlasFlagsDirty): aquilo e trabalho a
     // refazer, nao memoria a descartar, e continua explicito em quem precisa.
     enum class EHistoryTarget : u32 {
         None             = 0,
