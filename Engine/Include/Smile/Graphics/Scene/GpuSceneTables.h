@@ -842,6 +842,7 @@ namespace Smile {
         // Sobe quando publica alguma linha ou refaz o setup. O layout recarrega
         // os lotes mesmo quando uma malha muda em um slot de pool ja existente.
         u64 LayoutInputsVersion() const { return LayoutInputsVersion_; }
+        u64 SetupVersion() const { return SetupVersion_; }
 
     private:
         // O corpo do Setup, tudo o que pode lancar. Separado para o SetupForScene envolve-lo inteiro.
@@ -881,6 +882,7 @@ namespace Smile {
         ID3D12GraphicsCommandList* PreparedList_      = nullptr;
         u32  LastDirtyRows_  = 0;
         u64  LayoutInputsVersion_ = 0;
+        u64  SetupVersion_ = 0;
     };
 
     // === Tabela de instancias ==================================================================

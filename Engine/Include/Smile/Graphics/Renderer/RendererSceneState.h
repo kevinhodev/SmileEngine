@@ -18,7 +18,7 @@ namespace Smile {
         struct FKey {
             const FRenderable* Renderables = nullptr;
             const FMaterial* FallbackMaterial = nullptr;
-            u64 Structure = 0, Materials = 0, Meshes = 0;
+            u64 Materials = 0, MeshSetup = 0, MeshRows = 0;
             u32 MainClasses = 0;
             u32 MaxObjects = 0;
             bool operator==(const FKey&) const = default;
@@ -34,26 +34,39 @@ namespace Smile {
         FGpuRasterFallbackStats ShadowStats;
         u32 StaticCasters = 0, DynamicCasters = 0;
         u64 RasterInputs = 0, StaticCastersVersion = 0;
-        u64 CapturedTransforms = 0, CapturedStaticCasters = 0;
+        u64 CapturedStructure = 0, CapturedTransforms = 0, CapturedStaticCasters = 0;
+        u64 StructureVersion = 0;
+        size_t SceneRows = 0;
 
         // Small edits may shift the sorted draw vectors. A burst uses one linear rebuild.
         std::array<u32, 8> PendingIndices{};
         u32 PendingCount = 0;
+        u32 PendingPageFirst = FScene::kNoChangedPageIndex;
         bool PendingComplete = true;
 
         void CaptureEdits(const FScene& Scene) {
             if (!Valid || !PendingComplete) return;
             const auto Hints = Scene.DirtyRenderableHints();
-            if (Key.Structure != Scene.StructureVersion() || !Scene.DirtyHintComplete() ||
-                (Hints.empty() && !EditsCapturedThrough(Scene))) {
+            const u32 First = Scene.FirstChangedPageIndex();
+            const bool HasPageChange = First != FScene::kNoChangedPageIndex;
+            if (!Scene.DirtyHintComplete() ||
+                (CapturedStructure != Scene.StructureVersion() && !HasPageChange) ||
+                (Hints.empty() && !HasPageChange && !EditsCapturedThrough(Scene))) {
                 PendingComplete = false;
                 return;
+            }
+            if (First < PendingPageFirst) {
+                PendingPageFirst = First;
+                const auto End = PendingIndices.begin() + PendingCount;
+                PendingCount = static_cast<u32>(std::remove_if(PendingIndices.begin(), End,
+                    [First](u32 Index) { return Index >= First; }) - PendingIndices.begin());
             }
             for (u32 Index : Hints) {
                 if (Index >= Scene.Renderables().size()) {
                     PendingComplete = false;
                     return;
                 }
+                if (Index >= PendingPageFirst) continue;
                 const auto End = PendingIndices.begin() + PendingCount;
                 if (std::find(PendingIndices.begin(), End, Index) != End) continue;
                 if (PendingCount == PendingIndices.size()) {
@@ -62,12 +75,14 @@ namespace Smile {
                 }
                 PendingIndices[PendingCount++] = Index;
             }
+            CapturedStructure = Scene.StructureVersion();
             CapturedTransforms = Scene.TransformsVersion();
             CapturedStaticCasters = Scene.StaticCastersVersion();
         }
 
         bool EditsCapturedThrough(const FScene& Scene) const {
-            return CapturedTransforms == Scene.TransformsVersion() &&
+            return CapturedStructure == Scene.StructureVersion() &&
+                   CapturedTransforms == Scene.TransformsVersion() &&
                    CapturedStaticCasters == Scene.StaticCastersVersion();
         }
     };

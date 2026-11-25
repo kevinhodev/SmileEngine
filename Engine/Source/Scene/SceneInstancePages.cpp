@@ -365,6 +365,8 @@ namespace Smile {
             Ids[I] = R.Id;
             if (DirtyHintComplete_) AddedPageRenderableIds_.push_back(R.Id);
         }
+        if (DirtyHintComplete_)
+            FirstChangedPageIndex_ = std::min(FirstChangedPageIndex_, static_cast<u32>(OldCount));
         BumpRenderableStructureVersions();
         return true;
     }
@@ -407,6 +409,7 @@ namespace Smile {
         }
         RenderableList.resize(Write);
         if (DirtyHintComplete_) {
+            FirstChangedPageIndex_ = std::min(FirstChangedPageIndex_, Indices.front());
             size_t Kept = 0;
             for (u32 Hint : DirtyRenderables_) {
                 const auto Position = std::lower_bound(Indices.begin(), Indices.end(), Hint);

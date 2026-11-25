@@ -342,6 +342,7 @@ namespace Smile {
         }
         Shadow_.clear();
         ++LayoutInputsVersion_;
+        ++SetupVersion_;
         Dirty_         = true;
         LastDirtyRows_ = 0;
         Built_         = true;

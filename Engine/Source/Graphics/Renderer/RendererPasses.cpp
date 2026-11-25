@@ -2316,8 +2316,14 @@ namespace Smile {
         MainFallback = {};
         ShadowFallback = {};
         const u32 MainClasses = IndirectMainView.PipelineClasses();
-        const FDrawListCache::FKey Key{ RList.data(), ActiveMaterial, Scene.StructureVersion(),
-            MaterialTable.LayoutInputsVersion(), MeshTable.LayoutInputsVersion(), MainClasses, MaxObjects };
+        // The camera streamer registers reserved mesh rows before admitting
+        // their objects and retires the rows after detaching all page users.
+        // That leaves cached routing for surviving objects intact. Other mesh
+        // clients keep the conservative publication version in their cache key.
+        const auto* Streaming = SceneState->GeometryStreaming.get();
+        const FDrawListCache::FKey Key{ RList.data(), ActiveMaterial, MaterialTable.LayoutInputsVersion(),
+            MeshTable.SetupVersion(), Streaming ? 0 : MeshTable.LayoutInputsVersion(),
+            MainClasses, MaxObjects };
 
         auto ReadTransforms = [&](const FRenderable& R, Mat44& Model, Mat44& Previous) {
             if (!InstanceTable.TransformsFor(R.GpuHandle, Model, Previous)) {
@@ -2331,17 +2337,20 @@ namespace Smile {
         auto& MainCounts = UseCache ? Cache.MainMaterialCounts : RasterMainMaterialCounts;
         auto& ShadowCounts = UseCache ? Cache.ShadowMaterialCounts : RasterShadowMaterialCounts;
         const u64 RasterInputs = InstanceTable.RasterInputsVersion();
-        const bool SameBase = UseCache && Cache.Valid && Cache.Key == Key;
+        const bool SameInputs = UseCache && Cache.Valid && Cache.Key == Key;
+        const bool SameStructure = Cache.StructureVersion == Scene.StructureVersion();
         const bool HintsComplete = Cache.PendingComplete && Cache.EditsCapturedThrough(Scene);
-        const bool HasEdits = HintsComplete && Cache.PendingCount != 0;
+        const bool HasPageSuffix = HintsComplete && Cache.PendingPageFirst != FScene::kNoChangedPageIndex;
+        const bool HasEdits = HintsComplete && (Cache.PendingCount != 0 || HasPageSuffix);
         // If the list can hit the draw cap, inserting an item can displace another whose
         // index was never hinted. Rebuild to preserve the same truncation as the classic path.
-        const bool Patch = SameBase && HasEdits && RList.size() <= MaxObjects;
+        const bool Patch = SameInputs && (SameStructure || HasPageSuffix) && HasEdits &&
+            Cache.SceneRows <= MaxObjects && RList.size() <= MaxObjects;
         // Without complete hints, the publication and static caster revision still tell us
         // whether the old partition can be reused. Bulk dynamic transforms leave both intact.
         const bool RasterChanged = Cache.RasterInputs != RasterInputs ||
             Cache.StaticCastersVersion != Scene.StaticCastersVersion();
-        const bool Rebuild = !SameBase || (!Patch && (HasEdits || RasterChanged));
+        const bool Rebuild = !SameInputs || (!Patch && (!SameStructure || HasEdits || RasterChanged));
         u32 StaticCasters = 0, DynamicCasters = 0;
 
         const auto BySceneIndex = [](const FDrawItem& Item, u32 Index) { return Item.SceneIndex < Index; };
@@ -2379,25 +2388,19 @@ namespace Smile {
                 if (Item.ShadowReason == GpuRasterEligible)
                     ++(Item.DynamicCaster ? DynamicCasters : StaticCasters);
             };
+            const auto RemoveCounts = [&](const FDrawItem& Item) {
+                MainFallback.Remove(Item.MainReason, Item.MaterialRow, MainCounts);
+                if (!Item.ShadowCaster) return;
+                ShadowFallback.Remove(Item.ShadowReason, Item.MaterialRow, ShadowCounts);
+                if (Item.ShadowReason == GpuRasterEligible)
+                    --(Item.DynamicCaster ? DynamicCasters : StaticCasters);
+            };
             const auto IsShadowFallback = [](const FDrawItem& Item) {
                 return Item.ShadowCaster && Item.ShadowReason != GpuRasterEligible;
             };
 
-            if (Rebuild) {
-                Items.clear();
-                ShadowItems.clear();
-                Items.reserve(std::min<size_t>(RList.size(), MaxObjects));
-                if (UseCache) {
-                    Cache.MainFallbackSceneIndices.clear();
-                    MainCounts.assign(MaterialTable.RowCount(), 0u);
-                    ShadowCounts.assign(MaterialTable.RowCount(), 0u);
-                }
-
-                MainFallback.Enabled = UseCache || _Ctx.GpuIndirectMainView;
-                ShadowFallback.Enabled = UseCache || ShadowIndirect;
-                const bool WriteOcclusionBounds = !_Ctx.GpuCulling && UseOcclusionCulling && HiZ.ObjectsReady();
-                if (WriteOcclusionBounds) HiZ.BeginFrame(FrameSlot, Scene.GpuSlots());
-                for (size_t Index = 0; Index < RList.size(); ++Index) {
+            const auto AppendItems = [&](u32 First, bool WriteOcclusionBounds) {
+                for (u32 Index = First; Index < RList.size(); ++Index) {
                     ++CpuStatsBuilding.DrawListSceneScanned;
                     const FRenderable& R = RList[Index];
                     if (!IsRasterItem(R)) continue;
@@ -2413,7 +2416,7 @@ namespace Smile {
                                     &OC, sizeof(ObjectConstants));
                     }
 
-                    const auto Item = MakeItem(static_cast<u32>(Index), Slot);
+                    const auto Item = MakeItem(Index, Slot);
                     AddCounts(Item);
                     if (UseCache && Item.MainReason != GpuRasterEligible)
                         Cache.MainFallbackSceneIndices.push_back(Item.SceneIndex);
@@ -2421,11 +2424,44 @@ namespace Smile {
                     if ((UseCache || ShadowIndirect) && IsShadowFallback(Item))
                         ShadowItems.push_back(Item);
                 }
+            };
+
+            if (Rebuild) {
+                Items.clear();
+                ShadowItems.clear();
+                // Leave room for the authored streaming budget before the first
+                // page can grow a cache containing the entire base scene.
+                const u32 PageReserve = UseCache && Streaming ? Streaming->ImportedInstanceReserve : 0;
+                Items.reserve(static_cast<size_t>(std::min<u64>(RList.size() + static_cast<u64>(PageReserve),
+                                                                MaxObjects)));
+                if (UseCache) {
+                    Cache.MainFallbackSceneIndices.clear();
+                    MainCounts.assign(MaterialTable.RowCount(), 0u);
+                    ShadowCounts.assign(MaterialTable.RowCount(), 0u);
+                }
+
+                MainFallback.Enabled = UseCache || _Ctx.GpuIndirectMainView;
+                ShadowFallback.Enabled = UseCache || ShadowIndirect;
+                const bool WriteOcclusionBounds = !_Ctx.GpuCulling && UseOcclusionCulling && HiZ.ObjectsReady();
+                if (WriteOcclusionBounds) HiZ.BeginFrame(FrameSlot, Scene.GpuSlots());
+                AppendItems(0, WriteOcclusionBounds);
             } else {
                 MainFallback = Cache.MainStats;
                 ShadowFallback = Cache.ShadowStats;
                 StaticCasters = Cache.StaticCasters;
                 DynamicCasters = Cache.DynamicCasters;
+                auto& MainIndices = Cache.MainFallbackSceneIndices;
+                if (HasPageSuffix) {
+                    const u32 First = Cache.PendingPageFirst;
+                    const auto OldTail = std::lower_bound(Items.begin(), Items.end(), First, BySceneIndex);
+                    // These pointers may now name different objects after scene
+                    // compaction. Subtract only the cached routing and counts.
+                    for (auto It = OldTail; It != Items.end(); ++It) RemoveCounts(*It);
+                    Items.erase(OldTail, Items.end());
+                    MainIndices.erase(std::lower_bound(MainIndices.begin(), MainIndices.end(), First), MainIndices.end());
+                    ShadowItems.erase(std::lower_bound(ShadowItems.begin(), ShadowItems.end(), First, BySceneIndex),
+                                      ShadowItems.end());
+                }
                 const auto ReplaceItem = [](auto& List, auto At, bool Had, bool Has, const auto& Item) {
                     if (Had && Has) *At = Item;
                     else if (Had) List.erase(At);
@@ -2436,22 +2472,12 @@ namespace Smile {
                     auto At = std::lower_bound(Items.begin(), Items.end(), Index, BySceneIndex);
                     const bool HadItem = At != Items.end() && At->SceneIndex == Index;
                     const bool HasItem = IsRasterItem(RList[Index]);
-                    if (HadItem) {
-                        // The old categories describe the cached publication. The FRenderable
-                        // pointer already sees the edit, so it cannot supply the old counts.
-                        MainFallback.Remove(At->MainReason, At->MaterialRow, MainCounts);
-                        if (At->ShadowCaster) {
-                            ShadowFallback.Remove(At->ShadowReason, At->MaterialRow, ShadowCounts);
-                            if (At->ShadowReason == GpuRasterEligible)
-                                --(At->DynamicCaster ? DynamicCasters : StaticCasters);
-                        }
-                    }
+                    if (HadItem) RemoveCounts(*At);
                     // The cached list is only used while the ObjectCB is absent.
                     const auto Item = HasItem ? MakeItem(Index, 0u) : FDrawItem{};
                     if (HasItem) AddCounts(Item);
                     ReplaceItem(Items, At, HadItem, HasItem, Item);
 
-                    auto& MainIndices = Cache.MainFallbackSceneIndices;
                     auto MainAt = std::lower_bound(MainIndices.begin(), MainIndices.end(), Index);
                     ReplaceItem(MainIndices, MainAt, MainAt != MainIndices.end() && *MainAt == Index,
                         HasItem && Item.MainReason != GpuRasterEligible, Index);
@@ -2459,6 +2485,7 @@ namespace Smile {
                     ReplaceItem(ShadowItems, ShadowAt, ShadowAt != ShadowItems.end() && ShadowAt->SceneIndex == Index,
                         HasItem && IsShadowFallback(Item), Item);
                 }
+                if (HasPageSuffix) AppendItems(Cache.PendingPageFirst, false);
             }
 
             MainFallback.Finish(MainCounts);
@@ -2469,6 +2496,8 @@ namespace Smile {
                 Cache.StaticCasters = StaticCasters;
                 Cache.DynamicCasters = DynamicCasters;
                 Cache.Key = Key;
+                Cache.StructureVersion = Scene.StructureVersion();
+                Cache.SceneRows = RList.size();
                 Cache.RasterInputs = RasterInputs;
                 Cache.StaticCastersVersion = Scene.StaticCastersVersion();
                 Cache.Valid = true;
@@ -2476,7 +2505,9 @@ namespace Smile {
         }
 
         Cache.PendingCount = 0;
+        Cache.PendingPageFirst = FScene::kNoChangedPageIndex;
         Cache.PendingComplete = true;
+        Cache.CapturedStructure = Scene.StructureVersion();
         Cache.CapturedTransforms = Scene.TransformsVersion();
         Cache.CapturedStaticCasters = Scene.StaticCastersVersion();
         _Ctx.All = Items;

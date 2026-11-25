@@ -665,6 +665,13 @@ namespace Smile {
                       R.SceneState->GeometryStreaming->Catalog.size() == 2,
                   "load must publish a deduplicated logical catalog without demanding any mesh");
             Check(Pages.SetBudget({1, 1}), "could not tighten camera page budget for the teleport test");
+            auto& Settings = R.Settings();
+            Settings.SetBindlessMaterials(true);
+            Settings.SetBindlessTransforms(true);
+            Settings.SetGpuIndirectMainView(true);
+            Settings.SetSpatialMainView(true);
+            Settings.SetGpuCulling(true);
+            Check(Settings.GetGpuCulling(), "camera streaming fixture needs the cached draw partition");
 
             struct FReadGate {
                 std::binary_semaphore Started{0};
@@ -755,6 +762,9 @@ namespace Smile {
                   "the admitted page must own one uploaded mesh and a BLAS");
             Check(R.CpuStats().TlasSceneRowsScanned == 1,
                   "admitting one object must recollect only the TLAS suffix");
+            Check(R.CpuStats().DrawListCacheActive && R.CpuStats().DrawListSceneScanned == 1 &&
+                      !R.SceneState->DrawLists.All.empty() && R.SceneState->DrawLists.All.back().R->Id == BId,
+                  "admitting one object must append only the new draw");
             CheckDescriptors();
 
             R.SetCameraPose(AtB.Position + Vec3{0.25f, 0, 0}, 0, 0);
@@ -778,6 +788,10 @@ namespace Smile {
                       R.CpuStats().InstanceRowsScanned == FGpuSceneInstanceTable::kColumns &&
                       ReadGeneration(BHandle.Slot) == 0,
                   "page retirement must compare one slot and clear it in the actual GPU table");
+            Check(R.CpuStats().DrawListCacheActive && R.CpuStats().DrawListSceneScanned == 0 &&
+                      !R.SceneState->DrawLists.All.empty() &&
+                      R.SceneState->DrawLists.All.back().SceneIndex < Scene.Renderables().size(),
+                  "evicting the last page must truncate the draw tail without scanning the prefix");
             const u64 CId = WaitPage(C);
             Check(Pages.ResidentIds(B).empty() &&
                       Scene.FindRenderable(CId)->Mesh->VertexBufferGPUVA() == BAddress &&
@@ -2412,6 +2426,46 @@ int wmain(int Argc, wchar_t** Argv) try {
             Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 2 &&
                         FRendererIdentityTestAccess::MainGeometry(R) == Flat,
                     "reenabling spatial after a missed publication must rebuild from current bounds");
+            {
+                using PageResult = EInstancePageResult;
+                auto& Pages = Scene.InstancePages();
+                // Exercise a page-backed CPU fallback before the opaque page fixtures.
+                // Evicting the first page compacts the surviving Blend object's scene index.
+                const auto BlendTransform = Scene.FindRenderable(Cards.BlendId)->Transform;
+                Require(Pages.SetBudget({2, 2}) && Pages.Register(33, Cards.BlendId, {BlendTransform}) &&
+                            Pages.Register(34, Cards.BlendId, {BlendTransform}) &&
+                            R.AdmitInstancePage(33) == PageResult::Applied &&
+                            R.AdmitInstancePage(34) == PageResult::Applied,
+                        "could not admit both Blend fallback pages");
+                const u64 SurvivingBlend = Pages.ResidentIds(34).front();
+                const auto BeforeCompaction = Scene.IndexOfRenderable(SurvivingBlend);
+                FRendererIdentityTestAccess::PrepareInstancesWithoutRecordingFrame(R);
+                Frames(R,1);
+                const auto& AdmittedBlend = R.CpuStats();
+                if (!AdmittedBlend.DrawListCacheActive || AdmittedBlend.DrawListSceneScanned != 2 ||
+                    AdmittedBlend.RasterFallbackMain.Reasons[GpuRasterBlend] != 3 ||
+                    AdmittedBlend.Pass(ESubmitPass::Translucent).Draws != 3)
+                    throw std::runtime_error("admitted Blend: cache=" + std::to_string(AdmittedBlend.DrawListCacheActive) +
+                        " scan=" + std::to_string(AdmittedBlend.DrawListSceneScanned) +
+                        " fallback=" + std::to_string(AdmittedBlend.RasterFallbackMain.Reasons[GpuRasterBlend]) +
+                        " draws=" + std::to_string(AdmittedBlend.Pass(ESubmitPass::Translucent).Draws));
+
+                Require(R.EvictInstancePage(33) == PageResult::Applied, "could not evict the first Blend page");
+                Frames(R,1);
+                Require(Scene.IndexOfRenderable(SurvivingBlend) + 1 == BeforeCompaction &&
+                            R.CpuStats().DrawListCacheActive && R.CpuStats().DrawListSceneScanned == 1 &&
+                            R.CpuStats().RasterFallbackMain.Reasons[GpuRasterBlend] == 2 &&
+                            R.CpuStats().RasterFallbackMain.TopMaterials[0].Items == 2 &&
+                            R.CpuStats().Pass(ESubmitPass::Translucent).Draws == 2,
+                        "compaction must keep the surviving Blend draw and material routing exactly once");
+                Require(R.EvictInstancePage(34) == PageResult::Applied, "could not evict the second Blend page");
+                FRendererIdentityTestAccess::Drain(R);
+                Frames(R,4);
+                Require(R.CpuStats().RasterFallbackMain.Reasons[GpuRasterBlend] == 1 &&
+                            R.CpuStats().Pass(ESubmitPass::Translucent).Draws == 1,
+                        "evicting both Blend pages must restore the original fallback");
+            }
+
             R.SetCameraPose(Center + Vec3{ 310, 16, -26 }, -25, 0); Frames(R,4);
             const auto Teleported = FRendererIdentityTestAccess::MainGeometry(R);
             Require(Spatial.SpatialActive && Spatial.SpatialBuilds == Builds + 2 && Teleported[0] != Flat[0],

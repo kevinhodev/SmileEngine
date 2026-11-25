@@ -2339,10 +2339,38 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > mundo após rebasing. O benchmark confere o limite de visitas à cena
 > em cada publicação de página.
 >
-> A partição CPU de draws ainda visita toda a cena em mudanças de
-> estrutura, e a GPU continua refazendo a TLAS. A promoção a padrão e
-> o rollback seguem pendentes. Máscaras com OMM seguem pelo caminho de
-> carga e rebake existente.
+> **2026-11-25 — atualização incremental da lista de draws por página.**
+> Admissão e retirada registram o primeiro índice de cena alterado.
+> O cache preserva o prefixo, subtrai as contagens da cauda antiga e
+> recompõe só o sufixo, incluindo os fallbacks do main view e de sombras.
+> Se um frame para antes de montar a lista, o cache guarda o menor índice
+> pendente para a próxima tentativa. Edições sem delta completo, troca de
+> material, mudança de setup ou realocação da lista de cena ainda refazem
+> a partição inteira.
+>
+> No catálogo de câmera, publicar uma linha de malha reservada precede
+> a admissão e retirá-la sucede a saída do último usuário. Essas mudanças
+> preservam o roteamento dos objetos sobreviventes. A reserva de
+> instâncias do catálogo também dimensiona o vetor de draws antes da
+> primeira página, evitando copiar o milhão de itens quando ela entra.
+>
+> Na RTX 3060 Ti, em duas rodadas de 1M com 34 trocas cada, a preparação
+> da lista caiu de 13,37–13,38 ms para 0,0085–0,0086 ms de mediana.
+> O máximo de entradas visitadas caiu de 1.001.024 para 768. A mediana
+> do frame com troca caiu de 49,99–50,57 ms para 36,26–36,38 ms. O
+> teleporte manteve 20 frames e passou de 665–666 ms para 514–517 ms.
+> Em 100 mil, a mediana da lista caiu de 1,079 ms para 0,006 ms e
+> a do frame com troca de 3,61 ms para 2,26 ms.
+>
+> O teste de renderer confere a admissão e retirada do catálogo e o
+> fallback translúcido após uma preparação interrompida e compactação de
+> duas páginas. O benchmark limita as visitas ao orçamento de instâncias
+> das páginas durante todo o percurso após o aquecimento.
+>
+> A montagem de MeshLights ainda percorre a cena nas trocas e a GPU
+> continua refazendo a TLAS. A promoção a padrão e o rollback seguem
+> pendentes. Máscaras com OMM seguem pelo caminho de carga e rebake
+> existente.
 
 ### Catálogo de streaming v1
 

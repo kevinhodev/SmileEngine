@@ -435,8 +435,8 @@ namespace Smile {
         // gizmo isso e por frame, com a cena inteira, para reescrever uma linha.
         //
         // ⚠️ UM consumidor: FGpuSceneInstanceTable::PrepareFrame. A lista e uma caixa de correio
-        // que se esvazia na leitura, entao um segundo leitor roubaria os avisos do primeiro. Um
-        // consumidor novo ganha caixa propria, nao esta.
+        // que se esvazia no PrepareFrame. O cache de draws copia os avisos antes disso
+        // e os guarda ate que BuildDrawLists possa atualizar a particao.
         //
         // Edits use scene indices. Page compaction translates surviving indices
         // and drops hints for deleted rows. Page additions use object IDs so
@@ -446,10 +446,13 @@ namespace Smile {
         std::span<const u32> DirtyRenderableHints() const { return DirtyRenderables_; }
         std::span<const u64> AddedPageRenderableIds() const { return AddedPageRenderableIds_; }
         std::span<const u32> RetiredPageSlots() const { return RetiredPageSlots_; }
+        static constexpr u32 kNoChangedPageIndex = ~0u;
+        u32 FirstChangedPageIndex() const { return FirstChangedPageIndex_; }
         void ConsumeDirtyRenderableHints() {
             DirtyRenderables_.clear();
             AddedPageRenderableIds_.clear();
             RetiredPageSlots_.clear();
+            FirstChangedPageIndex_ = kNoChangedPageIndex;
             DirtyHintComplete_ = true;
         }
 
@@ -501,6 +504,7 @@ namespace Smile {
         std::vector<u32>                       DirtyRenderables_;
         std::vector<u64>                       AddedPageRenderableIds_;
         std::vector<u32>                       RetiredPageSlots_;
+        u32                                    FirstChangedPageIndex_ = kNoChangedPageIndex;
         bool                                   DirtyHintComplete_ = true;
         // UM contador para os dois tipos. Ver ESceneObject.
         u64                                    NextObjectId_      = 0;

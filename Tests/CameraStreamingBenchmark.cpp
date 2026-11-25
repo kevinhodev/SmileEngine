@@ -150,6 +150,10 @@ int wmain(int Argc, wchar_t** Argv) try {
         const auto G = R.CameraGeometryStreamingStats();
         const auto Result = R.LastCameraInstancePageResult();
         Require(C.SpatialMainViewActive, "benchmark fell back from the spatial main view");
+        if (std::string_view(Phase) != "warmup") {
+            Require(C.DrawListCacheActive && C.DrawListSceneScanned <= kInstanceLimit,
+                    "streaming must patch the draw list without scanning the base scene");
+        }
         if (Result == EInstancePageResult::Applied) {
             Require(C.TlasRecordMs > 0.0, "a page publication needs a recorded TLAS rebuild");
             Require(C.TlasSceneRowsScanned <= kInstanceLimit,
