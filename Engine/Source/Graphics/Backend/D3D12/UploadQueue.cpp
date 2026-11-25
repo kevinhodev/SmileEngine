@@ -111,8 +111,21 @@ namespace Smile {
         return { Current->Resource.Get(), Aligned, Current->Mapped + Aligned };
     }
 
+    bool FUploadQueue::HasAvailableSlot() const {
+        const u64 Done = CompletedValue();
+        return Fence && Done != UINT64_MAX && Done >= SlotFence[Slot];
+    }
+
+    ID3D12GraphicsCommandList* FUploadQueue::TryBegin() {
+        return HasAvailableSlot() ? ResetReadySlot() : nullptr;
+    }
+
     ID3D12GraphicsCommandList* FUploadQueue::Begin() {
         CpuWait(SlotFence[Slot]); // allocator do slot so pode resetar com a GPU alem dele
+        return ResetReadySlot();
+    }
+
+    ID3D12GraphicsCommandList* FUploadQueue::ResetReadySlot() {
         Retire();
         SMILE_HR(Allocators[Slot]->Reset());
         SMILE_HR(List->Reset(Allocators[Slot].Get(), nullptr));

@@ -84,6 +84,7 @@ smile_engine_group("Math"
 smile_engine_group("Scene"
     Include/Smile/Scene/CapturedIdentity.h
     Include/Smile/Scene/CookedFormat.h
+    Include/Smile/Scene/CookedMeshGpuUploads.h
     Include/Smile/Scene/CookedMeshStream.h
     Include/Smile/Scene/GpuSceneHandle.h
     Include/Smile/Scene/Light.h
@@ -91,6 +92,7 @@ smile_engine_group("Scene"
     Include/Smile/Scene/SlotKeyedHistory.h
     Include/Smile/Scene/SceneLoader.h
     Include/Smile/Scene/SpatialCells.h
+    Source/Scene/CookedMeshGpuUploads.cpp
     Source/Scene/CookedMeshStream.cpp
     Source/Scene/GpuSceneHandle.cpp
     Source/Scene/Scene.cpp

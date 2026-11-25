@@ -2158,9 +2158,27 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > byte a byte com o importador para os três intervalos de um fixture v8.
 > Devolver o crédito antes da leitura cancelada terminar faz o teste falhar.
 >
-> A fila entrega geometria CPU. A ligação com a demanda da câmera, o upload
-> sem bloqueio e o orçamento de staging/VRAM até as fences de aposentadoria
-> seguem abertos.
+> **2026-11-25 — upload e aposentadoria por ticket.** O payload pronto
+> pode subir os três blocos para um buffer DEFAULT em um batch COPY. Com
+> os dois slots de cópia em voo, o pedido fica pendente; o chamador mantém
+> os dados CPU e tenta novamente. Staging e geometria têm limites separados
+> e usam o tamanho alinhado informado pelo device. O staging dedicado evita
+> cobrar uma fatia enquanto a fila reserva um chunk maior fora do orçamento.
+>
+> A malha fica disponível após a fence da COPY. Se descartada durante a
+> cópia, ambos os recursos seguem vivos até essa fence. Após a publicação,
+> a geometria aposentada só devolve crédito depois das fences direta e
+> compute. A coleta visita apenas cópias concluídas e aposentados.
+>
+> WARP confirma os bytes de VB, IB e triângulos de RT no buffer, a recusa
+> com dois slots ocupados, os dois limites e a aposentadoria. A camada de
+> debug participa quando instalada. O teste usa uma fence real para segurar
+> COPY e tickets controlados para as duas filas leitoras. Ignorar a fence
+> do compute faz o teste reprovar por devolução prematura da geometria.
+>
+> A malha pronta ainda precisa ganhar linha e descritores na tabela de
+> cena e BLAS. A demanda da câmera passa a usar a cadeia de disco e COPY
+> quando essa publicação e a retirada de geometria estiverem ligadas.
 
 ### Objetivo
 

@@ -27,7 +27,9 @@ namespace Smile {
         explicit operator bool() const { return Mapped != nullptr; }
     };
 
+    struct FCookedMeshGpuUploadTestAccess;
     class FUploadQueue {
+        friend struct FCookedMeshGpuUploadTestAccess;
     public:
         static constexpr u32 kSlots = 2; // batches em voo (Begin espera o slot mais velho)
 
@@ -45,6 +47,11 @@ namespace Smile {
         void Shutdown();
 
         ID3D12GraphicsCommandList* Begin();
+        // Render-thread streaming uses this pair between batches. TryBegin never
+        // waits for an allocator that is still in flight.
+        bool HasAvailableSlot() const;
+        ID3D12GraphicsCommandList* TryBegin();
+        u64 CompletedValue() const { return Fence ? Fence->GetCompletedValue() : 0; }
 
         // Fecha e submete o batch. Staging e retido ate a fence do batch completar
         // (liberado em Begin/WaitIdle futuros). Retorna o valor de fence do batch.
@@ -74,6 +81,7 @@ namespace Smile {
         u64 RingBytes() const;
 
     private:
+        ID3D12GraphicsCommandList* ResetReadySlot();
         void CpuWait(u64 Value);
         void Retire();   // libera stagings cuja fence ja completou
         void TrimRing(); // devolve o pico de chunks do load (so com a GPU parada)
