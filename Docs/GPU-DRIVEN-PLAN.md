@@ -2249,8 +2249,43 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > nenhuma malha de página residente, confere a reserva além da folga normal
 > de carga e percorre teleporte, compartilhamento, retirada e reload.
 >
-> Ainda faltam medir escala e rajadas, e promover o caminho padrão com
-> rollback validado. Máscaras com OMM seguem pelo caminho de carga e
+> **2026-11-25 — medição de streaming em 1M residentes.** O benchmark
+> SmileCameraStreamingBenchmark usa o import de .sscene e .stream,
+> oito malhas pequenas e 8.192 páginas (2.097.152 instâncias lógicas).
+> Ele repete a mesma sequência com 100 mil e 1 milhão de residentes de
+> base. A câmera pede quatro páginas de 256 instâncias em cada destino,
+> teleporta, alterna a cada frame dez vezes e por fim deixa as duas
+> células. A visão principal espacial fica ativa em todos os frames.
+>
+> Em Release, na RTX 3060 Ti, a 640×360, com GI, reflexos, ReSTIR DI e
+> sombras solares desligados, foram feitas uma execução em 100 mil e
+> duas em 1 milhão. Em regime nos destinos, as medianas de RenderFrame
+> + PresentFrame foram 4,04 ms e 17,13–17,34 ms, respectivamente.
+> Nessas amostras, os contadores de varredura da tabela de instâncias e
+> da lista de draws ficaram em zero. A medição inclui as esperas das
+> filas e usa malhas pequenas sem controlar o cache de disco.
+>
+> Em frames com publicação de uma página, a mediana de parede subiu
+> de 39,03 ms em 100 mil para 384,99–385,35 ms em 1 milhão, com pico
+> de 424,84 ms. Em 1 milhão a tabela levou 187,43–188,03 ms de CPU e
+> comparou até 4.004.096 linhas somando as quatro colunas. As mudanças
+> tocaram 256 slots por publicação. A coleta e gravação da TLAS em CPU
+> tomou 148,75–148,95 ms e a montagem de listas, 13,32–13,62 ms.
+> O plano visitou uma célula e até quatro páginas e quatro residentes
+> gerenciados. Sua mediana nos frames de publicação foi de 0,005 ms.
+>
+> O teleporte entre destinos com quatro páginas levou 20 frames e
+> 3,68–3,69 s em 1 milhão. O teste conferiu as identidades antigas,
+> o teto de 1.024 instâncias gerenciadas e a devolução completa do
+> orçamento. Os picos de conteúdo CPU, staging, geometria, resultado
+> BLAS e scratch foram 40.064 B, 64 KiB, 256 KiB, 256 KiB e 64 KiB.
+> A retirada final devolveu as reservas em nove frames.
+>
+> A promoção a padrão e o rollback seguem pendentes. O catálogo limita
+> o trabalho da câmera e da residência. Os frames de mudança de
+> estrutura ainda refazem a tabela de instâncias, a TLAS e a partição
+> CPU em escala de cena. O próximo gate precisa reduzir esse custo
+> proporcional à cena. Máscaras com OMM seguem pelo caminho de carga e
 > rebake existente.
 
 ### Catálogo de streaming v1
@@ -2289,6 +2324,13 @@ e o diretório de saída. Ele captura a mesma pose antes da admissão, com a
 página 101 residente e após a retirada. A sessão de captura pausa
 publicações automáticas, inclusive ao retornar para a pose original no
 último quadro.
+
+O alvo manual SmileCameraStreamingBenchmark fica disponível com
+SMILE_ENABLE_RENDERER_IDENTITY_TESTS. Execute da pasta dos binários,
+com os caminhos absolutos para Synthetic_100k.sscene ou
+Synthetic_1M.sscene e para um diretório de saída novo. O benchmark
+gera o sidecar, registra cada frame em frames.csv e guarda o log do
+renderer no diretório de saída.
 
 ### Objetivo
 

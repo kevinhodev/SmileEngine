@@ -173,6 +173,7 @@ namespace Smile {
              SceneState->TlasFlagsDirty ||
              RaytracingScene.NeedsStreamedTlasReplacement() ||
              !RaytracingScene.IsTlasOriginCurrent(Vw.CameraPosition))) {
+            FCpuScopeTimer TlasTimer(CpuStatsBuilding.TlasRecordMs);
             Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> TlasCL;
             if (SUCCEEDED(CommandList->QueryInterface(IID_PPV_ARGS(&TlasCL))) &&
                 RaytracingScene.RecordTlasRebuild(TlasCL.Get(), SceneState->Scene,

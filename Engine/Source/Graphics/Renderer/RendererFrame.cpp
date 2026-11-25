@@ -823,12 +823,19 @@ namespace Smile {
         // trocar upscaler/render scale realoca os alvos da cena, e isso nao pode acontecer com um
         // command list aberto.
         UpdateFrameCapture();
-        const auto& PagePlan = SceneState->Scene.PlanInstancePages(SceneState->Camera.GetPosition());
-        const bool PagePublication = SceneState->Scene.InstancePages().AutomaticallyPublishes() &&
-            !CaptureState->Session.Busy() && !CaptureState->Session.HasPendingRestore();
-        TickCameraGeometryStreaming(PagePublication ? &PagePlan : nullptr, Completed);
-        SceneState->LastCameraPageResult = PagePublication
-            ? TryPublishCameraInstancePage(PagePlan) : EInstancePageResult::Unchanged;
+        f64 CameraPagePlanMs = 0.0, CameraPagePublishMs = 0.0;
+        const auto& PagePlan = [&]() -> const FInstancePageCameraPlan& {
+            FCpuScopeTimer Timer(CameraPagePlanMs);
+            return SceneState->Scene.PlanInstancePages(SceneState->Camera.GetPosition());
+        }();
+        {
+            FCpuScopeTimer Timer(CameraPagePublishMs);
+            const bool PagePublication = SceneState->Scene.InstancePages().AutomaticallyPublishes() &&
+                !CaptureState->Session.Busy() && !CaptureState->Session.HasPendingRestore();
+            TickCameraGeometryStreaming(PagePublication ? &PagePlan : nullptr, Completed);
+            SceneState->LastCameraPageResult = PagePublication
+                ? TryPublishCameraInstancePage(PagePlan) : EInstancePageResult::Unchanged;
+        }
 
         // A PUBLICACAO das tabelas canonicas decide se ha frame, antes de abrir a command list e
         // antes do ObjectCB (Fase 5): as tres, ou nenhum frame.
@@ -850,10 +857,13 @@ namespace Smile {
         // Keep the draw-list hints until its consumer runs. PrepareFrame consumes the scene
         // mailbox even when publication or a later preflight aborts the frame.
         SceneState->DrawLists.CaptureEdits(SceneState->Scene);
-        InstanceTable.PrepareFrame(SceneState->Scene, MeshTable, MaterialTable, ActiveMaterial);
-        if (const u32 Recusa = GpuScenePreparePublication(MaterialTable, MeshTable, InstanceTable,
-                                                           Backend->DirectQueue.List());
-            Recusa != GpuScenePublicationOk) {
+        f64 SceneTablePrepareMs = 0.0;
+        const u32 Recusa = [&] {
+            FCpuScopeTimer Timer(SceneTablePrepareMs);
+            InstanceTable.PrepareFrame(SceneState->Scene, MeshTable, MaterialTable, ActiveMaterial);
+            return GpuScenePreparePublication(MaterialTable, MeshTable, InstanceTable, Backend->DirectQueue.List());
+        }();
+        if (Recusa != GpuScenePublicationOk) {
             // Uma vez por episodio, como a falta do ObjectCB.
             if (!ScenePublicationFailureLogged) {
                 LogError(std::string("Tabelas canonicas: ") + GpuScenePublicationReason(Recusa) +
@@ -918,11 +928,14 @@ namespace Smile {
         const FGpuMainViewCull MainCull{ Vw.ViewProjection, UseFrustumCulling, false,
             RenderWidth(), RenderHeight(), 0u, 0xFFFFFFFFu };
         const bool Spatial = UseSpatialMainView && UseGpuCulling && UseFrustumCulling;
-        const bool IndirectPrepared =
-            UseGpuIndirectMainView && GpuIndirectMainViewReady() &&
-            IndirectMainView.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List(),
-                                     FrameState->FrameIndex, Spatial ? &InstanceTable : nullptr,
-                                     Spatial ? &MainCull : nullptr) == GpuMainViewOk;
+        f64 MainViewPrepareMs = 0.0;
+        const bool IndirectPrepared = [&] {
+            if (!UseGpuIndirectMainView || !GpuIndirectMainViewReady()) return false;
+            FCpuScopeTimer Timer(MainViewPrepareMs);
+            return IndirectMainView.Prepare(SceneState->Scene, MeshTable, Backend->DirectQueue.List(),
+                                            FrameState->FrameIndex, Spatial ? &InstanceTable : nullptr,
+                                            Spatial ? &MainCull : nullptr) == GpuMainViewOk;
+        }();
 
         Backend->DirectQueue.BeginFrame();
         IndirectSun.CollectFrame(Backend->DirectQueue.FrameIndex());
@@ -1038,6 +1051,13 @@ namespace Smile {
         D3D12_RECT& ScissorRect   = Ctx.Scissor;
         const u64& GIComputeFence = Ctx.AsyncGIFence;
 
+        // The TLAS timer belongs to this submitted frame, alongside raster submission.
+        CpuStatsBuilding.ResetFrame();
+        CpuStatsBuilding.CameraPagePlanMs = CameraPagePlanMs;
+        CpuStatsBuilding.CameraPagePublishMs = CameraPagePublishMs;
+        CpuStatsBuilding.SceneTablePrepareMs = SceneTablePrepareMs;
+        CpuStatsBuilding.MainViewPrepareMs = MainViewPrepareMs;
+
         BeginSceneRecording(Ctx);
         RecordSkyAndClouds(Ctx);
 
@@ -1051,9 +1071,6 @@ namespace Smile {
         const FLocalShadowJobs ShadowJobs = PackDirectLights(Ctx, MappedCB);
         Ctx.GpuIndirectLocal = LocalPrepared && (!ShadowJobs.Spot.empty() || !ShadowJobs.Cube.empty());
 
-        // Zera o balde do frame AQUI, imediatamente antes do primeiro produtor. Zerar no topo do
-        // RenderFrame deixaria os passes de compute que rodam antes fora de qualquer frame.
-        CpuStatsBuilding.ResetFrame();
         Terrain.SetSubmitStats(&CpuStatsBuilding.Pass(ESubmitPass::TerrainFallback));
         BuildDrawLists(Ctx);
 

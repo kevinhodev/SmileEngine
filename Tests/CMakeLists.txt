@@ -23,6 +23,13 @@ if(SMILE_ENABLE_RENDERER_IDENTITY_TESTS)
     set_target_properties(SmileShadowWorkloadBenchmark PROPERTIES
         AUTOMOC OFF AUTOUIC OFF AUTORCC OFF FOLDER "Tests")
     add_dependencies(SmileShadowWorkloadBenchmark SmileEditor Shaders)
+    add_executable(SmileCameraStreamingBenchmark CameraStreamingBenchmark.cpp)
+    target_link_libraries(SmileCameraStreamingBenchmark PRIVATE SmileEngine)
+    target_compile_features(SmileCameraStreamingBenchmark PRIVATE cxx_std_20)
+    set_target_properties(SmileCameraStreamingBenchmark PROPERTIES
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF FOLDER "Tests")
+    add_dependencies(SmileCameraStreamingBenchmark SmileEditor Shaders)
+
     add_executable(SmileRendererIdentityTests RendererIdentityTests.cpp)
     target_link_libraries(SmileRendererIdentityTests PRIVATE SmileEngine)
     target_compile_features(SmileRendererIdentityTests PRIVATE cxx_std_20)

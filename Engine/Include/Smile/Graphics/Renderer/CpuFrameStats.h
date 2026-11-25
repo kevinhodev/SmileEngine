@@ -151,6 +151,11 @@ namespace Smile {
         f64 BatchSortMs      = 0.0;
         f64 ShadowListsMs    = 0.0; // montagem das listas de caster (CSM + locais)
         f64 SubmitMs         = 0.0; // soma dos lacos de submissao instrumentados
+        f64 CameraPagePlanMs = 0.0;
+        f64 CameraPagePublishMs = 0.0; // collection, streaming progress and scene mutation
+        f64 SceneTablePrepareMs = 0.0;
+        f64 MainViewPrepareMs = 0.0;
+        f64 TlasRecordMs = 0.0; // CPU instance collection and command recording
 
         // --- Cena (o denominador de tudo acima)
         u32 Renderables      = 0; // total na cena
@@ -290,6 +295,7 @@ namespace Smile {
 
         void ResetFrame() {
             BuildDrawListsMs = CullSortMs = BatchSortMs = ShadowListsMs = SubmitMs = 0.0;
+            CameraPagePlanMs = CameraPagePublishMs = SceneTablePrepareMs = MainViewPrepareMs = TlasRecordMs = 0.0;
             DrawItems = VisibleItems = OccludedItems = 0;
             DrawListCacheActive = false;
             DrawListSceneScanned = DrawListRowsPatched = DrawListCullVisited = 0;
