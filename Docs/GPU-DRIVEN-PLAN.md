@@ -2367,10 +2367,31 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > duas páginas. O benchmark limita as visitas ao orçamento de instâncias
 > das páginas durante todo o percurso após o aquecimento.
 >
-> A montagem de MeshLights ainda percorre a cena nas trocas e a GPU
-> continua refazendo a TLAS. A promoção a padrão e o rollback seguem
-> pendentes. Máscaras com OMM seguem pelo caminho de carga e rebake
-> existente.
+> **2026-11-25 — MeshLights nas trocas de página.**
+> A publicação automática contabiliza só a geometria admitida ou
+> retirada. O gate recusa a admissão emissiva também no caminho de
+> disco e continua recusando a remoção que deslocaria um índice
+> usado pelas tasks. O domínio publicado segue disponível durante
+> uma troca aceita.
+>
+> A publicação reconhece só o bump de transforms da própria página.
+> Se uma edição anterior deixou a versão pendente, a reconciliação
+> continua a cargo do frame seguinte. O teste mantém um domínio
+> emissivo real na RTX 3060 Ti, confere os totais após admissão e
+> retirada e prova que ocultar um emissor durante um arraste é
+> reconciliado depois que o arraste termina.
+>
+> Nas duas rodadas de 1M, com 34 trocas cada, a mediana de publicação
+> da página caiu de 6,85–6,87 ms para 0,13–0,15 ms. A mediana do frame
+> com troca passou de 36,26–36,38 ms para 21,19–21,21 ms. O teleporte
+> manteve 20 frames e caiu de 514–517 ms para 402 ms. Em 100 mil, a
+> publicação passou de 0,28 ms para 0,11 ms e a rodada completa não
+> mostrou ganho no tempo de frame (2,26 ms antes e 2,49 ms depois
+> nos frames com troca).
+>
+> A GPU continua construindo a TLAS completa. A promoção a padrão e
+> o rollback seguem pendentes. Máscaras com OMM seguem pelo caminho
+> de carga e rebake existente.
 
 ### Catálogo de streaming v1
 

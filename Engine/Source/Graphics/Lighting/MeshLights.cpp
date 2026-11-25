@@ -141,16 +141,25 @@ namespace Smile {
         return PayloadBytes(AliasDefaultBuffer, NumTriangles, sizeof(FMeshLightAliasGPU));
     }
 
+    void FMeshLights::FSceneTotals::Include(const FRenderable& R) {
+        if (!R.Mesh || !R.Mesh->IsValid()) return;
+        ++TotalRenderables;
+        TotalTriangles += R.Mesh->GetIndexCount() / 3u;
+    }
+
+    void FMeshLights::ApplyPageTotals(FSceneTotals Added, FSceneTotals Removed) {
+        auto& Totals = SceneStats.Totals;
+        Totals.TotalRenderables = Totals.TotalRenderables - Removed.TotalRenderables + Added.TotalRenderables;
+        Totals.TotalTriangles = Totals.TotalTriangles - Removed.TotalTriangles + Added.TotalTriangles;
+    }
+
     void FMeshLights::Survey(const FScene& _Scene) {
         SceneStats = FStats{};
 
         for (const FRenderable& R : _Scene.Renderables()) {
-            if (!R.Mesh || !R.Mesh->IsValid()) continue;
+            SceneStats.Totals.Include(R);
+            if (!TracksRenderable(R)) continue;
             const u32 Tris = R.Mesh->GetIndexCount() / 3u;
-            ++SceneStats.TotalRenderables;
-            SceneStats.TotalTriangles += Tris;
-
-            if (!R.Visible || !R.Material || !IsEmissiveForRT(*R.Material)) continue;
 
             ++SceneStats.EmissiveMeshes;
             SceneStats.EmissiveTriangles += Tris;
@@ -171,17 +180,17 @@ namespace Smile {
         const FStats& S = SceneStats;
         if (S.EmissiveTriangles == 0) {
             LogInfo("MeshLights: nenhuma geometria emissiva na cena (" +
-                    std::to_string(S.TotalRenderables) + " renderables).");
+                    std::to_string(S.Totals.TotalRenderables) + " renderables).");
             return;
         }
 
-        const f64 Pct = S.TotalTriangles > 0
-                      ? (100.0 * S.EmissiveTriangles / static_cast<f64>(S.TotalTriangles)) : 0.0;
+        const f64 Pct = S.Totals.TotalTriangles > 0
+                      ? (100.0 * S.EmissiveTriangles / static_cast<f64>(S.Totals.TotalTriangles)) : 0.0;
 
         LogInfo("MeshLights: " + std::to_string(S.EmissiveTriangles) +
                 " triangulos emissivos em " + std::to_string(S.EmissiveMeshes) + " malhas (" +
                 std::to_string(static_cast<u32>(Pct + 0.5)) + "% dos " +
-                std::to_string(S.TotalTriangles) + " triangulos da cena).");
+                std::to_string(S.Totals.TotalTriangles) + " triangulos da cena).");
         LogInfo("MeshLights: com mapa emissivo: " + std::to_string(S.TrianglesWithMap) +
                 " triangulos em " + std::to_string(S.MeshesWithMap) +
                 " malhas | maior malha isolada: " + std::to_string(S.LargestMeshTris) +

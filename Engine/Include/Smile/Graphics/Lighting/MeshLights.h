@@ -77,14 +77,19 @@ namespace Smile {
         void OnRecreatePipelines(const FPassInitContext& Ctx) override;
         FPassShaderStems ShaderStems() const override;
 
+        struct FSceneTotals {
+            u32 TotalRenderables = 0;
+            u32 TotalTriangles   = 0;
+            void Include(const FRenderable& Renderable);
+        };
+
         struct FStats {
             u32 EmissiveMeshes      = 0; // renderables com material emissivo
             u32 EmissiveTriangles   = 0; // total de triangulos emissivos (o numero que decide)
             u32 MeshesWithMap       = 0; // precisam amostrar textura emissiva na extracao
             u32 TrianglesWithMap    = 0;
             u32 LargestMeshTris     = 0; // maior contribuinte isolado
-            u32 TotalRenderables    = 0;
-            u32 TotalTriangles      = 0;
+            FSceneTotals Totals;
         };
 
         // Telemetria da DISTRIBUICAO, para o manifesto da Fase 0 (MESH-LIGHTS-PLAN.md §5).
@@ -111,9 +116,8 @@ namespace Smile {
             bool UniformFallback = false;
         };
 
-        // Percorre a cena e preenche as estatisticas. Barato: so le material e contagem de indices,
-        // sem tocar em GPU. Chamado por cena.
-        void Survey(const FScene& Scene);
+        // Atualiza os totais de geometria de uma troca de página que preserva as tasks.
+        void ApplyPageTotals(FSceneTotals Added, FSceneTotals Removed);
 
         // Emite o resumo no log, com a leitura do que a contagem implica para a amostragem.
         void LogSummary() const;
@@ -312,6 +316,7 @@ namespace Smile {
         void Release(FTextureSRVHeap& SRVHeap);
 
     private:
+        void Survey(const FScene& Scene);
         D3D12_GPU_VIRTUAL_ADDRESS CBAddr() const;
 
         FStats SceneStats{};

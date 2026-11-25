@@ -726,6 +726,32 @@ namespace Smile {
                       "cached TLAS upload must match a full recollection at the current origin");
             };
 
+            // Establish an actual published mesh-light domain in the base scene.
+            auto& Emitter = Scene.Renderables().front();
+            const u64 EmitterId = Emitter.Id;
+            Emitter.Material->Constants.EmissiveFactor = Vec4{1, 0.5f, 0.25f, 1};
+            Emitter.Material->Constants.EmissiveStrength = 1.0f;
+            Emitter.Material->Constants.RTEmissiveScale = 1.0f;
+            Emitter.Material->UpdateConstants();
+            Settings.MarkMaterialRTStateDirty();
+            for (u32 I = 0; I < 12 && !R.MeshLights.LightCount(); ++I) Frame();
+            Check(FMeshLights::TracksRenderable(Emitter) && R.MeshLights.LightCount() > 0,
+                  "streaming fixture needs a published mesh-light domain");
+            const auto BaseMeshLights = R.MeshLights.Stats();
+            const u32 PublishedLights = R.MeshLights.LightCount();
+            const auto CheckMeshLights = [&](u32 Added) {
+                const auto& Current = R.MeshLights.Stats();
+                Check(Current.Totals.TotalRenderables == BaseMeshLights.Totals.TotalRenderables + Added &&
+                          Current.Totals.TotalTriangles == BaseMeshLights.Totals.TotalTriangles + Added * (Indices / 3u),
+                      "mesh-light totals must include exactly the resident page geometry");
+                Check(Current.EmissiveMeshes == BaseMeshLights.EmissiveMeshes &&
+                          Current.EmissiveTriangles == BaseMeshLights.EmissiveTriangles &&
+                          R.MeshLights.LightCount() == PublishedLights,
+                      "nonemissive page publication must preserve the published mesh-light domain");
+                Check(R.SceneState->MeshLightTransformsVersion == Scene.TransformsVersion(),
+                      "a page-only transform bump must not require a full mesh-light refresh next frame");
+            };
+
             R.SetCameraPose(AtA.Position, 0, 0);
             Frame();
             Check(Gate->Started.try_acquire_for(std::chrono::seconds(5)),
@@ -765,7 +791,20 @@ namespace Smile {
             Check(R.CpuStats().DrawListCacheActive && R.CpuStats().DrawListSceneScanned == 1 &&
                       !R.SceneState->DrawLists.All.empty() && R.SceneState->DrawLists.All.back().R->Id == BId,
                   "admitting one object must append only the new draw");
+            CheckMeshLights(1);
             CheckDescriptors();
+
+            // B and C share ready geometry, so no asynchronous work can hide an admission refusal.
+            Check(Pages.SetBudget({2, 2}), "cannot reserve a second streaming page for the emission gate");
+            const Vec4 PreviousEmission = R.DefaultMaterial.Constants.EmissiveFactor;
+            R.DefaultMaterial.Constants.EmissiveFactor = Vec4{1, 1, 1, 1};
+            FInstancePageCameraPlan EmissiveAdmission;
+            EmissiveAdmission.Admit.push_back(C);
+            const auto EmissiveResult = R.TryPublishCameraInstancePage(EmissiveAdmission);
+            R.DefaultMaterial.Constants.EmissiveFactor = PreviousEmission;
+            Check(EmissiveResult == Result::RequiresExplicitPublication && Pages.ResidentIds(C).empty() &&
+                      Pages.SetBudget({1, 1}), "automatic publication must refuse emissive disk geometry");
+            CheckMeshLights(1);
 
             R.SetCameraPose(AtB.Position + Vec3{0.25f, 0, 0}, 0, 0);
             Frame();
@@ -792,7 +831,9 @@ namespace Smile {
                       !R.SceneState->DrawLists.All.empty() &&
                       R.SceneState->DrawLists.All.back().SceneIndex < Scene.Renderables().size(),
                   "evicting the last page must truncate the draw tail without scanning the prefix");
+            CheckMeshLights(0);
             const u64 CId = WaitPage(C);
+            CheckMeshLights(1);
             Check(Pages.ResidentIds(B).empty() &&
                       Scene.FindRenderable(CId)->Mesh->VertexBufferGPUVA() == BAddress &&
                       R.CameraGeometryStreamingStats().ReadsStarted == 2,
@@ -814,17 +855,26 @@ namespace Smile {
 
             // In the same frame, hide a base object and evict C. The page suffix
             // alone cannot describe the new hole near the beginning of the list.
+            const u64 LastMeshLightVersion = R.SceneState->MeshLightTransformsVersion;
+            R.SetDraggingRenderable(EmitterId);
             Scene.Renderables().front().Visible = false;
             Scene.BumpTransformsVersion(0);
             Scene.BumpStaticCastersVersion(0);
             R.SetCameraPose(AtA.Position, 0, 0);
             Frame();
+            R.SetDraggingRenderable(0);
+            Check(R.SceneState->MeshLightTransformsVersion == LastMeshLightVersion &&
+                      R.MeshLights.LightCount() == PublishedLights,
+                  "streaming must leave an emissive edit deferred while the emitter is dragged");
             Check(Pages.ResidentIds(C).empty() &&
                   R.CpuStats().TlasSceneRowsScanned == Scene.Renderables().size(),
                   "a concurrent base edit must prevent prefix reuse across page eviction");
             CheckDescriptors();
 
             const u64 AId = WaitPage(A);
+            Check(R.MeshLights.Stats().EmissiveMeshes + 1 == BaseMeshLights.EmissiveMeshes &&
+                      R.SceneState->MeshLightTransformsVersion == Scene.TransformsVersion(),
+                  "the pending emissive edit must reconcile after the drag ends");
             CheckDescriptors();
             Check(Pages.ResidentIds(C).empty() && R.CameraGeometryStreamingStats().ActiveAssets == 1 &&
                       R.CameraGeometryStreamingStats().ReadsStarted == 3 &&

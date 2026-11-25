@@ -1005,6 +1005,7 @@ namespace Smile {
         u64 Count = Scene.Renderables().size();
         u32 FirstChanged = static_cast<u32>(Count);
         u64 SlotCapacity = Slots.Capacity();
+        FMeshLights::FSceneTotals RemovedGeometry;
 
         if (Evict) {
             if (Source->Geometry && (!SceneState->GeometryStreaming ||
@@ -1019,6 +1020,7 @@ namespace Smile {
                 FirstChanged = std::min(FirstChanged, static_cast<u32>(Index));
                 if (!MeshLights.CanEraseFromSceneIndex(static_cast<u32>(Index)))
                     return Result::RequiresExplicitPublication;
+                RemovedGeometry.Include(Scene.Renderables()[Index]);
             }
             Count -= Residents.size();
             if (RaytracingScene.IsBuilt()) {
@@ -1043,6 +1045,7 @@ namespace Smile {
         if (SceneStructureNeedsResize(Count, SlotCapacity))
             return Result::RequiresExplicitPublication;
 
+        const u64 PreviousTransforms = Scene.TransformsVersion();
         const FGpuFenceSet Required = CurrentFenceSet();
         FInstancePageChange Change;
         Result Applied;
@@ -1057,6 +1060,7 @@ namespace Smile {
             FRenderable Prototype;
             const auto Prepared = PrepareCameraStreamedGeometry(Source->Geometry, Prototype);
             if (Prepared != Result::Applied) return Prepared;
+            if (FMeshLights::TracksRenderable(Prototype)) return Result::RequiresExplicitPublication;
             auto& Stream = *SceneState->GeometryStreaming;
             auto& Asset = Stream.Assets.at(Source->Geometry);
             const auto [Inserted, NewPage] = Stream.ResidentPages.emplace(Page, Source->Geometry);
@@ -1075,7 +1079,18 @@ namespace Smile {
         if (Applied != Result::Applied) return Applied;
 
         RaytracingScene.MarkPageInstancesDirty(Scene, FirstChanged);
-        MeshLights.Survey(Scene);
+
+        // Admission excludes emissive objects. Eviction can only remove rows after
+        // the last task, so the published task indices and transforms still apply.
+        FMeshLights::FSceneTotals AddedGeometry;
+        if (!Evict)
+            for (const auto& R : std::span(Scene.Renderables()).subspan(FirstChanged))
+                AddedGeometry.Include(R);
+        MeshLights.ApplyPageTotals(AddedGeometry, RemovedGeometry);
+        // Advance only over this page's bump. A pending material or transform edit
+        // still needs the ordinary reconciliation at the top of a later frame.
+        if (SceneState->MeshLightTransformsVersion == PreviousTransforms)
+            SceneState->MeshLightTransformsVersion = Scene.TransformsVersion();
         InvalidateSceneStructureRegion(&Change.Minimum, &Change.Maximum);
         Settings().NotifySceneStructureChanged();
         return Result::Applied;
