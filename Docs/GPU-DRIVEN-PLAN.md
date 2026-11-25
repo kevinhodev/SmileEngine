@@ -2194,8 +2194,31 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > tabela da GPU, recusou uma publicação e reaproveitou o mesmo trio após
 > as duas fences. Ignorar a fence do compute fez o teste reprovar.
 >
-> A construção e aposentadoria de BLAS por página e a ligação do
-> catálogo de geometria com a demanda da câmera seguem abertas.
+> **2026-11-25 — BLAS opaco de geometria carregada.** Depois da fence
+> da COPY, a direta recebe a construção em uma lista própria. Um slot
+> limita o build em voo; resultado e scratch entram no orçamento pelo
+> tamanho alinhado informado pelo device. O endereço fica disponível à
+> TLAS depois de coletar a fence do build. A coleta libera scratch e as
+> referências aos buffers de entrada do build.
+>
+> Cancelar um build que ainda não publicou endereço espera só a fence
+> dele. Depois de tornar um BLAS disponível à cena, a retirada esconde
+> o endereço de futuros builds da TLAS e aguarda o envio da TLAS
+> substituta e as duas fences. O chamador preserva malha e descritores
+> até a retirada concluir, pois a TLAS e o InstanceGeo anteriores
+> continuam válidos até serem substituídos. Os BLAS de streaming ficam
+> em recursos próprios, sem a compactação síncrona usada no load.
+>
+> No hardware, uma sonda RayQuery confere miss antes da admissão, hit no
+> índice da instância, hit enquanto a TLAS anterior continua publicada e
+> miss após a substituição. Um gate de fence real confirma a submissão
+> do build com a fila ocupada e a retenção do scratch quando cancelado.
+> Liberar o BLAS só pelas fences antigas, antes de substituir a TLAS,
+> reprova antes de enfileirar qualquer novo raio.
+>
+> Ainda falta ligar a demanda da câmera ao catálogo e às etapas de disco,
+> COPY, tabela e BLAS, com a retirada dos demais recursos na ordem correta.
+> Máscaras com OMM seguem pelo caminho de carga e rebake existente.
 
 ### Objetivo
 

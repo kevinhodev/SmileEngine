@@ -31,6 +31,18 @@ namespace Smile {
             return (_Value + A - 1) & ~(A - 1);
         }
 
+        D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC MeshTriangles(const FGpuMesh& Mesh) {
+            D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC Tri{};
+            Tri.VertexBuffer.StartAddress  = Mesh.VertexBufferGPUVA();
+            Tri.VertexBuffer.StrideInBytes = Mesh.VertexStride();
+            Tri.VertexFormat               = DXGI_FORMAT_R32G32B32_FLOAT;
+            Tri.VertexCount                = Mesh.VertexCount();
+            Tri.IndexBuffer                = Mesh.IndexBufferGPUVA();
+            Tri.IndexFormat                = DXGI_FORMAT_R32_UINT;
+            Tri.IndexCount                 = Mesh.GetIndexCount();
+            return Tri;
+        }
+
         ComPtr<ID3D12Resource> CreateUAVBuffer(ID3D12Device* _Device, UINT64 _Size,
                                                D3D12_RESOURCE_STATES _State) {
             return GpuResources::CreateBuffer(_Device, _Size,
@@ -83,6 +95,15 @@ namespace Smile {
         RebuiltBlasBytes_ = 0;
         RetiredBlasBytes_ = 0;
         BlasByMesh.clear();
+        StreamedByMesh_.clear();
+        StreamedActive_.clear();
+        StreamedAwaitingTlas_.clear();
+        StreamedRetired_.clear();
+        StreamedBuildInFlight_ = nullptr;
+        StreamedBuildFence_ = 0;
+        StreamedBlasStats_ = {};
+        StreamedBuildList_.Reset();
+        StreamedBuildAllocator_.Reset();
         OmmArrays.clear();
         Tlas.Reset();
         TlasScratch.Reset();
@@ -174,11 +195,9 @@ namespace Smile {
         std::unordered_set<FPair, FPairHash> SeenPair;
         for (const auto& [Mesh, Omm] : _Required) {
             if (!Mesh || !Mesh->IsValid()) continue;
-            const auto MeshIt = BlasByMesh.find(Mesh);
-            if (MeshIt != BlasByMesh.end()) {
-                const auto It = MeshIt->second.find(Omm);
-                if (It != MeshIt->second.end() && It->second != 0) continue;
-            }
+            if (FindBlasAddress(Mesh, Omm)) continue;
+            if (!Omm && StreamedByMesh_.contains(Mesh))
+                throw std::runtime_error("BLAS opaco de streaming ainda indisponivel");
             if (!SeenPair.insert(FPair{ Mesh, Omm }).second) continue;
             Missing.push_back({ Mesh, Omm });
         }
@@ -219,15 +238,7 @@ namespace Smile {
         ComPtr<ID3D12Resource> ReadbackBuf = GpuResources::CreateReadbackBuffer(
             Dev5, static_cast<u64>(Missing.size()) * sizeof(UINT64));
         for (const auto& [Mesh, Omm] : Missing) {
-            D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC Tri{};
-            Tri.VertexBuffer.StartAddress  = Mesh->VertexBufferGPUVA();
-            Tri.VertexBuffer.StrideInBytes = Mesh->VertexStride();
-            Tri.VertexFormat               = DXGI_FORMAT_R32G32B32_FLOAT;
-            Tri.VertexCount                = Mesh->VertexCount();
-            Tri.IndexBuffer                = Mesh->IndexBufferGPUVA();
-            Tri.IndexFormat                = DXGI_FORMAT_R32_UINT;
-            Tri.IndexCount                 = Mesh->GetIndexCount();
-            Tri.Transform3x4               = 0;
+            const auto Tri = MeshTriangles(*Mesh);
 
             D3D12_RAYTRACING_GEOMETRY_DESC Geo{};
             D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC Linkage{};
@@ -434,6 +445,166 @@ namespace Smile {
         return BuiltCount;
     }
 
+    D3D12_GPU_VIRTUAL_ADDRESS FRaytracingScene::FindBlasAddress(
+        const FGpuMesh* _Mesh, const FOpacityMicromapData* _Omm) const {
+        if (const auto Mesh = BlasByMesh.find(_Mesh); Mesh != BlasByMesh.end()) {
+            const auto Blas = Mesh->second.find(_Omm);
+            if (Blas != Mesh->second.end() && Blas->second) return Blas->second;
+        }
+        if (_Omm || StreamedByMesh_.empty()) return 0;
+        const auto Streamed = StreamedByMesh_.find(_Mesh);
+        if (Streamed == StreamedByMesh_.end()) return 0;
+        const auto& Blas = *Streamed->second;
+        return Blas.State == EStreamedBlasState::Ready ? Blas.Address : 0;
+    }
+
+    EStreamedBlasState FRaytracingScene::StreamedOpaqueBlasState(const FGpuMesh& Mesh) const {
+        const auto It = StreamedByMesh_.find(&Mesh);
+        return It != StreamedByMesh_.end() ? It->second->State : EStreamedBlasState::Unknown;
+    }
+
+    EStreamedBlasBuild FRaytracingScene::TryBuildStreamedOpaqueBlas(
+        ID3D12Device5& Device, FCommandQueue& Queue, const FGpuMesh& Mesh, u64 BudgetBytes) {
+        using Result = EStreamedBlasBuild;
+        if (StreamedByMesh_.contains(&Mesh) || FindBlasAddress(&Mesh, nullptr))
+            return Result::AlreadyTracked;
+        if (StreamedBuildInFlight_) return Result::Busy;
+        if (!Built || !Mesh.VertexResource() || !Mesh.IndexResource() ||
+            !Mesh.VertexCount() || !GpuMeshIndexCountUsable(Mesh.GetIndexCount()))
+            return Result::InvalidGeometry;
+
+        D3D12_RAYTRACING_GEOMETRY_DESC Geo{};
+        Geo.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+        Geo.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+        Geo.Triangles = MeshTriangles(Mesh);
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS Inputs{};
+        Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+        Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+        Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+        Inputs.NumDescs = 1;
+        Inputs.pGeometryDescs = &Geo;
+
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO Info{};
+        Device.GetRaytracingAccelerationStructurePrebuildInfo(&Inputs, &Info);
+        if (!Info.ResultDataMaxSizeInBytes || !Info.ScratchDataSizeInBytes ||
+            Info.ResultDataMaxSizeInBytes > UINT64_MAX - D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT ||
+            Info.ScratchDataSizeInBytes > UINT64_MAX - D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT)
+            return Result::InvalidGeometry;
+
+        const u64 ResultSize = AlignAS(Info.ResultDataMaxSizeInBytes);
+        const u64 ScratchSize = AlignAS(Info.ScratchDataSizeInBytes);
+        constexpr auto Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        const auto ResultDesc = GpuResources::BufferDesc(ResultSize, Flags);
+        const auto ScratchDesc = GpuResources::BufferDesc(ScratchSize, Flags);
+        const u64 ResultBytes = Device.GetResourceAllocationInfo(0, 1, &ResultDesc).SizeInBytes;
+        const u64 ScratchBytes = Device.GetResourceAllocationInfo(0, 1, &ScratchDesc).SizeInBytes;
+        if (ResultBytes == UINT64_MAX || ResultBytes < ResultSize ||
+            ScratchBytes == UINT64_MAX || ScratchBytes < ScratchSize)
+            return Result::InvalidGeometry;
+        const u64 Existing = StreamedBlasStats_.ResultBytes;
+        if (Existing > BudgetBytes || ResultBytes > BudgetBytes - Existing ||
+            ScratchBytes > BudgetBytes - Existing - ResultBytes)
+            return Result::Budget;
+
+        // All resources and CPU bookkeeping are prepared before submitting. A
+        // failed allocation leaves the shared frame command list untouched.
+        std::list<FStreamedBlas> Prepared;
+        auto& Blas = Prepared.emplace_back();
+        if (FAILED(GpuResources::TryCreateBuffer(&Device, Blas.Result, ResultSize, Flags,
+                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                    EVramCategory::RaytracingAS, "Streamed BLAS")) ||
+            FAILED(GpuResources::TryCreateBuffer(&Device, Blas.Scratch, ScratchSize, Flags,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, EVramCategory::RaytracingAS, "Streamed BLAS scratch")))
+            return Result::AllocationFailed;
+        Blas.Mesh = &Mesh;
+        Blas.BuildVertices = Mesh.VertexResource();
+        Blas.BuildIndices = Mesh.IndexResource();
+        Blas.ResultBytes = ResultBytes;
+        Blas.Address = Blas.Result->GetGPUVirtualAddress();
+
+        if (!StreamedBuildAllocator_) {
+            ComPtr<ID3D12CommandAllocator> Allocator;
+            ComPtr<ID3D12GraphicsCommandList4> List;
+            if (FAILED(Device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&Allocator))) ||
+                FAILED(Device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, Allocator.Get(),
+                                               nullptr, IID_PPV_ARGS(&List))) ||
+                FAILED(List->Close()))
+                return Result::AllocationFailed;
+            StreamedBuildAllocator_ = std::move(Allocator);
+            StreamedBuildList_ = std::move(List);
+        }
+
+        const auto Registered = StreamedByMesh_.emplace(&Mesh, Prepared.begin()).first;
+        try {
+            SMILE_HR(StreamedBuildAllocator_->Reset());
+            SMILE_HR(StreamedBuildList_->Reset(StreamedBuildAllocator_.Get(), nullptr));
+            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC Build{};
+            Build.Inputs = Inputs;
+            Build.DestAccelerationStructureData = Blas.Address;
+            Build.ScratchAccelerationStructureData = Blas.Scratch->GetGPUVirtualAddress();
+            StreamedBuildList_->BuildRaytracingAccelerationStructure(&Build, 0, nullptr);
+            GlobalUAVBarrier(StreamedBuildList_.Get());
+            SMILE_HR(StreamedBuildList_->Close());
+        } catch (...) {
+            StreamedByMesh_.erase(Registered);
+            throw;
+        }
+
+        StreamedActive_.splice(StreamedActive_.end(), Prepared);
+        StreamedBlasStats_.ResultBytes += ResultBytes;
+        StreamedBlasStats_.ScratchBytes = ScratchBytes;
+        StreamedBuildInFlight_ = &Blas;
+        StreamedBuildFence_ = UINT64_MAX; // a failed signal must not release submitted resources
+        ID3D12CommandList* Lists[]{StreamedBuildList_.Get()};
+        StreamedBuildFence_ = Queue.ExecuteAndSignal(Lists, 1);
+        return Result::Submitted;
+    }
+
+    bool FRaytracingScene::RetireStreamedOpaqueBlas(const FGpuMesh& Mesh) noexcept {
+        const auto Found = StreamedByMesh_.find(&Mesh);
+        if (Found == StreamedByMesh_.end()) return false;
+        const auto It = Found->second;
+        if (It->State == EStreamedBlasState::Retiring) return false;
+        const bool Building = It->State == EStreamedBlasState::Building;
+        It->State = EStreamedBlasState::Retiring;
+        if (Building) {
+            // This address was never exposed to a TLAS.
+            It->Readers.Direct = StreamedBuildFence_;
+            StreamedRetired_.splice(StreamedRetired_.end(), StreamedActive_, It);
+        } else {
+            StreamedAwaitingTlas_.splice(StreamedAwaitingTlas_.end(), StreamedActive_, It);
+        }
+        return true;
+    }
+
+    void FRaytracingScene::NotifyStreamedTlasSubmitted(const FGpuFenceSet& Submitted) noexcept {
+        for (auto& Blas : StreamedAwaitingTlas_) Blas.Readers = Submitted;
+        StreamedRetired_.splice(StreamedRetired_.end(), StreamedAwaitingTlas_);
+    }
+
+    void FRaytracingScene::CollectStreamedBlas(const FGpuFenceSet& Completed) noexcept {
+        if (Completed.Direct == UINT64_MAX || Completed.AsyncCompute == UINT64_MAX) return;
+        if (StreamedBuildInFlight_ && Completed.Direct >= StreamedBuildFence_) {
+            auto& Blas = *StreamedBuildInFlight_;
+            Blas.Scratch.Reset();
+            Blas.BuildVertices.Reset();
+            Blas.BuildIndices.Reset();
+            StreamedBlasStats_.ScratchBytes = 0;
+            if (Blas.State == EStreamedBlasState::Building) Blas.State = EStreamedBlasState::Ready;
+            StreamedBuildInFlight_ = nullptr;
+        }
+
+        for (auto It = StreamedRetired_.begin(); It != StreamedRetired_.end();) {
+            if (!Completed.Covers(It->Readers)) {
+                ++It;
+                continue;
+            }
+            StreamedBlasStats_.ResultBytes -= It->ResultBytes;
+            StreamedByMesh_.erase(It->Mesh);
+            It = StreamedRetired_.erase(It);
+        }
+    }
+
     void FRaytracingScene::CollectInstances(const FScene& _Scene, const Vec3& _TlasOrigin,
                                             std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& _Out) const {
         // O InstanceID viaja ate os passes temporais por um canal FLOAT da superficie, como
@@ -466,11 +637,8 @@ namespace Smile {
                     "cutoff) mudou e o rebake nao alcancou. O RebakeStaleOpacityMicromaps roda no "
                     "topo do frame, antes disto — chegar aqui significa que ele falhou e "
                     "logou por que");
-            auto MeshIt = BlasByMesh.find(R.Mesh);
-            if (MeshIt == BlasByMesh.end())
-                throw std::runtime_error("BLAS ausente para mesh da TLAS");
-            auto BlasIt = MeshIt->second.find(Omm);
-            if (BlasIt == MeshIt->second.end() || BlasIt->second == 0)
+            const auto BlasAddress = FindBlasAddress(R.Mesh, Omm);
+            if (!BlasAddress)
                 throw std::runtime_error(AlphaTest
                     ? "Material alpha-tested sem BLAS OMM; recarregue a cena apos editar o modo/cutoff"
                     : "BLAS opaco ausente para mesh da TLAS");
@@ -522,7 +690,7 @@ namespace Smile {
             // regimes convivem na mesma TLAS.
             if (R.Material && R.Material->IsTwoSidedForRT())
                 Inst.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
-            Inst.AccelerationStructure               = BlasIt->second;
+            Inst.AccelerationStructure               = BlasAddress;
             _Out.push_back(Inst);
         }
     }

@@ -43,10 +43,14 @@ namespace Smile {
         SMILE_HR(CommandList->Reset(UploadAllocator.Get(), nullptr));
     }
 
-    void FCommandQueue::ExecuteAndSync(ID3D12CommandList* const* _CommandLists, UINT _Count) {
+    u64 FCommandQueue::ExecuteAndSignal(ID3D12CommandList* const* _CommandLists, UINT _Count) {
         CommandQueue->ExecuteCommandLists(_Count, _CommandLists);
         Signal();
-        WaitForValue(FenceValue);
+        return FenceValue;
+    }
+
+    void FCommandQueue::ExecuteAndSync(ID3D12CommandList* const* _CommandLists, UINT _Count) {
+        WaitForValue(ExecuteAndSignal(_CommandLists, _Count));
     }
 
     void FCommandQueue::Flush() {

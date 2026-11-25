@@ -171,6 +171,7 @@ namespace Smile {
         if (RaytracingScene.IsBuilt() &&
             (SceneState->Scene.TransformsVersion() != SceneState->TlasTransformsVersion ||
              SceneState->TlasFlagsDirty ||
+             RaytracingScene.NeedsStreamedTlasReplacement() ||
              !RaytracingScene.IsTlasOriginCurrent(Vw.CameraPosition))) {
             Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> TlasCL;
             if (SUCCEEDED(CommandList->QueryInterface(IID_PPV_ARGS(&TlasCL))) &&
@@ -179,6 +180,7 @@ namespace Smile {
                                                   Vw.CameraPosition, FrameSlot)) {
                 SceneState->TlasTransformsVersion = SceneState->Scene.TransformsVersion();
                 SceneState->TlasFlagsDirty        = false;
+                _Ctx.RebuiltTlas                   = true;
             }
         }
 

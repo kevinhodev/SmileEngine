@@ -124,9 +124,10 @@ namespace Smile {
         // desligado, ou relocacao de sondas pedindo ordem estrita). Diferente do resto do
         // contexto, este campo e ESCRITO por uma fase e lido por outras duas — quem submete o
         // DDGI, quem espera por ele antes de consumir o atlas, e o fim do frame, que decide se a
-        // janela de stats mostra a linha de compute. E o unico estado de sincronizacao que
-        // atravessa o frame; por isso mora aqui e nao num retorno.
+        // janela de stats mostra a linha de compute. RebuiltTlas acompanha a gravacao
+        // ate EndFrame para so aposentar BLAS apos submeter a TLAS substituta.
         u64 AsyncGIFence = 0;
+        bool RebuiltTlas = false;
 
         // --- Listas de draw (2a etapa: BuildDrawLists) ------------------------------------
         std::span<const FDrawItem> All;        // sem cull de camera

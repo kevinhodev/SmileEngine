@@ -3,8 +3,10 @@
 #include "Smile/Core/Types.h"
 #include "Smile/Math/Math.h"
 #include "Smile/Graphics/Backend/D3D12/GpuResources.h"
+#include "Smile/Scene/GpuSceneHandle.h"
 #include <d3d12.h>
 #include <wrl/client.h>
+#include <list>
 #include <vector>
 #include <unordered_map>
 
@@ -18,6 +20,16 @@ namespace Smile {
     class FGpuMeshTable;
     struct FOpacityMicromapData;
     struct FRendererIdentityTestAccess;
+
+    enum class EStreamedBlasBuild : u8 {
+        Submitted, AlreadyTracked, Busy, Budget, InvalidGeometry, AllocationFailed
+    };
+    enum class EStreamedBlasState : u8 { Unknown, Building, Ready, Retiring };
+
+    struct FStreamedBlasStats {
+        u64 ResultBytes = 0; // Includes results waiting for TLAS replacement or readers.
+        u64 ScratchBytes = 0;
+    };
 
     class FRaytracingScene {
         friend struct FRendererIdentityTestAccess;
@@ -78,6 +90,22 @@ namespace Smile {
         // rodada, que e o lado seguro de errar.
         u64 ReclaimRetiredBlas();
 
+        // Takes a completed geometry upload on the render thread before recording
+        // the frame. Builds one opaque BLAS at a time on the direct queue. A mesh
+        // can enter the scene after StreamedOpaqueBlasState reports Ready.
+        EStreamedBlasBuild TryBuildStreamedOpaqueBlas(ID3D12Device5& Device, FCommandQueue& Queue,
+                                                      const FGpuMesh& Mesh, u64 BudgetBytes);
+        EStreamedBlasState StreamedOpaqueBlasState(const FGpuMesh& Mesh) const;
+        FStreamedBlasStats StreamedBlasStats() const { return StreamedBlasStats_; }
+
+        // Detach all instances before retiring. The caller keeps the mesh and
+        // its descriptors alive until the state becomes Unknown, since the
+        // previous TLAS and InstanceGeo can still reference them.
+        bool RetireStreamedOpaqueBlas(const FGpuMesh& Mesh) noexcept;
+        bool NeedsStreamedTlasReplacement() const { return !StreamedAwaitingTlas_.empty(); }
+        void NotifyStreamedTlasSubmitted(const FGpuFenceSet& Submitted) noexcept;
+        void CollectStreamedBlas(const FGpuFenceSet& Completed) noexcept;
+
         void Release(FTextureSRVHeap& SRVHeap);
 
         // Upload de instancias versionado por frame em voo (CPU escreve enquanto a GPU
@@ -120,6 +148,8 @@ namespace Smile {
         // desligar mexia em TODOS os passes de uma vez: eixo errado.
 
     private:
+        D3D12_GPU_VIRTUAL_ADDRESS FindBlasAddress(const FGpuMesh* Mesh,
+                                                   const FOpacityMicromapData* Omm) const;
         void CollectInstances(const FScene& Scene, const Vec3& TlasOrigin,
                               std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& Out) const;
         void FillInstanceGeo(const FScene& Scene, const FGpuMaterialTable& Materials,
@@ -176,6 +206,26 @@ namespace Smile {
             Microsoft::WRL::ComPtr<ID3D12Resource> OmmArray; // nulo no par opaco
             u64                                    Bytes = 0; // BLAS + OMM Array
         };
+        struct FStreamedBlas {
+            const FGpuMesh* Mesh = nullptr;
+            Microsoft::WRL::ComPtr<ID3D12Resource> Result;
+            Microsoft::WRL::ComPtr<ID3D12Resource> Scratch;
+            Microsoft::WRL::ComPtr<ID3D12Resource> BuildVertices, BuildIndices;
+            FGpuFenceSet Readers{};
+            D3D12_GPU_VIRTUAL_ADDRESS Address = 0;
+            u64 ResultBytes = 0;
+            EStreamedBlasState State = EStreamedBlasState::Building;
+        };
+        std::list<FStreamedBlas> StreamedActive_;
+        std::list<FStreamedBlas> StreamedAwaitingTlas_;
+        std::list<FStreamedBlas> StreamedRetired_;
+        std::unordered_map<const FGpuMesh*, std::list<FStreamedBlas>::iterator> StreamedByMesh_;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> StreamedBuildAllocator_;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> StreamedBuildList_;
+        FStreamedBlas* StreamedBuildInFlight_ = nullptr;
+        u64 StreamedBuildFence_ = 0;
+        FStreamedBlasStats StreamedBlasStats_{};
+
         std::vector<FRebuiltBlas> RebuiltBlas;
         // Pares que sairam do BlasByMesh e cujo recurso ainda nao pode ser solto. Ver
         // ReclaimRetiredBlas: eles continuam custando VRAM ate la, e por isso entram na conta.

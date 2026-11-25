@@ -750,6 +750,7 @@ namespace Smile {
         const FGpuFenceSet Completed = CompletedFenceSet();
         SceneState->Scene.GpuSlots().Collect(Completed);
         SceneState->Scene.InstancePages().Collect(Completed);
+        RaytracingScene.CollectStreamedBlas(Completed);
 
         // Mesma coleta, outro recurso: ranges de DESCRITOR aposentados quando o editor rotaciona
         // a tabela de texturas de um material (Fase 3). Anda junto de proposito — as duas usam a
@@ -1164,6 +1165,8 @@ namespace Smile {
 
         AsyncGIRanLastFrame = (GIComputeFence != 0);
         Backend->DirectQueue.EndFrame(CommandLists, 1);
+        if (Ctx.RebuiltTlas && RaytracingScene.NeedsStreamedTlasReplacement())
+            RaytracingScene.NotifyStreamedTlasSubmitted(CurrentFenceSet());
 
         // Publica a telemetria de CPU do frame que acabou de ser submetido. So aqui: enquanto
         // os passes gravam, o balde esta PARCIAL, e publicar antes faria a contagem de draw

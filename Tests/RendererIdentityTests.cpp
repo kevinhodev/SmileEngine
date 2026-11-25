@@ -8,6 +8,9 @@
 #include "Smile/Graphics/Renderer/RenderSettings.h"
 #include "Smile/Graphics/Backend/RenderBackend.h"
 #include "Smile/Graphics/Backend/D3D12/GpuResources.h"
+#include "Smile/Graphics/Backend/D3D12/ComputePipeline.h"
+#include "Smile/Scene/CookedMeshGpuUploads.h"
+#include "Smile/Scene/SceneLoader.h"
 #include "Smile/Graphics/Resources/Mesh.h"
 #include "Smile/Graphics/Resources/Texture.h"
 #include "Smile/Graphics/RayTracing/OpacityMicromap.h"
@@ -377,6 +380,178 @@ namespace Smile {
                 return Row;
             }
         };
+        static u32 TraceStreamedBlasProbe(Renderer& R, const Vec3& WorldOrigin) {
+            auto* Device = R.Backend->Device.Native();
+            auto& Heap = R.Backend->SRVHeap;
+            FComputePipeline Pipeline;
+            Pipeline.Initialize(Device, "StreamedBlasProbe.cs_6_5.cso", false);
+            auto Result = GpuResources::CreateBuffer(Device, sizeof(u32),
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON,
+                EVramCategory::Misc);
+            const u32 Slot = Heap.Allocate(1);
+            D3D12_UNORDERED_ACCESS_VIEW_DESC UAV{};
+            UAV.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+            UAV.Buffer.NumElements = 1;
+            UAV.Buffer.StructureByteStride = sizeof(u32);
+            Heap.CreateUAV(Device, Result.Get(), UAV, Slot);
+
+            auto& Queue = R.Backend->DirectQueue;
+            Queue.ResetForRecording();
+            auto* List = Queue.List();
+            ID3D12DescriptorHeap* Heaps[]{Heap.Native()};
+            List->SetDescriptorHeaps(1, Heaps);
+            Pipeline.Bind(List);
+            const auto Origin = WorldOrigin - R.RaytracingScene.TlasOrigin_;
+            const float Constants[8]{Origin.X, Origin.Y, Origin.Z};
+            List->SetComputeRoot32BitConstants(0, 8, Constants, 0);
+            List->SetComputeRootDescriptorTable(1, Heap.GpuHandle(R.RaytracingScene.TlasSRVSlot()));
+            List->SetComputeRootDescriptorTable(2, Heap.GpuHandle(Slot));
+            List->Dispatch(1, 1, 1);
+            SMILE_HR(List->Close());
+            ID3D12CommandList* Lists[]{List};
+            Queue.ExecuteAndSync(Lists, 1);
+
+            const auto Words = ReadBufferWords(R, Result.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            Heap.Free(Slot, 1);
+            if (Words.size() != 1) throw std::runtime_error("streamed BLAS probe must return one word");
+            return Words.front();
+        }
+
+        static void CheckStreamedBlas(Renderer& R) {
+            using Build = EStreamedBlasBuild;
+            using State = EStreamedBlasState;
+            auto Check = [](bool Valid, const char* What) {
+                if (!Valid) throw std::runtime_error(What);
+            };
+            auto& Rt = R.RaytracingScene;
+            auto& Scene = R.SceneState->Scene;
+            auto& Backend = *R.Backend;
+            auto* Device = Backend.Device.Device5();
+            Check(Rt.IsBuilt() && Device != nullptr, "streaming fixture requires a built DXR scene");
+
+            R.Settings().SetGpuIndirectMainView(false);
+            R.Settings().SetGpuIndirectSun(false);
+            R.Settings().SetGpuIndirectLocal(false);
+            Drain(R);
+            R.MeshTable.SetupForScene(Device, Backend.SRVHeap, Scene, 1);
+            Rt.MarkInstanceGeoDirty();
+            R.SceneState->TlasFlagsDirty = true;
+
+            FCookedMeshGpuUploads Uploads(*Device, Backend.UploadQueue, {4ull << 20, 4ull << 20});
+            FCookedMeshPayload Input;
+            Input.Mesh = FMesh::CreateCube();
+            auto& Mesh = Input.Mesh;
+            Input.Entry.VertexCount = static_cast<u32>(Mesh.Vertices.size());
+            Input.Entry.IndexCount = static_cast<u32>(Mesh.Indices.size());
+            BuildRTTriangles(Mesh.Vertices.data(), Input.Entry.VertexCount, Mesh.Indices.data(),
+                             Input.Entry.IndexCount, Mesh.RTTriangles);
+            Input.Entry.RTTriangleCount = static_cast<u32>(Mesh.RTTriangles.size());
+            const auto UploadedA = Uploads.TryQueue(1, Input);
+            const auto UploadedB = Uploads.TryQueue(2, Input);
+            Backend.UploadQueue.WaitIdle(); // fixture only
+            Check(UploadedA == ECookedMeshUpload::Submitted && UploadedB == ECookedMeshUpload::Submitted,
+                  "streaming fixture requires two actual COPY uploads");
+            Uploads.Collect({});
+            const auto* A = Uploads.Ready(1);
+            const auto* B = Uploads.Ready(2);
+            Check(A && B, "streaming fixture requires two ready meshes");
+
+            const Vec3 Position{17317.0f, 9.0f, 8.0f};
+            const Vec3 RayOrigin = Position - Vec3{0.0f, 0.0f, 5.0f};
+            Check(TraceStreamedBlasProbe(R, RayOrigin) == 0, "streamed probe must miss before admission");
+
+            const auto SubmittedBefore = R.CurrentFenceSet();
+            Check(Rt.TryBuildStreamedOpaqueBlas(*Device, Backend.DirectQueue, A->Mesh, 1) == Build::Budget &&
+                      Rt.StreamedOpaqueBlasState(A->Mesh) == State::Unknown &&
+                      R.CurrentFenceSet().Direct == SubmittedBefore.Direct,
+                  "BLAS budget refusal must precede publication and submission");
+            constexpr u64 Budget = 16ull << 20;
+            const bool Nonblocking = WithDirectWorkInFlight(R, [&] {
+                Check(Rt.TryBuildStreamedOpaqueBlas(*Device, Backend.DirectQueue, A->Mesh, Budget) ==
+                          Build::Submitted, "streamed BLAS must submit while earlier direct work is pending");
+                Check(Rt.TryBuildStreamedOpaqueBlas(*Device, Backend.DirectQueue, B->Mesh, Budget) == Build::Busy,
+                      "streaming build allocator must defer another build");
+                Rt.CollectStreamedBlas(R.CompletedFenceSet());
+                const auto Bytes = Rt.StreamedBlasStats();
+                Check(Rt.StreamedOpaqueBlasState(A->Mesh) == State::Building &&
+                          Rt.FindBlasAddress(&A->Mesh, nullptr) == 0 &&
+                          Bytes.ResultBytes > 0 && Bytes.ScratchBytes > 0,
+                      "result must stay unpublished and scratch charged while build is pending");
+            });
+            Check(Nonblocking, "streamed build must not block on the direct queue");
+            // RenderFrame's collection is the publication boundary for finished builds.
+            R.RenderFrame();
+            R.PresentFrame();
+            Check(Rt.StreamedOpaqueBlasState(A->Mesh) == State::Ready &&
+                      Rt.StreamedBlasStats().ScratchBytes == 0,
+                  "completed build must become addressable and return scratch credit");
+            Check(R.MeshTable.TryRegisterStreamedMesh(Device, Backend.SRVHeap, *A),
+                  "ready streamed mesh must register");
+            FRenderable Obj;
+            Obj.Mesh = const_cast<FGpuMesh*>(&A->Mesh); // borrowed from the upload owner
+            Obj.Material = &R.DefaultMaterial;
+            Obj.Transform.Position = Position;
+            Obj.LocalAABBMin = {-0.5f, -0.5f, -0.5f};
+            Obj.LocalAABBMax = {0.5f, 0.5f, 0.5f};
+            Obj.RefreshWorldBounds();
+            const u32 Index = static_cast<u32>(Scene.Renderables().size());
+            const u64 Id = Scene.AddRenderable(Obj).Id;
+            Rt.MarkInstanceGeoDirty(Index);
+            R.RenderFrame();
+            R.PresentFrame();
+            Check(TraceStreamedBlasProbe(R, RayOrigin) == Index + 1u,
+                  "real RayQuery must hit the streamed instance in the published TLAS");
+
+            Check(Scene.RemoveRenderable(Id, R.CurrentFenceSet()), "streaming fixture must detach its instance");
+            Rt.MarkInstanceGeoDirty(Index);
+            Check(Rt.RetireStreamedOpaqueBlas(A->Mesh) && Rt.NeedsStreamedTlasReplacement(),
+                  "retirement must wait for a replacing TLAS submission");
+            Rt.CollectStreamedBlas(R.CompletedFenceSet());
+            Check(Rt.StreamedOpaqueBlasState(A->Mesh) == State::Retiring &&
+                      Rt.FindBlasAddress(&A->Mesh, nullptr) == 0 &&
+                      Rt.StreamedBlasStats().ResultBytes > 0,
+                  "completed old readers alone must not free the BLAS in the current TLAS");
+            Check(TraceStreamedBlasProbe(R, RayOrigin) == Index + 1u,
+                  "a reader before replacement must still be able to traverse the retired BLAS");
+
+            R.RenderFrame();
+            R.PresentFrame();
+            const auto Replacement = R.CurrentFenceSet();
+            Check(!Rt.NeedsStreamedTlasReplacement() && Replacement.AsyncCompute > 0,
+                  "renderer must ticket retirement after a successful replacing frame");
+            Check(TraceStreamedBlasProbe(R, RayOrigin) == 0, "replacement TLAS must miss the detached instance");
+            Rt.CollectStreamedBlas({Replacement.Direct - 1, Replacement.AsyncCompute});
+            Check(Rt.StreamedOpaqueBlasState(A->Mesh) == State::Retiring,
+                  "completion of the replacement direct fence is required");
+            Rt.CollectStreamedBlas({Replacement.Direct, Replacement.AsyncCompute - 1});
+            Check(Rt.StreamedOpaqueBlasState(A->Mesh) == State::Retiring,
+                  "completion of the compute reader fence is required");
+            Rt.CollectStreamedBlas(R.CompletedFenceSet());
+            Check(Rt.StreamedOpaqueBlasState(A->Mesh) == State::Unknown &&
+                      Rt.StreamedBlasStats().ResultBytes == 0,
+                  "both fences must return the retired result budget");
+            Check(R.MeshTable.RetireStreamedMesh(A->Mesh, Replacement), "streamed mesh slot must retire");
+            R.MeshTable.CollectRetiredStreamedMeshes(R.CompletedFenceSet());
+            Uploads.Discard(1, Replacement);
+            Uploads.Collect(R.CompletedFenceSet());
+
+            const bool CancelNonblocking = WithDirectWorkInFlight(R, [&] {
+                Check(Rt.TryBuildStreamedOpaqueBlas(*Device, Backend.DirectQueue, B->Mesh, Budget) ==
+                          Build::Submitted && Rt.RetireStreamedOpaqueBlas(B->Mesh) &&
+                          !Rt.NeedsStreamedTlasReplacement(),
+                      "an unexposed build can cancel without replacing a TLAS");
+                Rt.CollectStreamedBlas(R.CompletedFenceSet());
+                Check(Rt.StreamedOpaqueBlasState(B->Mesh) == State::Retiring &&
+                          Rt.StreamedBlasStats().ScratchBytes > 0,
+                      "cancelled build must remain alive until its direct fence");
+            });
+            Check(CancelNonblocking, "cancelling a build must not wait");
+            Rt.CollectStreamedBlas(R.CompletedFenceSet());
+            Check(Rt.StreamedOpaqueBlasState(B->Mesh) == State::Unknown &&
+                      Rt.StreamedBlasStats().ResultBytes == 0 && Rt.StreamedBlasStats().ScratchBytes == 0,
+                  "the cancelled build must return both charges without publishing its address");
+        }
+
         static FQueuedGeoRead QueueGeoRead(Renderer& R, u32 Index) {
             auto* Device = R.Backend->Device.Native();
             auto* Snapshot = R.RaytracingScene.InstanceGeoBuf.Get();
@@ -2302,6 +2477,7 @@ int wmain(int Argc, wchar_t** Argv) try {
         }
     }
     FRendererIdentityTestAccess::CheckOrderedSelectionFixture(R);
+    FRendererIdentityTestAccess::CheckStreamedBlas(R);
     R.Shutdown();
     std::cout << "PASS: renderer lifecycle, pending pick, slot reuse, visibility, reload e A/B "
                  "do picking bindless\n";

@@ -11,6 +11,7 @@ namespace Smile {
         void Initialize(ID3D12Device* Device, D3D12_COMMAND_LIST_TYPE Type);
 
         void ResetForRecording();
+        u64  ExecuteAndSignal(ID3D12CommandList* const* CommandLists, UINT Count);
         void ExecuteAndSync(ID3D12CommandList* const* CommandLists, UINT Count);
         void Flush();
 
