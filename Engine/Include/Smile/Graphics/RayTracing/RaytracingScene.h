@@ -39,7 +39,7 @@ namespace Smile {
         // um par {descritor da tabela, linha} por instancia.
         void Build(FD3D12Device& Device, FCommandQueue& Queue, FTextureSRVHeap& SRVHeap,
                    const FScene& Scene, const FGpuMaterialTable& Materials,
-                   const FGpuMeshTable& Meshes, const Vec3& TlasOrigin);
+                   const FGpuMeshTable& Meshes, const Vec3& TlasOrigin, u32 MinimumCapacity = 0);
 
         // Rebuild SO da TLAS (BLAS/pool intactos) na command list do FRAME — p/ transform de
         // renderable mudado no editor (gizmo). Rebuild em vez de update (recomendacao

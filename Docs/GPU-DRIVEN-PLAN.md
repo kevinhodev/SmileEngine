@@ -2235,10 +2235,60 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > na TLAS. Também verifica o compartilhamento entre páginas, a reutilização
 > do orçamento após a retirada e a devolução das reservas no reload.
 >
-> Ainda faltam a autoria e a ingestão do catálogo para cenas reais, a
-> medição de escala e de rajadas, e a promoção do caminho padrão com
+> **2026-11-25 — catálogo autorável no carregamento de cena.** Um
+> sidecar opcional <cena>.stream ativa o mesmo streaming no carregamento
+> normal de .sscene. O import valida o catálogo e lê os cabeçalhos das
+> malhas para calcular os bytes CPU. A primeira demanda da câmera traz
+> o payload. Um arquivo de página separado do .smesh residente evita
+> carregar as mesmas malhas no load inicial. O orçamento de instâncias
+> do catálogo dimensiona HiZ, raster, tabela canônica, TLAS, InstanceGeo e
+> identidade temporal na reconstrução de carga.
+>
+> O teste confirma a recusa de um índice fora da faixa e do próprio .smesh
+> residente antes de trocar a cena ativa. Depois carrega o sidecar sem
+> nenhuma malha de página residente, confere a reserva além da folga normal
+> de carga e percorre teleporte, compartilhamento, retirada e reload.
+>
+> Ainda faltam medir escala e rajadas, e promover o caminho padrão com
 > rollback validado. Máscaras com OMM seguem pelo caminho de carga e
 > rebake existente.
+
+### Catálogo de streaming v1
+
+Coloque um arquivo UTF-8 <cena>.stream ao lado do par .sscene/.smesh
+principal. O primeiro registro é smile-stream 1. Linhas vazias e linhas
+iniciadas por # podem separar registros. O carregamento principal usa o
+sidecar. Uma carga aditiva preserva o catálogo principal. Remover o
+sidecar e recarregar desativa o streaming autorado.
+
+- limits recebe slots de malha, pedidos de leitura, bytes CPU, bytes de
+  staging, bytes de geometria DEFAULT e bytes para resultado + scratch do BLAS.
+- camera recebe tamanho da célula, raios de carga e retenção em células,
+  máximo de páginas residentes e máximo de instâncias residentes.
+- page recebe ID único, caminho relativo entre aspas e índice zero-based
+  no .smesh v8 de streaming. Use / em caminhos com diretórios.
+- Cada page contém uma ou mais linhas instance com posição XYZ,
+  rotação Euler XYZ em radianos e escala XYZ. Todas as origens da página
+  pertencem à mesma célula. A malha usa o material opaco padrão.
+
+Exemplo usado na captura da Emerald Day, com a malha do vaso vindo da
+Emerald Dusk no mesmo diretório.
+
+```text
+smile-stream 1
+limits 1 2 4194304 4194304 4194304 16777216
+camera 64 0 0 1 3
+page 101 "EmeraldSquare_Dusk.smesh" 42
+instance 0.75 0 66.4 1.5707963 0 0 0.025 0.025 0.040
+instance 2.35 0 67.1 1.5707963 0 0 0.025 0.025 0.045
+instance 3.95 0 66.4 1.5707963 0 0 0.025 0.025 0.040
+```
+
+O modo --streaming-captures do SmileRendererIdentityTests recebe a .sscene
+e o diretório de saída. Ele captura a mesma pose antes da admissão, com a
+página 101 residente e após a retirada. A sessão de captura pausa
+publicações automáticas, inclusive ao retornar para a pose original no
+último quadro.
 
 ### Objetivo
 

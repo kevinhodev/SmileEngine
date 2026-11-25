@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include "Smile/Scene/GpuSceneHandle.h"
+#include "Smile/Scene/SceneLoader.h"
 #include "Smile/Math/Math.h"
 #include "Smile/Graphics/Backend/D3D12/CommandQueue.h"
 #include "Smile/Graphics/Debug/GpuProfiler.h"
@@ -82,14 +83,6 @@ namespace Smile {
     struct FCookedMeshSource;
     struct FTransform;
     struct FRenderable;
-    struct FCameraGeometryStreamingConfig {
-        u32 MeshSlots = 0;
-        u32 ReadRequests = 0;
-        u64 CpuBytes = 0;
-        u64 StagingBytes = 0;
-        u64 GeometryBytes = 0;
-        u64 BlasBytes = 0;
-    };
     struct FCameraGeometryStreamingStats {
         u64 CpuBytes = 0, StagingBytes = 0, GeometryBytes = 0;
         u64 BlasBytes = 0, ScratchBytes = 0;

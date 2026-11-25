@@ -10,6 +10,16 @@
 #include <vector>
 
 namespace Smile {
+    struct FSceneStreamingCatalog;
+    struct FCameraGeometryStreamingConfig {
+        u32 MeshSlots = 0;
+        u32 ReadRequests = 0;
+        u64 CpuBytes = 0;
+        u64 StagingBytes = 0;
+        u64 GeometryBytes = 0;
+        u64 BlasBytes = 0;
+    };
+
     // Dados CPU prontos para o Renderer criar os recursos GPU da cena.
     struct FSceneImportResult {
         std::filesystem::path BasePath;
@@ -24,6 +34,7 @@ namespace Smile {
         std::vector<std::string>      TexturePaths;
         std::vector<FTextureCPUData>  TextureData;
         std::vector<FMesh>            Meshes;
+        std::shared_ptr<const FSceneStreamingCatalog> StreamingCatalog;
 
         double ReadMs    = 0.0;
         double DecodeMs  = 0.0;
@@ -48,6 +59,7 @@ namespace Smile {
     };
 
     u64 CookedMeshPayloadBytes(const SMeshEntry& Entry);
+    std::optional<u64> ReadCookedMeshPayloadBytes(const FCookedMeshSource& Source);
     // Reads the selected entry and its three ranges from one open file. The
     // catalog reservation must match the payload size before any vectors grow.
     std::optional<FCookedMeshPayload> ReadCookedMesh(const FCookedMeshSource& Source,

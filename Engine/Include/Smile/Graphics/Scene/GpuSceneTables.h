@@ -900,7 +900,8 @@ namespace Smile {
 
         // Fail-closed como as outras: lancou em qualquer das quatro colunas, ou nos vetores de CPU, a
         // tabela sai liberada e `IsBuilt` so volta a valer no fim de um Setup.
-        void SetupForScene(ID3D12Device* Device, FTextureSRVHeap& SRVHeap, const FScene& Scene);
+        void SetupForScene(ID3D12Device* Device, FTextureSRVHeap& SRVHeap, const FScene& Scene,
+                           u32 StreamedInstanceReserve = 0);
         void Release(FTextureSRVHeap& SRVHeap) noexcept;
 
         // Atualiza a imagem CPU apenas quando estrutura/transform/static-casters mudaram ou quando
@@ -1154,7 +1155,7 @@ namespace Smile {
     void GpuSceneSetupTables(FGpuMaterialTable& Materials, FGpuMeshTable& Meshes,
                              FGpuSceneInstanceTable& Instances, ID3D12Device* Device,
                              FTextureSRVHeap& SRVHeap, std::span<FMaterial* const> MaterialList,
-                             const FScene& Scene, u32 StreamedMeshSlots = 0);
+                             const FScene& Scene, u32 StreamedMeshSlots = 0, u32 StreamedInstanceReserve = 0);
     // Nao aloca nem lanca: e o rollback da transacao, e uma liberacao interrompida no meio deixaria
     // as tabelas seguintes intactas.
     void GpuSceneReleaseTables(FGpuMaterialTable& Materials, FGpuMeshTable& Meshes,

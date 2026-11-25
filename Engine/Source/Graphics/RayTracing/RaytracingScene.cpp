@@ -807,7 +807,8 @@ namespace Smile {
     void FRaytracingScene::Build(FD3D12Device& _Device, FCommandQueue& _Queue,
                                  FTextureSRVHeap& _SRVHeap, const FScene& _Scene,
                                  const FGpuMaterialTable& _Materials,
-                                 const FGpuMeshTable& _Meshes, const Vec3& _TlasOrigin) {
+                                 const FGpuMeshTable& _Meshes, const Vec3& _TlasOrigin,
+                                 u32 MinimumCapacity) {
         if (!_Device.RaytracingSupported() || !_Device.Device5())
             throw std::runtime_error("DXR Tier 1.2 obrigatorio para construir a cena OMM");
 
@@ -1086,8 +1087,8 @@ namespace Smile {
             // os renderables, pois Visible pode ligar depois do load.
             // Capacidade COM folga (SceneCapacityFor): sem ela, o primeiro objeto criado no
             // editor ja nao cabia e o RecordTlasRebuild recusava, forcando um Build inteiro.
-            InstanceCapacity_ =
-                SceneCapacityFor(static_cast<u32>(_Scene.Renderables().size()));
+            InstanceCapacity_ = std::max(MinimumCapacity,
+                SceneCapacityFor(static_cast<u32>(_Scene.Renderables().size())));
             const UINT64 UploadSize =
                 static_cast<UINT64>(InstanceCapacity_) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
             for (u32 s = 0; s < kInstanceSlots; ++s) {

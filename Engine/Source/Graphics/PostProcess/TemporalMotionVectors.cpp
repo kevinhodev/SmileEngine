@@ -86,7 +86,7 @@ namespace Smile {
 
     void FTemporalMotionVectors::SetupForScene(ID3D12Device* Device, FTextureSRVHeap& SRVHeap,
                                                 const FScene& Scene, u32 TlasSlot,
-                                                u32 InstanceGeoSlot) {
+                                                u32 InstanceGeoSlot, u32 MinimumCapacity) {
         if (!Initialized) return;
         ReleaseScene(SRVHeap);
         const u32 Count = static_cast<u32>(Scene.Renderables().size());
@@ -96,7 +96,7 @@ namespace Smile {
         // criado no editor cabe sem refazer buffer e SRVs. InstanceCount_ passa a ser a
         // CAPACIDADE da identidade/remap. O historico e os transforms pertencem a
         // FGpuSceneInstanceTable; este passe nao mantem mais uma copia derivada por instancia.
-        const u32 Capacity = SceneCapacityFor(Count);
+        const u32 Capacity = std::max(MinimumCapacity, SceneCapacityFor(Count));
         InstanceCount_ = Capacity;
         TlasSRVSlot = TlasSlot;
         InstanceGeoSRVSlot = InstanceGeoSlot;

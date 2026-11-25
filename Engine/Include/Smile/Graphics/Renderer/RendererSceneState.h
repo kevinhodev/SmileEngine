@@ -6,6 +6,7 @@
 #include "Smile/Scene/Scene.h"
 #include "Smile/Graphics/Renderer/Renderer.h"
 #include "Smile/Scene/CookedMeshStream.h"
+#include "Smile/Scene/SceneStreamingCatalog.h"
 #include "Smile/Scene/CookedMeshGpuUploads.h"
 #include <map>
 #include <algorithm>
@@ -72,7 +73,7 @@ namespace Smile {
     };
 
     struct FCameraGeometryStreaming {
-        struct FCatalogEntry { FCookedMeshSource Source; u64 Bytes; };
+        using FCatalogEntry = FSceneStreamingCatalog::FAsset;
         struct FAsset {
             u64 Ticket = 0;
             u32 ResidentPages = 0;
@@ -87,6 +88,7 @@ namespace Smile {
               Uploads(Device, Queue, {Limits.StagingBytes, Limits.GeometryBytes}) {}
 
         FCameraGeometryStreamingConfig Config;
+        u32 ImportedInstanceReserve = 0;
         std::unique_ptr<FCookedMeshStream> Reads;
         FCookedMeshGpuUploads Uploads;
         std::vector<FCatalogEntry> Catalog;

@@ -66,7 +66,8 @@ namespace Smile {
         void Initialize(ID3D12Device* Device);
 
         void SetupForScene(ID3D12Device* Device, FTextureSRVHeap& SRVHeap,
-                           const FScene& Scene, u32 TlasSlot, u32 InstanceGeoSlot);
+                           const FScene& Scene, u32 TlasSlot, u32 InstanceGeoSlot,
+                           u32 MinimumCapacity = 0);
         void SetupForResize(ID3D12Device* Device, FTextureSRVHeap& SRVHeap,
                             u32 Width, u32 Height, u32 DepthSlot, u32 VelocitySlot,
                             u32 InstanceMetaSlot, u32 InstanceTransformSlot,

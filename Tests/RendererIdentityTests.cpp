@@ -565,16 +565,24 @@ namespace Smile {
                 if (!Valid) throw std::runtime_error(What);
             };
 
-            struct FFixtureFile {
-                std::filesystem::path Path;
-                ~FFixtureFile() {
+            struct FFixtureFiles {
+                std::filesystem::path Directory;
+                ~FFixtureFiles() {
                     std::error_code Ignored;
-                    std::filesystem::remove(Path, Ignored);
+                    for (const auto* Name : {"base.sscene", "base.smesh", "base.stream", "pages.smesh"})
+                        std::filesystem::remove(Directory / Name, Ignored);
+                    std::filesystem::remove(Directory, Ignored);
                 }
-            } Fixture;
-            Fixture.Path = std::filesystem::temp_directory_path() /
+            } Fixture{std::filesystem::temp_directory_path() /
                 ("smile-camera-geometry-" +
-                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".smesh");
+                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))};
+            Check(std::filesystem::create_directory(Fixture.Directory), "could not create streaming fixture directory");
+            const auto StreamedMesh = Fixture.Directory / "pages.smesh";
+            auto OriginalMesh = std::filesystem::path(ReloadPath);
+            OriginalMesh.replace_extension(".smesh");
+            const auto BaseScene = Fixture.Directory / "base.sscene";
+            std::filesystem::copy_file(ReloadPath, BaseScene);
+            std::filesystem::copy_file(OriginalMesh, Fixture.Directory / "base.smesh");
             FMesh Mesh = FMesh::CreateCube();
             const u32 Verts = static_cast<u32>(Mesh.Vertices.size());
             const u32 Indices = static_cast<u32>(Mesh.Indices.size());
@@ -597,7 +605,7 @@ namespace Smile {
                 E.RTTriangleOffset = E.IndexOffset + Ib;
             }
             {
-                std::ofstream Out(Fixture.Path, std::ios::binary);
+                std::ofstream Out(StreamedMesh, std::ios::binary);
                 Out.write(reinterpret_cast<const char*>(&Header), sizeof(Header));
                 Out.write(reinterpret_cast<const char*>(Entries), sizeof(Entries));
                 for (u32 I = 0; I < 2; ++I) {
@@ -612,8 +620,51 @@ namespace Smile {
             const u64 PackedRt = (Vb + Ib + sizeof(FRTTriangle) - 1) / sizeof(FRTTriangle) * sizeof(FRTTriangle);
             const auto Desc = GpuResources::BufferDesc(PackedRt + Rt);
             const u64 Allocation = Device->GetResourceAllocationInfo(0, 1, &Desc).SizeInBytes;
-            Check(R.EnableCameraGeometryStreaming({1, 2, Bytes, Allocation, Allocation, 16ull << 20}),
-                  "failed to reserve exactly one streamed mesh slot and one mesh of CPU and GPU bytes");
+            constexpr u64 A = 10001, B = 10002, C = 10003;
+            constexpr u32 Reserve = 2048;
+            FTransform AtA, AtB, AtC;
+            AtA.Position = {17408.0f, 12.0f, 8.0f};
+            AtB.Position = AtA.Position + Vec3{128.0f, 0.0f, 0.0f};
+            AtC.Position = AtB.Position + Vec3{128.0f, 0.0f, 0.0f};
+            const auto WriteCatalog = [&](const char* FirstMesh, u32 FirstIndex) {
+                std::ofstream Out(Fixture.Directory / "base.stream");
+                Out << "smile-stream 1\nlimits 1 2 " << Bytes << ' ' << Allocation << ' '
+                    << Allocation << ' ' << (16ull << 20)
+                    << "\ncamera 32 0 0 1 " << Reserve << '\n';
+                const auto Page = [&](u64 Id, const char* File, u32 Index, const Vec3& At) {
+                    Out << "page " << Id << " \"" << File << "\" " << Index
+                        << "\ninstance " << At.X << ' ' << At.Y << ' ' << At.Z << " 0 0 0 1 1 1\n";
+                };
+                Page(A, FirstMesh, FirstIndex, AtA.Position);
+                Page(B, "./pages.smesh", 1, AtB.Position);
+                Page(C, "pages.smesh", 1, AtC.Position);
+                Check(static_cast<bool>(Out), "could not write authored streaming catalog");
+            };
+            const auto AuthoredScene = BaseScene.wstring();
+            const auto OldStructure = R.GetScene().StructureVersion();
+            WriteCatalog("pages.smesh", 2);
+            Check(!R.LoadCookedScene(AuthoredScene) && R.GetScene().StructureVersion() == OldStructure,
+                  "an out-of-range mesh index must reject the catalog before replacing the active scene");
+            WriteCatalog("base.smesh", 0);
+            Check(!R.LoadCookedScene(AuthoredScene) && R.GetScene().StructureVersion() == OldStructure,
+                  "a disk-backed page must not source the mesh file loaded with the base scene");
+            WriteCatalog("pages.smesh", 0);
+            Check(R.LoadCookedScene(AuthoredScene), "normal scene load did not ingest the streaming catalog");
+            auto& Scene = R.GetScene();
+            auto& Pages = Scene.InstancePages();
+            const u32 Required = static_cast<u32>(Scene.Renderables().size()) + Reserve;
+            Check(SceneCapacityFor(static_cast<u32>(Scene.Renderables().size())) < Required &&
+                      R.MaxObjects >= Required && R.HiZ.Capacity() >= Required &&
+                      R.RaytracingScene.InstanceCapacity() >= Required &&
+                      R.RaytracingScene.InstanceGeoCapacity() >= Required &&
+                      R.TemporalMotion.InstanceCount() >= Required && R.InstanceTable.Capacity() >= Required,
+                  "the catalog reserve must cover more than the ordinary load headroom");
+            Check(Pages.AutomaticallyPublishes() && Pages.Stats().LogicalPages == 3 &&
+                      Pages.Stats().ResidentPages == 0 && R.CameraGeometryStreamingStats().ReadsStarted == 0 &&
+                      R.CameraGeometryStreamingStats().ActiveAssets == 0 &&
+                      R.SceneState->GeometryStreaming->Catalog.size() == 2,
+                  "load must publish a deduplicated logical catalog without demanding any mesh");
+            Check(Pages.SetBudget({1, 1}), "could not tighten camera page budget for the teleport test");
 
             struct FReadGate {
                 std::binary_semaphore Started{0};
@@ -632,19 +683,6 @@ namespace Smile {
                     return Payload;
                 });
 
-            auto& Scene = R.GetScene();
-            auto& Pages = Scene.InstancePages();
-            Check(Pages.SetBudget({1, 1}) && Pages.SetCameraPolicy({32, 0, 0, true, true}),
-                  "could not configure camera-driven pages");
-            constexpr u64 A = 10001, B = 10002, C = 10003;
-            FTransform AtA, AtB, AtC;
-            AtA.Position = {17408.0f, 12.0f, 8.0f};
-            AtB.Position = AtA.Position + Vec3{128.0f, 0.0f, 0.0f};
-            AtC.Position = AtB.Position + Vec3{128.0f, 0.0f, 0.0f};
-            Check(R.RegisterStreamedInstancePage(A, {Fixture.Path, 0}, Bytes, {AtA}) &&
-                  R.RegisterStreamedInstancePage(B, {Fixture.Path, 1}, Bytes, {AtB}) &&
-                  R.RegisterStreamedInstancePage(C, {Fixture.Path, 1}, Bytes, {AtC}),
-                  "could not register three pages backed by two disk entries");
             Check(Pages.Source(B)->Geometry == Pages.Source(C)->Geometry, "shared pages need one catalog asset");
 
             const auto Frame = [&] {
@@ -711,7 +749,8 @@ namespace Smile {
                   "an unrelated page must reuse the retired resource budget and replace the TLAS hit");
             Check(R.LoadCookedScene(ReloadPath), "reload with a streamed page resident failed");
             const auto After = R.CameraGeometryStreamingStats();
-            Check(!Pages.Source(A) && After.ActiveAssets == 0 && After.CpuBytes == 0 &&
+            Check(!Pages.Source(A) && !Pages.AutomaticallyPublishes() && !R.SceneState->GeometryStreaming &&
+                      After.ActiveAssets == 0 && After.CpuBytes == 0 &&
                       After.StagingBytes == 0 && After.GeometryBytes == 0 && After.BlasBytes == 0,
                   "reload must clear streamed instances, catalog and GPU charges");
         }
@@ -1179,12 +1218,90 @@ namespace {
         }
     }
     bool Same(const Mat44& A, const Mat44& B) { return std::memcmp(&A, &B, sizeof A) == 0; }
+
+    void CaptureStreamingPage(Renderer& R, const std::wstring& ScenePath,
+                              const std::filesystem::path& Output) {
+        auto& S = R.Settings();
+        S.SetUseTAA(false);
+        S.SetUseWater(false);
+        S.SetUseGI(false);
+        S.SetUseReflections(false);
+        S.SetUseSunShadows(true);
+        Require(R.LoadCookedScene(ScenePath), "could not load the visual streaming scene");
+        S.SetBindlessMaterials(true);
+        S.SetBindlessTransforms(true);
+        S.SetGpuIndirectMainView(true);
+        Require(S.GetGpuIndirectMainView(), "visual streaming scene needs the GPU-driven path");
+        auto& Pages = R.GetScene().InstancePages();
+        constexpr u64 Page = 101;
+        Require(Pages.AutomaticallyPublishes() && Pages.Source(Page).has_value(),
+                "visual streaming scene needs catalog page 101");
+
+        const Vec3 Pose{2.35f, 3.15f, 72.5f};
+        auto SameCamera = [&] { R.SetCameraPose(Pose, -5.0f, 179.0f); };
+        auto Capture = [&](const char* Label) {
+            FCaptureRequest Request;
+            Request.OutputDir = Output.wstring();
+            Request.Label = Label;
+            Request.SceneName = "Emerald Square / geometry streaming";
+            Request.WarmupFrames = 32;
+            Request.PinTimeOfDayHours = 10;
+            Request.Preset = ECapturePreset::Gameplay;
+            Require(R.RequestCapture(Request), "streaming screenshot was refused");
+            FFrameCapture::FResult Result;
+            bool Complete = false;
+            for (u32 Frame = 0; Frame < 96 && !Complete; ++Frame) {
+                Frames(R, 1);
+                Complete = R.ConsumeCaptureResult(Result);
+            }
+            if (!Complete || !Result.Success) {
+                std::cerr << "Capture failure for " << Label << ": " << Result.Error << '\n';
+                throw std::runtime_error("could not capture the streaming scene");
+            }
+            std::wcout << L"CAPTURE " << Result.PngPath << L'\n';
+        };
+
+        // Finish the base scene's asynchronous mesh-light publication outside
+        // the requested cell, since a lighting change cancels capture warmup.
+        const Vec3 Away = Pose + Vec3{256, 0, 0};
+        R.SetCameraPose(Away, -5.0f, 179.0f);
+        Frames(R, 96);
+        SameCamera();
+        Capture("01-before-admission");
+        Require(Pages.ResidentIds(Page).empty() && R.CameraGeometryStreamingStats().ReadsStarted == 0,
+                "before screenshot unexpectedly contains streamed instances");
+        for (u32 Frame = 0; Frame < 192 && Pages.ResidentIds(Page).empty(); ++Frame) {
+            Frames(R, 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Require(Pages.ResidentIds(Page).size() == Pages.Source(Page)->Instances &&
+                    R.CameraGeometryStreamingStats().ReadsStarted == 1,
+                "streamed instances failed to become resident for capture");
+        Frames(R, 8);
+        Capture("02-page-resident");
+
+        R.SetCameraPose(Away, -5.0f, 179.0f);
+        const auto EvictionComplete = [&] {
+            const auto Stats = R.CameraGeometryStreamingStats();
+            return Pages.ResidentIds(Page).empty() && Stats.ActiveAssets == 0 &&
+                Stats.GeometryBytes == 0 && Stats.BlasBytes == 0;
+        };
+        for (u32 Frame = 0; Frame < 192 && !EvictionComplete(); ++Frame) Frames(R, 1);
+        Require(EvictionComplete(), "streamed geometry did not evict and return its budget");
+        Frames(R, 8);
+        SameCamera();
+        Capture("03-after-eviction");
+        Require(Pages.ResidentIds(Page).empty() && R.CameraGeometryStreamingStats().ReadsStarted == 1,
+                "the comparison capture must finish before readmission");
+    }
 }
 int wmain(int Argc, wchar_t** Argv) try {
-    Require(Argc == 2, "usage: SmileRendererIdentityTests <synthetic.sscene>");
+    const bool VisualStreaming = Argc == 4 && std::wstring_view(Argv[1]) == L"--streaming-captures";
+    Require(Argc == 2 || VisualStreaming,
+            "usage: SmileRendererIdentityTests <synthetic.sscene> or --streaming-captures <scene> <dir>");
     FWindow Window;
     Renderer R;
-    R.Initialize(Window.Handle, 640, 360);
+    R.Initialize(Window.Handle, VisualStreaming ? 1280 : 640, VisualStreaming ? 720 : 360);
     auto& Settings = R.Settings();
     Settings.SetVSync(false);
     Settings.SetUpscaler(EUpscaler::None);
@@ -1194,6 +1311,11 @@ int wmain(int Argc, wchar_t** Argv) try {
     Settings.SetUseReSTIRDI(true);
     Settings.SetUseReflections(true);
     Settings.SetOcclusionCulling(true);
+    if (VisualStreaming) {
+        CaptureStreamingPage(R, Argv[2], Argv[3]);
+        R.Shutdown();
+        return 0;
+    }
     Require(R.LoadCookedScene(Argv[1]), "scene load failed");
     auto& Scene = R.GetScene();
     Require(Scene.Renderables().size() >= 8, "integration needs at least eight objects");

@@ -1,4 +1,5 @@
 #include "Smile/Scene/SceneLoader.h"
+#include "Smile/Scene/SceneStreamingCatalog.h"
 #include "Smile/Core/Logger.h"
 #include <algorithm>
 #include <chrono>
@@ -53,6 +54,37 @@ namespace Smile {
                     .read(static_cast<char*>(Destination), static_cast<std::streamsize>(Bytes)));
         }
 
+        struct FCookedMeshFileEntry {
+            SMeshEntry Entry{};
+            u64 Blob = 0;
+        };
+
+        std::optional<FCookedMeshFileEntry> ReadCookedMeshEntry(std::ifstream& File, u32 Index) {
+            const std::streamoff FileSize = File.tellg();
+            if (FileSize < static_cast<std::streamoff>(sizeof(SMeshHeader))) return std::nullopt;
+            const auto FileBytes = static_cast<u64>(FileSize);
+            SMeshHeader Header{};
+            if (!ReadAt(File, 0, &Header, sizeof(Header)) || Header.Magic != kSMeshMagic ||
+                Header.Version != kCookedVersion || Index >= Header.MeshCount) return std::nullopt;
+
+            FCookedMeshFileEntry Out;
+            Out.Blob = sizeof(Header) + static_cast<u64>(Header.MeshCount) * sizeof(SMeshEntry);
+            if (Out.Blob > FileBytes) return std::nullopt;
+
+            const auto& Entry = Out.Entry;
+            const u64 Position = sizeof(Header) + static_cast<u64>(Index) * sizeof(Entry);
+            if (!ReadAt(File, Position, &Out.Entry, sizeof(Entry)) ||
+                Entry.VertexCount == 0 || Entry.IndexCount == 0 || Entry.IndexCount % 3u != 0 ||
+                Entry.RTTriangleCount != Entry.IndexCount / 3u ||
+                !MeshRangesFit(Entry, FileBytes - Out.Blob)) return std::nullopt;
+
+            for (u32 Axis = 0; Axis < 3; ++Axis) {
+                if (!std::isfinite(Entry.AABBMin[Axis]) || !std::isfinite(Entry.AABBMax[Axis]) ||
+                    Entry.AABBMin[Axis] > Entry.AABBMax[Axis]) return std::nullopt;
+            }
+            return Out;
+        }
+
         template<class T>
         bool ReadMeshArray(std::ifstream& File, u64 Offset, u32 Count, std::vector<T>& Out) {
             Out.resize(Count);
@@ -66,34 +98,22 @@ namespace Smile {
                static_cast<u64>(Entry.RTTriangleCount) * sizeof(FRTTriangle);
     }
 
+    std::optional<u64> ReadCookedMeshPayloadBytes(const FCookedMeshSource& Source) {
+        std::ifstream File(Source.MeshFile, std::ios::binary | std::ios::ate);
+        const auto Record = ReadCookedMeshEntry(File, Source.MeshIndex);
+        if (!Record) return std::nullopt;
+        return CookedMeshPayloadBytes(Record->Entry);
+    }
+
     std::optional<FCookedMeshPayload> ReadCookedMesh(const FCookedMeshSource& Source,
                                                    u64 ReservedBytes) {
         std::ifstream File(Source.MeshFile, std::ios::binary | std::ios::ate);
-        const std::streamoff FileSize = File.tellg();
-        if (FileSize < static_cast<std::streamoff>(sizeof(SMeshHeader))) return std::nullopt;
-        const auto FileBytes = static_cast<u64>(FileSize);
-        SMeshHeader Header{};
-        if (!ReadAt(File, 0, &Header, sizeof(Header)) || Header.Magic != kSMeshMagic ||
-            Header.Version != kCookedVersion || Source.MeshIndex >= Header.MeshCount)
-            return std::nullopt;
+        const auto Record = ReadCookedMeshEntry(File, Source.MeshIndex);
+        if (!Record || CookedMeshPayloadBytes(Record->Entry) != ReservedBytes) return std::nullopt;
 
-        const u64 Blob = sizeof(Header) + static_cast<u64>(Header.MeshCount) * sizeof(SMeshEntry);
-        if (Blob > FileBytes) return std::nullopt;
-        FCookedMeshPayload Payload;
-        auto& Entry = Payload.Entry;
-        const u64 Position = sizeof(Header) + static_cast<u64>(Source.MeshIndex) * sizeof(Entry);
-        if (!ReadAt(File, Position, &Entry, sizeof(Entry)) ||
-            Entry.VertexCount == 0 || Entry.IndexCount == 0 || Entry.IndexCount % 3u != 0 ||
-            Entry.RTTriangleCount != Entry.IndexCount / 3u ||
-            CookedMeshPayloadBytes(Entry) != ReservedBytes ||
-            !MeshRangesFit(Entry, FileBytes - Blob))
-            return std::nullopt;
-
-        for (u32 Axis = 0; Axis < 3; ++Axis) {
-            if (!std::isfinite(Entry.AABBMin[Axis]) || !std::isfinite(Entry.AABBMax[Axis]) ||
-                Entry.AABBMin[Axis] > Entry.AABBMax[Axis])
-                return std::nullopt;
-        }
+        const u64 Blob = Record->Blob;
+        const auto& Entry = Record->Entry;
+        FCookedMeshPayload Payload{Entry, {}};
         auto& Mesh = Payload.Mesh;
         if (!ReadMeshArray(File, Blob + Entry.VertexOffset, Entry.VertexCount, Mesh.Vertices) ||
             !ReadMeshArray(File, Blob + Entry.IndexOffset, Entry.IndexCount, Mesh.Indices) ||
@@ -202,6 +222,7 @@ namespace Smile {
                     return {};
                 }
             }
+            Imported->StreamingCatalog = LoadSceneStreamingCatalog(Base, MeshPath);
             Imported->ReadMs = MsSince(t0);
 
             struct FTextureFlags { bool SRGB; bool IsNormal; };

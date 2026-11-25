@@ -7,6 +7,7 @@
 #include "Smile/Graphics/RayTracing/OmmBakeCache.h"
 #include "Smile/Graphics/RayTracing/OpacityMicromap.h"
 #include "Smile/Scene/SceneLoader.h"
+#include "Smile/Scene/CapturedIdentity.h"
 #include "Smile/Graphics/Debug/VramTracker.h"
 #include "Smile/Core/Logger.h"
 #include <algorithm>
@@ -232,6 +233,30 @@ namespace Smile {
         const auto& rnds = Imported.Renderables;
         const auto& entries = Imported.MeshEntries;
 
+        // A sidecar belongs to the primary scene. Prepare its CPU state before
+        // touching the old scene, then use the normal build to reserve GPU space.
+        auto Catalog = _Additive ? nullptr : Imported.StreamingCatalog;
+        std::unique_ptr<FCameraGeometryStreaming> NewStreaming;
+        std::optional<FSceneInstancePages> NewPages;
+        if (Catalog) {
+            const u64 DescriptorCount = static_cast<u64>(Catalog->Limits.MeshSlots) *
+                FGpuMeshTable::kDescriptorsPerMesh;
+            const auto Reserve = Catalog->Pages.Stats().Budget.Instances;
+            if (!sh.RenderableCount || static_cast<u64>(sh.RenderableCount) + Reserve >
+                kMaxTemporalInstanceCount || DescriptorCount > Backend->SRVHeap.CapacitySlots()) {
+                LogError("Catalogo de streaming: reserva nao cabe na cena ou no heap de descritores");
+                return false;
+            }
+            NewStreaming = std::make_unique<FCameraGeometryStreaming>(
+                *Backend->Device.Native(), Backend->UploadQueue, Catalog->Limits);
+            NewStreaming->ImportedInstanceReserve = Reserve;
+            NewStreaming->Catalog = Catalog->Assets;
+            NewStreaming->CatalogIds = Catalog->AssetIds;
+            NewPages = Catalog->Pages;
+        } else if (_Additive && Imported.StreamingCatalog) {
+            LogInfo("Catalogo de streaming ignorado na carga aditiva");
+        }
+
         // A carga aditiva preserva os recursos e objetos existentes.
         if (!_Additive) {
             // Frames em voo ainda podem referenciar recursos, descritores e CBVs da cena anterior.
@@ -249,6 +274,11 @@ namespace Smile {
             // slots vazando por reload.
             const FGpuFenceSet Required = CurrentFenceSet();
             SceneState->Scene.Clear(Required);
+            if (NewStreaming || (SceneState->GeometryStreaming &&
+                                 SceneState->GeometryStreaming->ImportedInstanceReserve)) {
+                SceneState->GeometryStreaming = std::move(NewStreaming);
+            }
+            if (NewPages) SceneState->Scene.InstancePages() = std::move(*NewPages);
             // Depois dos dois drenos acima, o concluido alcancou o submetido: o Collect aqui
             // devolve tudo, e a cena nova reusa em vez de crescer.
             SceneState->Scene.GpuSlots().Collect(Required);

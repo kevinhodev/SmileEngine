@@ -586,7 +586,7 @@ namespace Smile {
     // ================================================================================================
     void FGpuSceneInstanceTable::SetupForScene(ID3D12Device* _Device,
                                                FTextureSRVHeap& _SRVHeap,
-                                               const FScene& _Scene) {
+                                               const FScene& _Scene, u32 StreamedInstanceReserve) {
         // FAIL-CLOSED, com uma razao a mais que nas outras tabelas: sao QUATRO armazenamentos e os
         // vetores de CPU dimensionados por eles. Uma falha na terceira coluna deixava meta e bounds
         // novos sobre transform antigo, e vetores do tamanho velho sob a capacidade nova — o
@@ -594,7 +594,11 @@ namespace Smile {
         Built_    = false;
         Prepared_ = false;
         try {
-            const u32 Required = std::max(1u, _Scene.GpuSlots().Capacity());
+            const auto& Slots = _Scene.GpuSlots();
+            const u64 Projected = Slots.CapacityAfterAllocating(StreamedInstanceReserve);
+            if (Projected > std::numeric_limits<u32>::max() / 2u)
+                throw std::length_error("GPU instance table capacity exceeds slot indexing");
+            const u32 Required = std::max(1u, static_cast<u32>(Projected));
             const u32 Capacity = TableCapacityFor(Required);
             MetaStorage_.Create(_Device, _SRVHeap, kMetaBytes, Capacity, "GpuSceneInstanceMeta");
             BoundsStorage_.Create(_Device, _SRVHeap, kBoundsBytes, Capacity,
@@ -1028,11 +1032,11 @@ namespace Smile {
     void GpuSceneSetupTables(FGpuMaterialTable& _Materials, FGpuMeshTable& _Meshes,
                              FGpuSceneInstanceTable& _Instances, ID3D12Device* _Device,
                              FTextureSRVHeap& _SRVHeap, std::span<FMaterial* const> _MaterialList,
-                             const FScene& _Scene, u32 StreamedMeshSlots) {
+                             const FScene& _Scene, u32 StreamedMeshSlots, u32 StreamedInstanceReserve) {
         try {
             _Materials.SetupForMaterials(_Device, _SRVHeap, _MaterialList);
             _Meshes.SetupForScene(_Device, _SRVHeap, _Scene, StreamedMeshSlots);
-            _Instances.SetupForScene(_Device, _SRVHeap, _Scene);
+            _Instances.SetupForScene(_Device, _SRVHeap, _Scene, StreamedInstanceReserve);
         } catch (...) {
             // A que lancou ja saiu liberada. As outras tambem saem: a que completou descreve a cena
             // nova, e a que ainda nao rodou descreve a antiga — nenhuma das duas combina com a falha.

@@ -86,6 +86,7 @@ smile_engine_group("Scene"
     Include/Smile/Scene/CookedFormat.h
     Include/Smile/Scene/CookedMeshGpuUploads.h
     Include/Smile/Scene/CookedMeshStream.h
+    Include/Smile/Scene/SceneStreamingCatalog.h
     Include/Smile/Scene/GpuSceneHandle.h
     Include/Smile/Scene/Light.h
     Include/Smile/Scene/Scene.h
@@ -94,6 +95,7 @@ smile_engine_group("Scene"
     Include/Smile/Scene/SpatialCells.h
     Source/Scene/CookedMeshGpuUploads.cpp
     Source/Scene/CookedMeshStream.cpp
+    Source/Scene/SceneStreamingCatalog.cpp
     Source/Scene/GpuSceneHandle.cpp
     Source/Scene/Scene.cpp
     Source/Scene/SceneInstancePages.cpp

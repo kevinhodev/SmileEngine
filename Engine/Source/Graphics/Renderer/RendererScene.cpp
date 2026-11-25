@@ -1,4 +1,5 @@
 #include "Smile/Graphics/Renderer/Renderer.h"
+#include "Smile/Scene/CapturedIdentity.h"
 #include "Smile/Graphics/Renderer/RendererCaptureState.h"
 #include "Smile/Graphics/Renderer/RendererFrameState.h"
 #include "Smile/Graphics/Renderer/RendererSceneState.h"
@@ -156,6 +157,18 @@ namespace Smile {
         Backend->DirectQueue.Flush();
         Backend->ComputeQueue.WaitIdle();
         ResetCameraGeometryStreaming(false);
+        u32 MinimumCapacity = 0;
+        if (const auto* Streaming = SceneState->GeometryStreaming.get();
+            Streaming && Streaming->ImportedInstanceReserve) {
+            const u64 Required = SceneState->Scene.Renderables().size() + Streaming->ImportedInstanceReserve;
+            if (Required > kMaxTemporalInstanceCount)
+                throw std::length_error("Streaming instance reserve exceeds DXR instance IDs");
+            MinimumCapacity = static_cast<u32>(Required);
+            if (MaxObjects < MinimumCapacity) {
+                MaxObjects = SceneCapacityFor(MinimumCapacity);
+                RecreateObjectCB();
+            }
+        }
         // As tabelas canonicas vem ANTES do snapshot que as referencia: o InstanceGeo grava
         // descritor e linha das duas, entao construi-lo primeiro gravaria descritor invalido em
         // toda instancia. A de meshes vem antes tambem porque o Build le a lista de malhas unicas
@@ -164,7 +177,7 @@ namespace Smile {
         RebuildSceneTables();
         RaytracingScene.Build(Backend->Device, Backend->DirectQueue, Backend->SRVHeap,
                               SceneState->Scene, MaterialTable, MeshTable,
-                              SceneState->Camera.GetPosition());
+                              SceneState->Camera.GetPosition(), MinimumCapacity);
         SceneState->TlasTransformsVersion = SceneState->Scene.TransformsVersion();
     }
 
@@ -591,7 +604,8 @@ namespace Smile {
             const auto* Streaming = SceneState->GeometryStreaming.get();
             GpuSceneSetupTables(MaterialTable, MeshTable, InstanceTable, Backend->Device.Native(),
                                 Backend->SRVHeap, Raw, SceneState->Scene,
-                                Streaming ? Streaming->Config.MeshSlots : 0);
+                                Streaming ? Streaming->Config.MeshSlots : 0,
+                                Streaming ? Streaming->ImportedInstanceReserve : 0);
             HiZ.SetInstanceBounds(Backend->Device.Native(), Backend->SRVHeap,
                                   InstanceTable.BoundsSrv(), InstanceTable.Capacity());
         } catch (...) {
@@ -1157,7 +1171,7 @@ namespace Smile {
                            RaytracingScene.InstanceGeoSRV());
         TemporalMotion.SetupForScene(Backend->Device.Native(), Backend->SRVHeap, SceneState->Scene,
                                      RaytracingScene.TlasSRVSlot(),
-                                     RaytracingScene.InstanceGeoSRV());
+                                     RaytracingScene.InstanceGeoSRV(), RaytracingScene.InstanceCapacity());
         ReGIR.SetupForScene(Backend->Device.Native(), Backend->SRVHeap, _AABBMin, _AABBMax, GILightSRVSlot);
         // O cache usa hash de mundo e nao depende dos limites da cena.
         RadianceCache.SetupForScene(Backend->Device.Native(), Backend->SRVHeap);
