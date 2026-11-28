@@ -2484,6 +2484,47 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > culling, Z-prepass, G-buffer e TLAS, mantendo o restante fixo. CSVs,
 > manifestos e imagens em `build/phase8-promotion-clean/`.
 
+> **2026-11-28 — custo por passe.** O modo `--main-attribution` mede
+> clássico, material e transform bindless com draw direto,
+> indireto com lista plana e indireto com células. A segunda rodada
+> inverteu a ordem. Mesmo trajeto, 48 frames por braço, marcadores de GPU
+> pareados com os frames de CPU, sem suavização. Build Release limpo
+> `e7e02616`, RTX 3060 Ti, 1300×730. A Emerald manteve GI, reflexos, AO e
+> submissão CPU do CSM. A sintética manteve o perfil de iluminação simplificado
+> do A/B anterior. Os tempos do stream de depth incluem expand, culling e
+> geração dos argumentos. O HZB inclui o teste de oclusão no caminho direto.
+>
+> **Emerald.** Ao trocar o bindless direto pelo indireto plano, o Z-prepass
+> subiu **0,851 e 0,849 ms**, em medianas das diferenças por passo de câmera.
+> O G-buffer caiu 0,039 e 0,038 ms, a soma dos dois streams GPU ficou em
+> cerca de 0,06 ms e a TLAS ficou em cerca de 0,18 ms nos quatro modos.
+> Trocar o layout plano por células mudou o subtotal medido da visão
+> principal em 0,000 e 0,010 ms. O custo reproduzível está no Z-prepass
+> do indireto. O caminho direto consulta o resultado anterior do HiZ
+> antes de gravar o prepass. O indireto faz apenas o culling de frustum
+> antes do prepass e consulta o HiZ atual depois. Para separar volume
+> de geometria e custo por draw, falta medir as primitivas submetidas ao
+> depth nos dois caminhos.
+>
+> **1M, vista aberta.** A rodada de quatro modos detectou um build externo
+> no início do primeiro braço. Ficou como diagnóstico, com lista plana
+> e células próximas no tempo de GPU. A repetição clássico → espacial →
+> clássico → espacial, com `--main-promotion-isolated` e sondagem de
+> processos a cada 3 s, não registrou outro build ou renderer.
+> A mediana de parede foi **608,09 → 153,70** e **598,30 → 153,42 ms**.
+> As medianas das diferenças por passo foram **+14,13/+4,99 ms** no
+> Z-prepass, **+3,13/+3,14 ms** na geração dos dois streams com culling,
+> **+0,57/−8,13 ms** no G-buffer e **−1,99/−2,26 ms** na TLAS.
+> A diferença do frame na fila GPU mudou de sinal (+15,95/−2,76 ms)
+> com a variação do braço clássico. O p95 GPU foi 129,72 → 103,87
+> e 138,01 → 102,71 ms.
+>
+> As rodadas sem sobreposição detectada somam 576 frames pareados e
+> 12 capturas. A paridade de imagem passou nos dois cenários. O Z-prepass
+> é o componente a medir em detalhe antes de promover o modo espacial.
+> As duas rodadas e o diagnóstico estão em
+> `build/phase8-main-attribution/`.
+
 ### Catálogo de streaming v1
 
 Coloque um arquivo UTF-8 <cena>.stream ao lado do par .sscene/.smesh
