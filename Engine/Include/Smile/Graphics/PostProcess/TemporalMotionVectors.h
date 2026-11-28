@@ -43,8 +43,10 @@ namespace Smile {
         // renderables a capacidade e 17.000.001, que em float vira 17.000.000 e REJEITA um slot
         // valido; com 16.000.003 ela vira 17.000.004 e deixa passar um indice ALEM do remap.
         FTemporalIdentityParams IdentityParams;
+        Vec4 TlasOrigin;
     };
-    static_assert(sizeof(FTemporalMotionConstants) == 256);
+    static_assert(offsetof(FTemporalMotionConstants, TlasOrigin) == 256);
+    static_assert(sizeof(FTemporalMotionConstants) == 512);
 
     // Constrói duas peças de infraestrutura usadas pelos tres casos do capitulo:
     //  1. um historico de superficie (world position + InstanceID) por pixel;
@@ -89,7 +91,7 @@ namespace Smile {
 
         void UpdatePerFrame(u32 FrameSlot, const FScene& Scene, u32 InstanceTableCapacity,
                             const Mat44& InvViewProj, const Mat44& ViewProj,
-                            const Mat44& PrevViewProj, const Vec3& CameraPos);
+                            const Mat44& PrevViewProj, const Vec3& CameraPos, const Vec3& TlasOrigin);
         void Record(ID3D12GraphicsCommandList* CL, FTextureSRVHeap& SRVHeap,
                     FGpuProfiler* Profiler = nullptr);
 

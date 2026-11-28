@@ -364,12 +364,13 @@ namespace Smile {
     void FReSTIRDI::UpdatePerFrame(u32 NewFrameSlot, const Mat44& InvViewProj,
                                    const Mat44& View,
                                    const Mat44& PrevViewProj,
-                                   const Vec3& CameraPos, u32 NewWidth, u32 NewHeight,
+                                   const Vec3& CameraPos, const Vec3& TlasOrigin, u32 NewWidth, u32 NewHeight,
                                    u32 FrameIndex, u32 LightCount, u32 ShadowRayMask,
                                    bool EnableTemporalPermutation,
                                    u32 TemporalInstanceCount, bool MotionHistoryValid,
                                    u32 MeshLightCount, FTemporalIdentityParams IdentityParams) {
         CPU.IdentityParams = IdentityParams;
+        CPU.TlasOrigin = Vec4(TlasOrigin);
         FrameSlot = NewFrameSlot;
         if (!MappedCB || NewWidth == 0 || NewHeight == 0) return;
         CPU.InvViewProj = InvViewProj;

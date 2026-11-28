@@ -653,7 +653,7 @@ namespace Smile {
 
     void FReflections::UpdatePerFrame(u32 _FrameSlot, const Mat44& _InvViewProj,
                                       const Mat44& _ViewProj, const Mat44& _PrevViewProj,
-                                      const Vec3& _CameraPos, const Vec3& _PrevCameraPos,
+                                      const Vec3& _CameraPos, const Vec3& TlasOrigin, const Vec3& _PrevCameraPos,
                                       u32 _Width, u32 _Height, const Vec3& _SunDir,
                                       f32 _SunIntensity, const Vec3& _SunColor, u32 _FrameIndex,
                                       f32 _SkyIntensity,
@@ -661,6 +661,7 @@ namespace Smile {
                                       f32 _WaterEnvironmentIntensity, u32 _PunctualLightCount,
                                       u32 _TemporalInstanceCount, bool _MotionHistoryValid, FTemporalIdentityParams IdentityParams) {
         CPU.IdentityParams = IdentityParams;
+        CPU.TlasOrigin = Vec4(TlasOrigin);
         if (!Ready) return;
         FrameSlot = _FrameSlot;
         CPU.InvViewProj     = _InvViewProj;

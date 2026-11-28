@@ -213,11 +213,17 @@ int wmain(int Argc, wchar_t** Argv) try {
                     C.InstanceRowsDirty == kPageSize,
                     "the instance table must visit only the slots in the published page");
         }
-        if (Phase == "rebase_b") {
+        if (Phase == "move_inside_b") {
+            Require(Result == EInstancePageResult::Unchanged && Pg.ResidentPages == kPageLimit &&
+                    !C.TlasOriginChanged && C.TlasBuildInstances == 0 &&
+                    C.TlasSceneRowsScanned == 0 && C.TlasUploadRowsWritten == 0,
+                    "motion within the origin cell must reuse the TLAS");
+        }
+        if (Phase == "rebase_boundary_b") {
             Require(Result == EInstancePageResult::Unchanged && Pg.ResidentPages == kPageLimit &&
                     C.TlasOriginChanged && C.TlasBuildInstances > 0 &&
                     C.TlasSceneRowsScanned == 0 && C.TlasUploadRowsWritten == C.TlasBuildInstances,
-                    "within-cell motion must only change the TLAS origin and rewrite the upload slice");
+                    "the origin boundary must rebuild the TLAS without changing page residency");
         }
         Require(Pg.ResidentPages + Pg.RetiringPages <= kPageLimit &&
                 Pg.ResidentInstances + Pg.RetiringInstances <= kInstanceLimit &&
@@ -284,8 +290,10 @@ int wmain(int Argc, wchar_t** Argv) try {
     Frames("steady_b", 16);
     for (u32 I = 1; I <= 16; ++I) {
         R.SetCameraPose(kB + Vec3{static_cast<f32>(I) * 0.125f, 0, 0}, 0, 0, false);
-        Frame("rebase_b");
+        Frame("move_inside_b");
     }
+    R.SetCameraPose(kB + Vec3{32, 0, 0}, 0, 0, false);
+    Frame("rebase_boundary_b");
     for (u32 I = 0; I < 10; ++I) {
         Pose(I % 2 == 0 ? kA : kB);
         Frame("oscillation");

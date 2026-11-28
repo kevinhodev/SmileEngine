@@ -43,6 +43,8 @@ cbuffer ReflectionCB : register(b0) {
     float4 GICascadeScrollOffset[4];
     float4 EnvironmentSky;
     float4 EnvironmentGround;
+    uint4 IdentityParams;
+    float4 TlasOrigin;
 };
 
 uint ReflectionCullFlags() {
@@ -295,7 +297,7 @@ void main(uint3 DTid : SV_DispatchThreadID) {
         P.EnvironmentGround = EnvironmentGround.rgb;
         // ZERO: hit direcional e consumido uma vez (ver ReflectionTrace.cs.hlsl).
         P.RoughnessMin = 0.0f;              P.CacheRayRoughness = roughness;
-        P.TlasOrigin = CameraPos.xyz;
+        P.TlasOrigin = TlasOrigin.xyz;
         RC_UNPACK_PARAMS(P);
 
         float ssrConfidence;

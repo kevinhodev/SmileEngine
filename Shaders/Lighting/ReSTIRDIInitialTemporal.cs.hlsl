@@ -26,6 +26,8 @@ cbuffer ReSTIRDICB : register(b0) {
     // offset do PrevViewProj e o orcamento de mesh viria de uma linha de matriz.
     row_major float4x4 PrevViewProj;
     float4 MeshSampling; // x=candidatas mesh; y=BRDF-ratio (consumido pelo Pass B); zw livres
+    uint4 IdentityParams;
+    float4 TlasOrigin;
 };
 
 #include "../RayOffset.hlsli"
@@ -70,7 +72,7 @@ bool DI_SelectedOccluded(float3 lightPoint, float3 x1, float3 n1, float3 L, floa
     if (len <= 1e-6f || tMax <= RayEpsB.x) return false;
 
     RayDesc ray;
-    ray.Origin = RT_WorldToTlas(origin, CameraPos.xyz);
+    ray.Origin = RT_WorldToTlas(origin, TlasOrigin.xyz);
     ray.Direction = toLight / len;
     ray.TMin = RayEpsB.x;
     ray.TMax = tMax;

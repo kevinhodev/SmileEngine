@@ -114,7 +114,7 @@ namespace Smile {
     }
 
     void FBvhDebugView::Render(ID3D12GraphicsCommandList* _CL, FTextureSRVHeap& _SRVHeap,
-                               const Mat44& _InvViewProj, const Vec3& _CameraPos,
+                               const Mat44& _InvViewProj, const Vec3& _CameraPos, const Vec3& TlasOrigin,
                                EMode _Mode, f32 _MaxRayDist, f32 _ComplexityMax, u32 _FrameSlot) {
         if (!IsReady() || !MappedCB) return;
 
@@ -122,6 +122,7 @@ namespace Smile {
         BvhDebugConstants C{};
         C.InvViewProj  = _InvViewProj;
         C.CameraPos    = { _CameraPos.X, _CameraPos.Y, _CameraPos.Z, 0.0f };
+        C.TlasOrigin   = Vec4(TlasOrigin);
         C.ScreenParams = { static_cast<f32>(Width_), static_cast<f32>(Height_),
                            1.0f / static_cast<f32>(Width_), 1.0f / static_cast<f32>(Height_) };
         C.Params       = { static_cast<f32>(_Mode), _MaxRayDist,

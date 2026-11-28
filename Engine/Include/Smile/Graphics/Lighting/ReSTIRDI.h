@@ -37,7 +37,9 @@ namespace Smile {
         // do CBV precisar dobrar.
         Vec4  MeshSampling;  // x = candidatas mesh; y = BRDF-ratio demodulation; zw livres
         FTemporalIdentityParams IdentityParams;
+        Vec4 TlasOrigin;
     };
+    static_assert(offsetof(ReSTIRDIConstants, TlasOrigin) == 352);
     static_assert(offsetof(ReSTIRDIConstants, IdentityParams) == 336, "uint4 de identidade no spatial");
     static_assert(sizeof(ReSTIRDIConstants) == 512,
                   "ReSTIRDIConstants deve ocupar fatias CBV alinhadas a 256 bytes");
@@ -98,7 +100,7 @@ namespace Smile {
 
         void UpdatePerFrame(u32 FrameSlot, const Mat44& InvViewProj, const Mat44& View,
                             const Mat44& PrevViewProj,
-                            const Vec3& CameraPos,
+                            const Vec3& CameraPos, const Vec3& TlasOrigin,
                             u32 Width, u32 Height, u32 FrameIndex, u32 LightCount,
                             u32 ShadowRayMask, bool EnableTemporalPermutation,
                             u32 TemporalInstanceCount, bool MotionHistoryValid,

@@ -68,7 +68,9 @@ namespace Smile {
         Vec4 EnvironmentSky;
         Vec4 EnvironmentGround;
         Vec4 MeshLightCoverage; // x=task SRV, y=original light SRV, z=published task count
+        Vec4 TlasOrigin;
     };
+    static_assert(offsetof(ReSTIRGIConstants, TlasOrigin) == 784);
     static_assert(offsetof(ReSTIRGIConstants, GICascades) == 560,
                   "bloco de cascatas anexado ao fim do cbuffer (ver Renderer.h)");
     static_assert(offsetof(ReSTIRGIConstants, ReGIRGridMinSlots) == 400,
@@ -114,6 +116,7 @@ namespace Smile {
 
         // PrevSurfaceSlot reconstrói x1 temporal; kInvalidSlot desliga o reuso neste frame.
         void UpdatePerFrame(u32 FrameSlot, const Mat44& InvViewProj, const Vec3& CameraPos,
+                            const Vec3& TlasOrigin,
                             u32 Width, u32 Height, const Vec3& SunDir, f32 SunIntensity,
                             const Vec3& SunColor, u32 FrameIndex, f32 SkyIntensity,
                             const Mat44& View, const Vec2& JitterDeltaUv,

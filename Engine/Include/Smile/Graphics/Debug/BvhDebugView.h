@@ -21,6 +21,7 @@ namespace Smile {
     // Passe de DEBUG: so roda com o toggle ligado (Renderer::SetBvhDebug), e desligado nao aloca
     // nem dispara nada.
     class FBvhDebugView : public FRenderPass {
+        friend struct FRendererIdentityTestAccess;
     public:
         // --- Contrato de passe (RenderPass.h) ---
         const char* Name() const override { return "Debug da BVH"; }
@@ -55,7 +56,7 @@ namespace Smile {
         u32  SrvSlot() const { return SRVSlot; }
 
         void Render(ID3D12GraphicsCommandList* CL, FTextureSRVHeap& SRVHeap,
-                    const Mat44& InvViewProj, const Vec3& CameraPos,
+                    const Mat44& InvViewProj, const Vec3& CameraPos, const Vec3& TlasOrigin,
                     EMode Mode, f32 MaxRayDist, f32 ComplexityMax, u32 FrameSlot);
         // Deixa legivel pelo visualizador (passe grafico).
         void ToRead(ID3D12GraphicsCommandList* CL);
@@ -67,7 +68,9 @@ namespace Smile {
             Vec4  CameraPos;
             Vec4  ScreenParams;
             Vec4  Params;      // x = modo, y = alcance, z = teto do heatmap, w = -
+            Vec4  TlasOrigin;
         };
+        static_assert(offsetof(BvhDebugConstants, TlasOrigin) == 112);
 
         void CreateConstantBuffer(ID3D12Device* Device);
         void Transition(ID3D12GraphicsCommandList* CL, D3D12_RESOURCE_STATES After);

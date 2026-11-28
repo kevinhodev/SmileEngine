@@ -46,6 +46,7 @@ cbuffer ReSTIRCB : register(b0) {
     float4 EnvironmentSky;
     float4 EnvironmentGround;
     float4 MeshLightCoverage;
+    float4 TlasOrigin;
 };
 
 #include "../RayOffset.hlsli"
@@ -145,7 +146,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
 
     // Offset numérico anti self-hit; x2 continua no hit real.
     RayDesc ray;
-    ray.Origin    = RT_WorldToTlas(OffsetRayGBuffer(x1, N, dir, camDist), CameraPos.xyz);
+    ray.Origin    = RT_WorldToTlas(OffsetRayGBuffer(x1, N, dir, camDist), TlasOrigin.xyz);
     ray.Direction = dir;
     ray.TMin      = 0.0f;
     ray.TMax      = TraceParams.y;
@@ -186,7 +187,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     // O cache é não direcional.
     P.RoughnessMin       = GIBiasParams.w;
     P.CacheRayRoughness  = -1.0f;
-    P.TlasOrigin         = CameraPos.xyz;
+    P.TlasOrigin         = TlasOrigin.xyz;
     RC_UNPACK_PARAMS(P);
 
     // Retrace descarta auto-interseção próxima; verso one-sided restante encerra o caminho.

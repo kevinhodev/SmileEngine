@@ -12,7 +12,7 @@ bool ReSTIRGI_Visible(float3 receiver, float3 normal, float3 samplePosition) {
     const float distance = length(segment);
     if (distance <= RayEpsB.y + RayEpsB.z + 0.01f) return true;
     RayDesc ray;
-    ray.Origin = RT_WorldToTlas(origin, CameraPos.xyz);
+    ray.Origin = RT_WorldToTlas(origin, TlasOrigin.xyz);
     ray.Direction = segment / distance;
     ray.TMin = RayEpsB.y;
     ray.TMax = distance - RayEpsB.z;

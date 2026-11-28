@@ -36,6 +36,7 @@ cbuffer DDGICB : register(b0) {
     float4 ProbeCompactionParams; // x = Trace/Update usam a lista compacta desta passada
     float4 EnvironmentSky;
     float4 EnvironmentGround;
+    float4 TlasOrigin;
 };
 
 RaytracingAccelerationStructure Scene       : register(t0);
@@ -113,7 +114,7 @@ void main(uint3 Gid : SV_GroupID, uint3 GTid : SV_GroupThreadID) {
     float  maxT   = TraceParams.y;
 
     RayDesc ray;
-    const float3 tlasOrigin = RadianceCacheCamCell.xyz;
+    const float3 tlasOrigin = TlasOrigin.xyz;
     ray.Origin    = RT_WorldToTlas(probePos, tlasOrigin);
     ray.Direction = dir;
     ray.TMin      = 0.0f;

@@ -408,7 +408,7 @@ namespace Smile {
             ID3D12DescriptorHeap* Heaps[]{Heap.Native()};
             List->SetDescriptorHeaps(1, Heaps);
             Pipeline.Bind(List);
-            const auto Origin = WorldOrigin - R.RaytracingScene.TlasOrigin_;
+            const auto Origin = WorldOrigin - R.RaytracingScene.TlasOrigin();
             const float Constants[8]{Origin.X, Origin.Y, Origin.Z};
             List->SetComputeRoot32BitConstants(0, 8, Constants, 0);
             List->SetComputeRootDescriptorTable(1, Heap.GpuHandle(R.RaytracingScene.TlasSRVSlot()));
@@ -630,7 +630,7 @@ namespace Smile {
                 std::ofstream Out(Fixture.Directory / "base.stream");
                 Out << "smile-stream 1\nlimits 1 2 " << Bytes << ' ' << Allocation << ' '
                     << Allocation << ' ' << (16ull << 20)
-                    << "\ncamera 32 0 0 1 " << Reserve << '\n';
+                    << "\ncamera 64 0 0 1 " << Reserve << '\n';
                 const auto Page = [&](u64 Id, const char* File, u32 Index, const Vec3& At) {
                     Out << "page " << Id << " \"" << File << "\" " << Index
                         << "\ninstance " << At.X << ' ' << At.Y << ' ' << At.Z << " 0 0 0 1 1 1\n";
@@ -719,7 +719,7 @@ namespace Smile {
             const auto CheckDescriptors = [&] {
                 std::vector<D3D12_RAYTRACING_INSTANCE_DESC> Reference;
                 auto& Rt = R.RaytracingScene;
-                Rt.AppendInstances(Scene, 0, R.GetCameraPos(), Reference);
+                Rt.AppendInstances(Scene, 0, Rt.TlasOrigin(), Reference);
                 Check(Rt.InstanceCount() == Reference.size() &&
                       std::memcmp(Reference.data(), Rt.InstanceMapped[SubmittedSlot],
                                   Reference.size() * sizeof(D3D12_RAYTRACING_INSTANCE_DESC)) == 0,
@@ -806,18 +806,47 @@ namespace Smile {
                       Pages.SetBudget({1, 1}), "automatic publication must refuse emissive disk geometry");
             CheckMeshLights(1);
 
-            R.SetCameraPose(AtB.Position + Vec3{0.25f, 0, 0}, 0, 0);
+            const Vec3 OriginB{AtB.Position.X, 0, 0};
+            Check(R.RaytracingScene.IsTlasOriginCurrent(OriginB),
+                  "the published origin must snap on all three axes");
+            R.SetDebugToolsWindowActive(true);
+            R.SetBvhDebugMode(FBvhDebugView::EMode::Category);
+            R.SetBvhDebug(true);
+            R.SetCameraPose(AtB.Position - Vec3{0, 0, 5}, 0, 0);
             Frame();
-            Check(R.CpuStats().TlasSceneRowsScanned == 0 &&
-                  R.CpuStats().TlasUploadRowsWritten == R.RaytracingScene.InstanceCount(),
-                  "moving the origin must rewrite this slice without recollecting scene descriptors");
+            Check(!R.CpuStats().TlasOriginChanged && R.CpuStats().TlasBuildInstances == 0 &&
+                      R.CpuStats().TlasUploadRowsWritten == 0,
+                  "camera motion within the origin cell must reuse the complete TLAS");
+            // The cube is centered five metres ahead. A ray launched from TLAS
+            // zero instead of camera-relative-to-origin misses it by twelve metres.
+            const auto Pixels = ReadPixels(R, R.BvhDebug.Target.Get(), R.BvhDebug.State, 4);
+            const auto DebugDesc = R.BvhDebug.Target->GetDesc();
+            const size_t Center = ((DebugDesc.Height / 2) * DebugDesc.Width + DebugDesc.Width / 2) * 4;
+            Check(Pixels.at(Center + 1u) > 64 && Pixels.at(Center + 1u) > Pixels.at(Center),
+                  "the real BVH debug shader must hit the opaque cube with an off-origin camera");
+            R.SetBvhDebug(false);
+            R.SetDebugToolsWindowActive(false);
+
+            const Vec3 BeforeBoundary = AtB.Position + Vec3{31.75f, 0, 0};
+            R.SetCameraPose(BeforeBoundary, 0, 0);
+            Frame();
+            Check(R.CpuStats().TlasBuildInstances == 0, "rebased only a quarter metre before the boundary");
+
+            R.SetCameraPose(AtB.Position + Vec3{32.25f, 0, 0}, 0, 0);
+            Frame();
+            Check(Pages.ResidentIds(B).size() == 1 &&
+                      R.RaytracingScene.IsTlasOriginCurrent(OriginB + Vec3{64, 0, 0}) &&
+                      R.CpuStats().TlasOriginChanged && R.CpuStats().TlasSceneRowsScanned == 0 &&
+                      R.CpuStats().TlasUploadRowsWritten == R.RaytracingScene.InstanceCount(),
+                  "crossing the origin boundary must rewrite the slice without changing residency");
             CheckDescriptors();
             Check(Trace(AtB) == static_cast<u32>(Scene.IndexOfRenderable(BId)) + 1u,
-                  "a rebased cached instance must remain at the same world position");
+                  "the real ray query must still find the object at its world position after rebasing");
 
-            R.SetCameraPose(AtB.Position, 0, 0);
-            Frame(); // rotates back onto the slot that already contains this origin
-            Check(R.CpuStats().TlasSceneRowsScanned == 0 && R.CpuStats().TlasUploadRowsWritten == 0,
+            R.SetCameraPose(BeforeBoundary, 0, 0);
+            Frame(); // rotates back onto the slot that already contains the old origin
+            Check(R.RaytracingScene.IsTlasOriginCurrent(OriginB) && R.CpuStats().TlasOriginChanged &&
+                      R.CpuStats().TlasSceneRowsScanned == 0 && R.CpuStats().TlasUploadRowsWritten == 0,
                   "returning to a matching upload slice must keep the entire valid prefix");
             CheckDescriptors();
 

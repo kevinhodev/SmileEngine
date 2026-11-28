@@ -48,6 +48,7 @@ cbuffer ReflectionCB : register(b0) {
     float4 EnvironmentSky;
     float4 EnvironmentGround;
     uint4 IdentityParams; // previous count, remap capacity
+    float4 TlasOrigin;
 };
 
 // Politica de culling DESTE passe. O Lumen culla na reflexao e nao culla no gather do ReSTIR; a
@@ -159,7 +160,7 @@ void main(uint3 DTid : SV_DispatchThreadID) {
         // contato e inflava o hitT entregue ao NRD/temporal.
         RayDesc ray;
         ray.Origin    = RT_WorldToTlas(
-            OffsetRayGBuffer(worldPos, N, R, length(CameraPos.xyz - worldPos)), CameraPos.xyz);
+            OffsetRayGBuffer(worldPos, N, R, length(CameraPos.xyz - worldPos)), TlasOrigin.xyz);
         ray.Direction = R;
         ray.TMin      = 0.0f;
         ray.TMax      = TraceParams.y;
@@ -203,7 +204,7 @@ void main(uint3 DTid : SV_DispatchThreadID) {
         // so, sem reuso — o piso que o DDGI/ReSTIR precisam borraria espelho-no-espelho aqui.
         P.RoughnessMin       = 0.0f;
         P.CacheRayRoughness  = roughness;
-        P.TlasOrigin         = CameraPos.xyz;
+        P.TlasOrigin         = TlasOrigin.xyz;
         RC_UNPACK_PARAMS(P);
 
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {

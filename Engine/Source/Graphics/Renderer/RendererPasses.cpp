@@ -165,10 +165,11 @@ namespace Smile {
         }
         GILightSetSignature ^= static_cast<u64>(GILightCount);
 
-        // O TLAS vive relativo a camera (Cyberpunk 2077, GPU Zen 3, sec. 7.3.1): mover a camera
-        // muda a translacao de TODAS as instancias, mesmo quando o mundo autoral ficou parado.
+        // Camera-relative coordinates retain precision. Streaming scenes use a
+        // snapped origin so motion within a cell can keep the published TLAS.
         // TlasFlagsDirty cobre ainda mask/two-sided de material (opacidade e do OMM, nao flag da TLAS).
-        const bool OriginChanged = !RaytracingScene.IsTlasOriginCurrent(Vw.CameraPosition);
+        const Vec3 DesiredOrigin = RaytracingScene.DesiredTlasOrigin(Vw.CameraPosition);
+        const bool OriginChanged = !RaytracingScene.IsTlasOriginCurrent(DesiredOrigin);
         if (RaytracingScene.IsBuilt() &&
             (SceneState->Scene.TransformsVersion() != SceneState->TlasTransformsVersion ||
              RaytracingScene.HasDirtyInstanceGeo() || SceneState->TlasFlagsDirty ||
@@ -179,7 +180,7 @@ namespace Smile {
             if (SUCCEEDED(CommandList->QueryInterface(IID_PPV_ARGS(&TlasCL))) &&
                 RaytracingScene.RecordTlasRebuild(TlasCL.Get(), Backend->DirectProfiler, SceneState->Scene,
                                                   MaterialTable, MeshTable,
-                                                  Vw.CameraPosition, FrameSlot, SceneState->TlasFlagsDirty)) {
+                                                  DesiredOrigin, FrameSlot, SceneState->TlasFlagsDirty)) {
                 CpuStatsBuilding.TlasBuildInstances = RaytracingScene.InstanceCount();
                 CpuStatsBuilding.TlasOriginChanged = OriginChanged;
                 CpuStatsBuilding.TlasSceneRowsScanned = RaytracingScene.LastTlasSceneRowsScanned();
@@ -189,6 +190,9 @@ namespace Smile {
                 _Ctx.RebuiltTlas                   = true;
             }
         }
+
+        // Consumers must use the origin of the build that actually succeeded.
+        const Vec3& TlasOrigin = RaytracingScene.TlasOrigin();
 
         // ReGIR e produzido antes da bifurcacao async. Construa-o apenas quando algum trace,
         // inclusive o update dedicado do cache, consumir iluminacao local secundaria.
@@ -251,7 +255,7 @@ namespace Smile {
             TemporalMotion.UpdatePerFrame(FrameSlot, SceneState->Scene, InstanceTable.Capacity(),
                                           Vw.InvViewProjFull,
                                           Vw.ViewProjUnjittered, FrameState->PrevViewProj,
-                                          Vw.CameraPosition);
+                                          Vw.CameraPosition, TlasOrigin);
         } else {
             // O historico de superficie nao e atualizado enquanto nenhum consumidor existe;
             // ao religar, o primeiro frame deve cair no velocity raster em vez de ler pose velha.
@@ -264,7 +268,7 @@ namespace Smile {
             DDGI.SetCaptureOrderedSelection(CaptureState->Session.SessionActive()&&CaptureState->Session.Active().ResetHistory);
             DDGI.RecordCaptureReset(CommandList, Backend->SRVHeap);
             DDGI.SetPunctualLightsSRV(Backend->Device.Native(), Backend->SRVHeap, GILightSRVSlot[FrameSlot], FrameSlot);
-            DDGI.UpdatePerFrame(FrameSlot, Lt.KeyDir, Lt.KeyInt, Lt.KeyColor,
+            DDGI.UpdatePerFrame(FrameSlot, TlasOrigin, Lt.KeyDir, Lt.KeyInt, Lt.KeyColor,
                                 FrameState->TemporalSampleIndex, GILightCount);
             if (UseAsyncCompute && DDGI.CanRunAsync()) {
                 DDGI.TransitionForUpdate(CommandList);
@@ -309,7 +313,7 @@ namespace Smile {
             const f32 WaterEnvironmentIntensity =
                 WaterUsesAtmosphere ? ReflSkyIntensity : IBLIntensity;
             Reflections.UpdatePerFrame(FrameSlot, Vw.InvViewProjFull, Vw.ViewProjection,
-                                       FrameState->PrevViewProj, Vw.CameraPosition,
+                                       FrameState->PrevViewProj, Vw.CameraPosition, TlasOrigin,
                                        FrameState->PrevCameraPosition,
                                        RenderWidth(), RenderHeight(), Lt.KeyDir, Lt.KeyInt,
                                        Lt.KeyColor, FrameState->TemporalSampleIndex, ReflSkyIntensity, Vw.View,
@@ -331,7 +335,7 @@ namespace Smile {
             // o slot vai invalido e o FReSTIRGI derruba so o reuso temporal.
             const u32 PrevSurfaceSlot = (Modes.ReliableMotionActive && Modes.MotionHistoryValidThisFrame)
                                       ? TemporalMotion.SurfaceSRV(1u - FrameSlot) : 0xFFFFFFFFu;
-            ReSTIRGI.UpdatePerFrame(FrameSlot, Vw.InvViewProjFull, Vw.CameraPosition,
+            ReSTIRGI.UpdatePerFrame(FrameSlot, Vw.InvViewProjFull, Vw.CameraPosition, TlasOrigin,
                                     RenderWidth(), RenderHeight(), Lt.KeyDir, Lt.KeyInt, Lt.KeyColor,
                                     FrameState->TemporalSampleIndex, Lt.RainSkyDim, Vw.View,
                                     FrameState->PrevJitterUv - Vw.JitterUv, PrevSurfaceSlot, GILightCount);
@@ -341,7 +345,7 @@ namespace Smile {
             RadianceCache.SetUpdatePunctualLightsSRV(Backend->Device.Native(), Backend->SRVHeap,
                                                      GILightSRVSlot[FrameSlot], FrameSlot);
             RadianceCache.UpdatePassPerFrame(
-                FrameSlot, Vw.InvViewProjFull, Vw.CameraPosition,
+                FrameSlot, Vw.InvViewProjFull, Vw.CameraPosition, TlasOrigin,
                 Lt.KeyDir, Lt.KeyInt, Lt.KeyColor,
                 ReSTIRGI.GetFoliageShadows() ? kRTMaskShadowFull : kRTMaskShadowFast,
                 FrameState->TemporalSampleIndex, Lt.RainSkyDim, DDGI.MaxRayDistance(), GILightCount,
@@ -811,7 +815,7 @@ namespace Smile {
                     ReSTIRDI.SetRayEpsilons(RayEps);
                     ReSTIRDI.UpdatePerFrame(FrameSlot, Vw.InvViewProjFull, Vw.View,
                                             FrameState->PrevViewProj,
-                                            Vw.CameraPosition,
+                                            Vw.CameraPosition, RaytracingScene.TlasOrigin(),
                                             RenderWidth(), RenderHeight(), FrameState->TemporalSampleIndex,
                                             FrameLightCount, kRTMaskShadowFull,
                                             /*EnableTemporalPermutation=*/Modes.RRMode,

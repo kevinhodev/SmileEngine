@@ -82,6 +82,7 @@ namespace Smile {
         Vec4 ProbeCompactionParams;
         Vec4 EnvironmentSky;    // rgb = irradiancia integrada do hemisferio superior
         Vec4 EnvironmentGround; // rgb = irradiancia integrada do hemisferio inferior
+        Vec4 TlasOrigin;
     };
     static_assert(offsetof(DDGIConstants, CascadeScrollDelta) == 528,
                   "o delta de scroll segue o bloco de cascatas, no fim do DDGICB");
@@ -97,6 +98,7 @@ namespace Smile {
                   "o bloco de cascatas deve permanecer anexado ao fim do DDGICB");
     static_assert(offsetof(DDGIConstants, ProbeCompactionParams) == 592,
                   "a compactacao deve permanecer anexada depois dos deltas de scroll");
+    static_assert(offsetof(DDGIConstants, TlasOrigin) == 640);
     static_assert(offsetof(DDGIConstants, EnvironmentSky) == 608,
                   "o ambiente deve permanecer anexado ao fim do DDGICB");
 
@@ -149,7 +151,7 @@ namespace Smile {
         // Deve rodar antes de qualquer consumidor do frame capturar CascadeConstants().
         void PrepareCascadePlacement(const Vec3& CameraPos, const Vec3& CameraForward);
 
-        void UpdatePerFrame(u32 FrameSlot, const Vec3& DirToSun, f32 SunIntensity,
+        void UpdatePerFrame(u32 FrameSlot, const Vec3& TlasOrigin, const Vec3& DirToSun, f32 SunIntensity,
                             const Vec3& SunColor, u32 FrameIndex, u32 PunctualLightCount = 0);
 
         void SetPunctualLightsSRV(ID3D12Device* Device, FTextureSRVHeap& SRVHeap,

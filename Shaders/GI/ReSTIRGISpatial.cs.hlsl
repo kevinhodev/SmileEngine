@@ -49,6 +49,9 @@ cbuffer ReSTIRCB : register(b0) {
     // Mesmo offset do ReSTIRGITrace (vem logo depois do ResolutionParams la). So o .w e lido
     // aqui: a politica de OMM, pela visibilidade (ReSTIRGIVisibility.hlsli).
     float4 EnvironmentSky;
+    float4 EnvironmentGround;
+    float4 MeshLightCoverage;
+    float4 TlasOrigin;
 };
 
 #include "../RayOffset.hlsli" // depois do cbuffer: le RayEpsA/RayEpsB

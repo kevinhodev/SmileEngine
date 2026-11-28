@@ -46,6 +46,7 @@ cbuffer ReflectionCB : register(b0) {
     float4 EnvironmentSky;
     float4 EnvironmentGround;
     uint4 IdentityParams; // previous count, remap capacity
+    float4 TlasOrigin;
 };
 
 // Ver ReflectionTrace.cs.hlsl: politica por passe, no molde do Context.CullingMode do Lumen.
@@ -136,7 +137,7 @@ void main(uint3 DTid : SV_DispatchThreadID) {
     // e inflava o hitT entregue ao NRD/temporal.
     RayDesc ray;
     ray.Origin    = RT_WorldToTlas(
-        OffsetRayGBuffer(worldPos, N, R, length(CameraPos.xyz - worldPos)), CameraPos.xyz);
+        OffsetRayGBuffer(worldPos, N, R, length(CameraPos.xyz - worldPos)), TlasOrigin.xyz);
     ray.Direction = R;
     ray.TMin      = 0.0f;
     ray.TMax      = TraceParams.y;
@@ -174,7 +175,7 @@ void main(uint3 DTid : SV_DispatchThreadID) {
     // ZERO: hit direcional e consumido uma vez (ver ReflectionTrace.cs.hlsl).
     P.RoughnessMin       = 0.0f;
     P.CacheRayRoughness  = roughness;
-    P.TlasOrigin         = CameraPos.xyz;
+    P.TlasOrigin         = TlasOrigin.xyz;
     RC_UNPACK_PARAMS(P);
 
     float3 radiance;

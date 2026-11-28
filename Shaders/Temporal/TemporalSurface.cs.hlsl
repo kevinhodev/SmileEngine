@@ -7,6 +7,8 @@ cbuffer TemporalMotionCB : register(b0) {
     float4 CameraPos;
     float4 ScreenParams;
     float4 Params;
+    uint4 IdentityParams;
+    float4 TlasOrigin;
 };
 
 Texture2D<float> Depth : register(t0);
@@ -38,7 +40,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     }
 
     RayDesc ray;
-    ray.Origin = RT_WorldToTlas(CameraPos.xyz, CameraPos.xyz);
+    ray.Origin = RT_WorldToTlas(CameraPos.xyz, TlasOrigin.xyz);
     ray.Direction = toSurface / distanceToSurface;
     ray.TMin = 0.0f;
     ray.TMax = distanceToSurface + max(0.01f, distanceToSurface * 1.0e-3f);

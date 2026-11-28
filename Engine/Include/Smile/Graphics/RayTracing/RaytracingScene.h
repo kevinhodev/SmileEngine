@@ -42,7 +42,7 @@ namespace Smile {
         // um par {descritor da tabela, linha} por instancia.
         void Build(FD3D12Device& Device, FCommandQueue& Queue, FTextureSRVHeap& SRVHeap,
                    const FScene& Scene, const FGpuMaterialTable& Materials,
-                   const FGpuMeshTable& Meshes, const Vec3& TlasOrigin, u32 MinimumCapacity = 0,
+                   const FGpuMeshTable& Meshes, const Vec3& CameraPosition, u32 MinimumCapacity = 0,
                    bool CacheStreamingInstances = false);
 
         // Rebuild SO da TLAS (BLAS/pool intactos) na command list do FRAME — p/ transform de
@@ -123,6 +123,8 @@ namespace Smile {
         u32  TlasSRVSlot()    const { return TlasSRVSlot_; }
         u32  InstanceCount()  const { return InstanceCount_; }
         u32  BlasCount()      const { return BlasCount_; }
+        Vec3 DesiredTlasOrigin(const Vec3& CameraPosition) const;
+        const Vec3& TlasOrigin() const { return TlasOrigin_; }
         bool IsTlasOriginCurrent(const Vec3& Origin) const {
             return TlasOrigin_.X == Origin.X && TlasOrigin_.Y == Origin.Y &&
                    TlasOrigin_.Z == Origin.Z;

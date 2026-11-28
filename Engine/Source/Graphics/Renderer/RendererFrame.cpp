@@ -1132,7 +1132,7 @@ namespace Smile {
         // Nao precisa de clear: todo pixel do dominio escreve (o miss tem cor propria).
         if (DebugExecutionActive() && BvhDebugEnabled && BvhDebug.IsReady()) {
             BvhDebug.Render(CommandList, Backend->SRVHeap, Vw.InvViewProjFull, Vw.CameraPosition,
-                            BvhDebugMode, DDGI.MaxRayDistance(), BvhDebugComplexityMax,
+                            RaytracingScene.TlasOrigin(), BvhDebugMode, DDGI.MaxRayDistance(), BvhDebugComplexityMax,
                             FrameSlot);
         }
 

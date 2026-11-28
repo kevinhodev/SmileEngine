@@ -25,6 +25,7 @@ cbuffer BvhDebugCB : register(b0) {
     float4 ScreenParams;     // xy = largura/altura, zw = 1/largura, 1/altura
     float4 BvhDebugParams;   // x = modo, y = alcance do raio, z = teto do heatmap (triangulos),
                              // w = -
+    float4 TlasOrigin;
 };
 
 RaytracingAccelerationStructure Scene     : register(t0);
@@ -88,7 +89,7 @@ void main(uint3 DTid : SV_DispatchThreadID) {
     const float3 nearPos = wH.xyz / wH.w;
 
     RayDesc ray;
-    ray.Origin    = RT_WorldToTlas(CameraPos.xyz, CameraPos.xyz); // camera = origem da TLAS
+    ray.Origin    = RT_WorldToTlas(CameraPos.xyz, TlasOrigin.xyz);
     ray.Direction = normalize(nearPos - CameraPos.xyz);
     ray.TMin      = 0.0f;
     ray.TMax      = BvhDebugParams.y;

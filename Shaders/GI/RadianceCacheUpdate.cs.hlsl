@@ -82,6 +82,7 @@ cbuffer RadianceCacheUpdateCB : register(b0) {
     float4 GICascadeParams;
     float4 GICascadeGridMinSpacing[4];
     float4 GICascadeScrollOffset[4];
+    float4 TlasOrigin;
 };
 
 RaytracingAccelerationStructure Scene       : register(t0);
@@ -286,7 +287,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     // secundario vale aqui com mais forca que em qualquer consumidor. Ver PT_LoadHitMaterial.
     P.RoughnessMin       = GIBiasParams.w;
     P.CacheRayRoughness  = -1.0f; // o raio de origem e difuso
-    P.TlasOrigin         = CameraPos.xyz;
+    P.TlasOrigin         = TlasOrigin.xyz;
     RC_UNPACK_PARAMS(P);
 
     // ============================================================================================

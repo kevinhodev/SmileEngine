@@ -247,7 +247,7 @@ namespace Smile {
                                                  const Mat44& InvViewProj,
                                                  const Mat44& ViewProj,
                                                  const Mat44& PrevViewProj,
-                                                 const Vec3& CameraPos) {
+                                                 const Vec3& CameraPos, const Vec3& TlasOrigin) {
         FrameSlot = NewFrameSlot % kFrames;
         if (!Ready || !MappedCB) return;
 
@@ -285,6 +285,7 @@ namespace Smile {
         CPU.ViewProj = ViewProj;
         CPU.PrevViewProj = PrevViewProj;
         CPU.CameraPos = { CameraPos.X, CameraPos.Y, CameraPos.Z, 0.0f };
+        CPU.TlasOrigin = Vec4(TlasOrigin);
         CPU.ScreenParams = { static_cast<f32>(Width), static_cast<f32>(Height),
                              1.0f / static_cast<f32>(Width),
                              1.0f / static_cast<f32>(Height) };

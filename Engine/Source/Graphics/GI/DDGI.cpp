@@ -681,7 +681,8 @@ namespace Smile {
         ScheduledCascadeMask_ = (1u << ScheduledCascadeCount_) - 1u;
     }
 
-    void FDDGI::UpdatePerFrame(u32 _FrameSlot, const Vec3& _DirToSun, f32 _SunIntensity,
+    void FDDGI::UpdatePerFrame(u32 _FrameSlot, const Vec3& TlasOrigin, const Vec3& _DirToSun,
+                               f32 _SunIntensity,
                                const Vec3& _SunColor, u32 _FrameIndex, u32 _PunctualLightCount) {
         if (!Ready) return;
         FrameSlot = _FrameSlot;
@@ -768,6 +769,7 @@ namespace Smile {
         CPU.ReGIRInvCellEnabled   = ReGIRParams.InvCellSizeEnabled;
         CPU.ReGIRGridCountSamples = ReGIRParams.GridCountSamples;
         CPU.ReGIRResources        = ReGIRParams.Resources;
+        CPU.TlasOrigin               = Vec4(TlasOrigin);
         CPU.RadianceCacheCamCell     = RadianceCacheParams.CameraPosCell;
         CPU.RadianceCacheLodCapFlags = RadianceCacheParams.LodCapacityFlags;
         CPU.RadianceCacheResources   = RadianceCacheParams.Resources;

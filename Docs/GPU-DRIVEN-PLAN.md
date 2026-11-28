@@ -2415,6 +2415,34 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > O intervalo GPU e o tempo de parede medem etapas diferentes.
 > `wall_ms` abrange `RenderFrame` e `PresentFrame`, incluindo a espera
 > do slot, que pode refletir trabalho submetido em frames anteriores.
+> **2026-11-28 — origem estável da TLAS em cenas com catálogo de geometria.**
+> A posição da câmera escolhe o ponto mais próximo de uma grade de 64 m em
+> cada eixo. A TLAS publica a origem do último build gravado. GI, cache de
+> radiância, reflexos, DI, histórico de superfície e visualizador BVH
+> usam esse mesmo ponto para converter entre mundo e TLAS. A câmera
+> continua sendo a referência para a projeção e as direções dos raios.
+> A política com catálogo limita o deslocamento por eixo a 32 m. Cada
+> cruzamento pode exigir um novo build, inclusive em vaivém na borda.
+>
+> Na RTX 3060 Ti, os 16 frames de movimento intragrade em cada rodada de
+> 1M passaram de 16 builds e 1.001.024 descritores por frame para zero
+> builds e zero descritores. O frame GPU mediano passou de 13,56–14,11 ms
+> na rodada anterior para 1,88–2,07 ms. O controle de fronteira, sem troca
+> de página, reescreveu os 1.001.024 descritores e mediu 5,04–6,21 ms na
+> CPU e 10,82–13,12 ms na GPU. No teste de 100 mil, o movimento intragrade
+> também deixou de gravar builds.
+>
+> As rodadas ocorreram em sessões diferentes. Nesta, o teleporte de
+> 1M levou 446–454 ms em 20 frames (400–402 ms na anterior). A medição
+> intragrade demonstra a eliminação do trabalho de TLAS nesse percurso.
+> O custo de publicar páginas ou atravessar a grade continua presente.
+>
+> O teste de hardware exige um hit do shader de BVH com a câmera fora
+> da origem publicada, confere a identidade do hit após cruzar a borda
+> e compara os descritores com uma coleta completa. A volta à origem
+> anterior reaproveita os descritores do slot compatível. O DXC confirma
+> os offsets da origem nas 15 permutações que a consomem.
+>
 > A promoção a padrão e o rollback seguem pendentes. Máscaras com OMM
 > seguem pelo caminho de carga e rebake existente.
 

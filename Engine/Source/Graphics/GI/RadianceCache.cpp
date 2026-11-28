@@ -577,7 +577,7 @@ namespace Smile {
     }
 
     void FRadianceCache::UpdatePassPerFrame(u32 InFrameSlot, const Mat44& InvViewProj,
-                                            const Vec3& InCameraPos, const Vec3& SunDir,
+                                            const Vec3& InCameraPos, const Vec3& TlasOrigin, const Vec3& SunDir,
                                             f32 SunIntensity, const Vec3& SunColor,
                                             u32 ShadowRayMask, u32 FrameIndex, f32 SkyIntensity,
                                             f32 MaxRayDist, u32 PunctualLightCount,
@@ -590,6 +590,7 @@ namespace Smile {
         U = RadianceCacheUpdateConstants{}; // a cauda de cascatas fica zerada, e e assim que ela viaja
         U.InvViewProj  = InvViewProj;
         U.CameraPos    = { InCameraPos.X, InCameraPos.Y, InCameraPos.Z, 1.0f };
+        U.TlasOrigin   = Vec4(TlasOrigin);
         U.ScreenParams = { static_cast<f32>(UpdateWidth), static_cast<f32>(UpdateHeight),
                            1.0f / static_cast<f32>(UpdateWidth),
                            1.0f / static_cast<f32>(UpdateHeight) };

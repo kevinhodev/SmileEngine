@@ -79,7 +79,9 @@ namespace Smile {
         Vec4  GICascadeParams;
         Vec4  GICascadeGridMinSpacing[4];
         Vec4  GICascadeScrollOffset[4];
+        Vec4  TlasOrigin;
     };
+    static_assert(offsetof(RadianceCacheUpdateConstants, TlasOrigin) == 576);
 
     struct alignas(256) RadianceCacheDebugConstants {
         Mat44 InvViewProj;
@@ -346,6 +348,7 @@ namespace Smile {
         // ter duas radiancias conforme o caminho. Mesmo criterio do ShadowRayMask — e do
         // Omm2State, o RAY_FLAG_FORCE_OMM_2_STATE que tambem vem do ReSTIR GI.
         void UpdatePassPerFrame(u32 InFrameSlot, const Mat44& InvViewProj, const Vec3& CameraPos,
+                                const Vec3& TlasOrigin,
                                 const Vec3& SunDir, f32 SunIntensity, const Vec3& SunColor,
                                 u32 ShadowRayMask, u32 FrameIndex, f32 SkyIntensity,
                                 f32 MaxRayDist, u32 PunctualLightCount, bool BackfacePolicy,

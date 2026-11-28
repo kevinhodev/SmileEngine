@@ -25,6 +25,7 @@ cbuffer ReSTIRDICB : register(b0) {
     row_major float4x4 PrevViewProj;
     float4 MeshSampling; // x=candidatas mesh; y=BRDF-ratio demodulation
     uint4 IdentityParams; // previous count, remap capacity
+    float4 TlasOrigin;
 };
 
 #include "../RayOffset.hlsli"
@@ -361,7 +362,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         const float tMax = len - max(Params.w, 0.0f);
         if (len > 1e-6f && tMax > RayEpsB.x) {
             RayDesc ray;
-            ray.Origin = RT_WorldToTlas(origin, CameraPos.xyz);
+            ray.Origin = RT_WorldToTlas(origin, TlasOrigin.xyz);
             ray.Direction = toLight / len;
             ray.TMin = RayEpsB.x;
             ray.TMax = tMax;
@@ -372,7 +373,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
             SMILE_RT_PROCEED(query)
             if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
                 visibility = 0.0f;
-                const float3 blockerPos = RT_TlasToWorld(ray.Origin, CameraPos.xyz) +
+                const float3 blockerPos = RT_TlasToWorld(ray.Origin, TlasOrigin.xyz) +
                                           ray.Direction * query.CommittedRayT();
                 // So p/ luz analitica: o plano virtual precisa da posicao ANTERIOR da luz, e
                 // triangulo emissivo nao tem esse par (a malha e estatica, e quando deixar de ser

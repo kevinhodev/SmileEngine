@@ -70,7 +70,9 @@ namespace Smile {
         Vec4 EnvironmentSky;
         Vec4 EnvironmentGround;
         FTemporalIdentityParams IdentityParams;
+        Vec4 TlasOrigin;
     };
+    static_assert(offsetof(ReflectionConstants, TlasOrigin) == 880);
     static_assert(offsetof(ReflectionConstants, IdentityParams) == 864, "uint4 de identidade no trace");
     static_assert(offsetof(ReflectionConstants, GICascades) == 688,
                   "bloco de cascatas anexado ao fim do cbuffer (ver Renderer.h)");
@@ -124,7 +126,7 @@ namespace Smile {
 
         void UpdatePerFrame(u32 FrameSlot, const Mat44& InvViewProj, const Mat44& ViewProj,
                             const Mat44& PrevViewProj,
-                            const Vec3& CameraPos, const Vec3& PrevCameraPos,
+                            const Vec3& CameraPos, const Vec3& TlasOrigin, const Vec3& PrevCameraPos,
                             u32 Width, u32 Height, const Vec3& SunDir,
                             f32 SunIntensity, const Vec3& SunColor, u32 FrameIndex, f32 SkyIntensity,
                             const Mat44& View, bool UseAtmosphereSky,

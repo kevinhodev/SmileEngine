@@ -263,6 +263,7 @@ namespace Smile {
     }
 
     void FReSTIRGI::UpdatePerFrame(u32 _FrameSlot, const Mat44& _InvViewProj, const Vec3& _CameraPos,
+                                   const Vec3& TlasOrigin,
                                    u32 _Width, u32 _Height, const Vec3& _SunDir, f32 _SunIntensity,
                                    const Vec3& _SunColor, u32 _FrameIndex, f32 _SkyIntensity,
                                    const Mat44& _View, const Vec2& _JitterDeltaUv,
@@ -272,6 +273,7 @@ namespace Smile {
         CPU.InvViewProj     = _InvViewProj;
         CPU.View            = _View;
         CPU.CameraPos       = { _CameraPos.X, _CameraPos.Y, _CameraPos.Z, 1.0f };
+        CPU.TlasOrigin       = Vec4(TlasOrigin);
         CPU.ScreenParams    = { (f32)_Width, (f32)_Height, 1.0f / (f32)_Width, 1.0f / (f32)_Height };
         CPU.TraceScreenParams = { static_cast<f32>(Width), static_cast<f32>(Height),
                                   1.0f / static_cast<f32>(Width),

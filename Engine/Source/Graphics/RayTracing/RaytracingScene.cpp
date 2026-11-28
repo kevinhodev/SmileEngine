@@ -16,6 +16,7 @@
 #include "Smile/Core/HResultCheck.h"
 #include "Smile/Core/Logger.h"
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <cstring>
 #include <stdexcept>
@@ -26,6 +27,16 @@ using Microsoft::WRL::ComPtr;
 namespace Smile {
     namespace {
         constexpr u32 kInvalidSlot = 0xFFFFFFFFu;
+
+        Vec3 TlasOriginForCamera(const Vec3& CameraPosition, bool Stable) {
+            if (!Stable) return CameraPosition;
+            constexpr f64 CellSize = 64.0;
+            const auto Snap = [](f32 Position) {
+                return static_cast<f32>(std::floor((static_cast<f64>(Position) + CellSize * 0.5) / CellSize)
+                                        * CellSize);
+            };
+            return {Snap(CameraPosition.X), Snap(CameraPosition.Y), Snap(CameraPosition.Z)};
+        }
 
         UINT64 AlignAS(UINT64 _Value) {
             constexpr UINT64 A = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
@@ -659,7 +670,7 @@ namespace Smile {
 
             D3D12_RAYTRACING_INSTANCE_DESC Inst{};
 
-            // DXR recebe a instancia no espaco relativo a camera. O mundo autoral, bounds,
+            // DXR recebe a instancia no espaco relativo a origem publicada. O mundo autoral, bounds,
             // luzes, volumes e caches continuam absolutos; so a fronteira do RayQuery muda.
             // Subtrair antes da transposta e importante: a Smile guarda translacao em M[3].
             Mat44 Relative = R.Transform.Matrix();
@@ -824,6 +835,10 @@ namespace Smile {
         InstanceGeoDirty_ = kInvalidSlot;
     }
 
+    Vec3 FRaytracingScene::DesiredTlasOrigin(const Vec3& CameraPosition) const {
+        return TlasOriginForCamera(CameraPosition, CacheStreamingInstances_);
+    }
+
     bool FRaytracingScene::RecordTlasRebuild(ID3D12GraphicsCommandList4* _CL, FGpuProfiler& Profiler,
                                              const FScene& _Scene,
                                              const FGpuMaterialTable& _Materials,
@@ -896,8 +911,9 @@ namespace Smile {
     void FRaytracingScene::Build(FD3D12Device& _Device, FCommandQueue& _Queue,
                                  FTextureSRVHeap& _SRVHeap, const FScene& _Scene,
                                  const FGpuMaterialTable& _Materials,
-                                 const FGpuMeshTable& _Meshes, const Vec3& _TlasOrigin,
+                                 const FGpuMeshTable& _Meshes, const Vec3& CameraPosition,
                                  u32 MinimumCapacity, bool CacheStreamingInstances) {
+        const Vec3 Origin = TlasOriginForCamera(CameraPosition, CacheStreamingInstances);
         if (!_Device.RaytracingSupported() || !_Device.Device5())
             throw std::runtime_error("DXR Tier 1.2 obrigatorio para construir a cena OMM");
 
@@ -1170,7 +1186,7 @@ namespace Smile {
         const u32 Capacity = std::max(MinimumCapacity, SceneCapacityFor(SceneCount));
         std::vector<D3D12_RAYTRACING_INSTANCE_DESC> Instances;
         Instances.reserve(CacheStreamingInstances ? Capacity : SceneCount);
-        AppendInstances(_Scene, 0, CacheStreamingInstances ? Vec3{} : _TlasOrigin, Instances);
+        AppendInstances(_Scene, 0, CacheStreamingInstances ? Vec3{} : Origin, Instances);
         InstanceCount_ = static_cast<u32>(Instances.size());
 
         if (!Instances.empty()) {
@@ -1189,7 +1205,7 @@ namespace Smile {
                 InstanceMapped[s] = Upload.Mapped;
             }
             if (CacheStreamingInstances)
-                WriteInstanceUpload(0, _TlasOrigin, Instances);
+                WriteInstanceUpload(0, Origin, Instances);
             else
                 std::memcpy(InstanceMapped[0], Instances.data(), Instances.size() * sizeof(Instances.front()));
 
@@ -1261,7 +1277,7 @@ namespace Smile {
             CacheStreamingInstances_ = true;
         }
         Built = true;
-        TlasOrigin_ = _TlasOrigin;
+        TlasOrigin_ = Origin;
         const double BuildMB   = static_cast<double>(TotalBuild)   / (1024.0 * 1024.0);
         const double FinalMB   = static_cast<double>(Compact ? TotalCompact : TotalBuild) / (1024.0 * 1024.0);
         const double OmmMB     = static_cast<double>(TotalOmmArrayBytes) / (1024.0 * 1024.0);
