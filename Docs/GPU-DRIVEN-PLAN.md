@@ -2443,8 +2443,46 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > anterior reaproveita os descritores do slot compatível. O DXC confirma
 > os offsets da origem nas 15 permutações que a consomem.
 >
-> A promoção a padrão e o rollback seguem pendentes. Máscaras com OMM
-> seguem pelo caminho de carga e rebake existente.
+> Máscaras com OMM seguem pelo caminho de carga e rebake existente.
+
+> **2026-11-28 — A/B da visão principal e rollback em sessão.** O
+> `SmileShadowWorkloadBenchmark` compara o caminho clássico completo com
+> material e transform bindless, submissão indireta, culling GPU e fonte
+> espacial ligados em conjunto. Build Release limpo `d1f1e1c7`, RTX 3060 Ti,
+> 1300×730, 48 frames por braço, sequência clássico → GPU → clássico → GPU.
+> Os timestamps foram associados aos mesmos 768 frames usados nas métricas
+> de CPU. Bistro e Emerald usaram GI, reflexos, AO e CSM com submissão CPU.
+> As duas vistas da sintética de 1M mantiveram a iluminação simplificada e
+> o CSM desligado. ReSTIR DI ficou desligado nas quatro vistas.
+>
+> As 16 capturas da pose fixa passam na comparação com as repetições do
+> clássico. O maior erro médio foi 0,0121 em canais de 8 bits. Em todas as
+> vistas, o caminho espacial gravou draws indiretos sem canários, eliminou
+> a varredura CPU da visão principal e zerou a escrita e a reserva do
+> `ObjectCB` durante as amostras. Em 1M, a reserva clássica era de
+> 544.014.336 bytes. O primeiro frame após o rollback final restaurou os
+> draws diretos e o `ObjectCB` sem recarregar a cena.
+>
+> Medianas em ms nos dois pares clássico → GPU, na ordem de execução:
+>
+> - Bistro, bookmark 1. Parede 15,45 → 14,01 e 13,20 → 13,50.
+>   Fila GPU 15,70 → 14,05 e 13,24 → 13,49.
+> - Emerald, bookmark 1. Parede 15,41 → 15,56 e 14,35 → 14,71.
+>   Fila GPU 15,36 → 15,60 e 14,41 → 14,85.
+> - 1M, vista interna. Parede 293,14 → 168,23 e 290,70 → 164,58.
+>   Fila GPU 67,11 → 29,01 e 67,56 → 29,09.
+> - 1M, vista aberta. Parede 630,02 → 163,67 e 604,64 → 163,29.
+>   Fila GPU 101,20 → 100,30 e 84,16 → 100,54. O p95 GPU caiu nos
+>   dois pares, de 110,58 → 100,68 e 127,73 → 103,74.
+>
+> A vista aberta ganha no tempo total por eliminar submissão CPU, com
+> um único range espacial que ainda cobre 1M candidatos. O tempo da
+> fila GPU inclui TLAS e os outros passes do frame. A variação entre as
+> repetições clássicas da vista aberta e da Emerald pede atribuição por
+> passe antes da promoção geral. A comparação é de uma GPU e uma pose
+> por cena. O caminho espacial segue opt-in. Próxima medição, separar
+> culling, Z-prepass, G-buffer e TLAS, mantendo o restante fixo. CSVs,
+> manifestos e imagens em `build/phase8-promotion-clean/`.
 
 ### Catálogo de streaming v1
 

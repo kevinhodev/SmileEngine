@@ -163,9 +163,10 @@ namespace {
         Meta << SMILE_BUILD_COMMIT << '\n';
     }
     FFrameCapture::FResult Capture(Renderer& R,const std::filesystem::path& Dir,
-                                   const std::string& Label, bool NrdProbe) {
+                                   const std::string& Label, bool NrdProbe, u32 Warmup = 128,
+                                   const char* SceneLabel = "Phase7 representative shadow workload") {
         FCaptureRequest Q; Q.OutputDir=Dir.wstring(); Q.Label=Label;
-        Q.SceneName="Phase7 representative shadow workload"; Q.WarmupFrames=128;
+        Q.SceneName=SceneLabel; Q.WarmupFrames=Warmup;
         Q.Preset=ECapturePreset::Gameplay; Q.ResetHistory=true;
         Q.NrdIndirectDiagnostics=NrdProbe;
         Q.PinTimeOfDayHours=R.GetTimeOfDay().TimeHours;
@@ -183,6 +184,147 @@ namespace {
         }
         throw std::runtime_error("benchmark capture did not finish");
     }
+    void MeasureMainPromotion(Renderer& R, const std::filesystem::path& Dir,
+                              const Vec3& Base, float Pitch, float Yaw, bool Lighting) {
+        auto& S = R.Settings();
+        S.SetUseSunShadows(Lighting);
+        S.SetGpuIndirectSun(false);
+        S.SetGpuIndirectLocal(false);
+        S.SetUseGI(Lighting);
+        S.SetUseReSTIRGI(Lighting);
+        S.SetUseReflections(Lighting);
+        S.SetUseAO(Lighting);
+        S.SetRadianceCacheEnabled(Lighting);
+        S.SetRadianceCacheQuery(Lighting);
+        S.SetIndirectPrimary(Lighting ? EIndirectPrimary::ReSTIR_SHaRC : EIndirectPrimary::Off);
+        S.SetDenoiser(Lighting ? EDenoiser::NRD : EDenoiser::None);
+        S.SetFrustumCulling(true);
+        S.SetOcclusionCulling(true);
+        auto& TOD = R.GetTimeOfDay();
+        TOD.Enabled = true;
+        TOD.Running = false;
+        TOD.TimeHours = 16;
+        std::ofstream Csv(Dir / "main-promotion.csv");
+        Csv << "arm,step,cpu_frame,gpu_frame,x,y,z,wall_ms,frame_gpu_ms,tlas_gpu_ms,build_ms,cull_ms,submit_ms,"
+               "scanned,object_written,object_reserved,depth_direct,gbuffer_direct,depth_indirect,gbuffer_indirect,"
+               "gpu_commands,ranges\n" << std::setprecision(10);
+        std::ofstream Captures(Dir / "captures.csv");
+        Captures << "arm,png,manifest\n";
+
+        const auto Select = [&](bool Indirect) {
+            if (Indirect) {
+                S.SetBindlessMaterials(true);
+                S.SetBindlessTransforms(true);
+                S.SetGpuIndirectMainView(true);
+                S.SetGpuCulling(true);
+                S.SetSpatialMainView(true);
+            } else {
+                S.SetSpatialMainView(false);
+                S.SetGpuCulling(false);
+                S.SetGpuIndirectMainView(false);
+                S.SetBindlessMaterials(false); // recreate ObjectCB and return both bindless axes
+            }
+            Require(S.GetBindlessMaterials() == Indirect && S.GetBindlessTransforms() == Indirect &&
+                    S.GetGpuIndirectMainView() == Indirect && S.GetGpuCulling() == Indirect &&
+                    S.GetSpatialMainView() == Indirect,
+                    "main-view promotion or rollback was refused");
+        };
+        const auto Validate = [&](const FCpuFrameStats& C, bool Indirect) {
+            const auto& G = C.Pass(ESubmitPass::GBuffer);
+            const auto& Z = C.Pass(ESubmitPass::ZPrepassOpaque);
+            const auto& Mask = C.Pass(ESubmitPass::ZPrepassMasked);
+            Require(!C.GpuSunActive && !C.GpuLocalActive, "shadow submission changed");
+            Require(C.GpuIndirectMainViewActive == Indirect && C.SpatialMainViewActive == Indirect,
+                    "effective main-view path changed");
+            if (Indirect) {
+                Require(C.ObjectConstantBytes == 0 && C.ObjectConstantBytesReserved == 0 &&
+                        C.GpuIndirectCountersValid && C.GpuIndirectStatus == 1 &&
+                        C.GpuIndirectGpuReason == 0 && C.GpuIndirectLastReason == 0 &&
+                        C.GpuIndirectCommands > 0 && C.DrawListSceneScanned == 0 && G.IndirectCalls > 0 &&
+                        Z.IndirectCalls + Mask.IndirectCalls > 0, "candidate main view fell back or hit a canary");
+            } else {
+                Require(C.ObjectConstantBytes > 0 && C.ObjectConstantBytesReserved > 0 &&
+                        G.IndirectCalls + Z.IndirectCalls + Mask.IndirectCalls == 0 &&
+                        G.Draws > 0 && Z.Draws + Mask.Draws > 0,
+                        "classic main view did not restore draws and the ObjectCB");
+            }
+        };
+        struct FMainSample {
+            FCpuFrameStats Cpu;
+            Vec3 Position;
+            double WallMs;
+            u64 GpuSource = ~u64(0);
+            double GpuMs = 0;
+            double TlasMs = 0;
+        };
+        constexpr u32 SamplesPerArm = 48;
+        constexpr const char* Arms[]{"off_a","on_a","off_b","on_b"};
+        for (u32 Arm = 0; Arm < std::size(Arms); ++Arm) {
+            const bool Indirect = (Arm & 1u) != 0;
+            Select(Indirect);
+            R.SetCameraPose(Base, Pitch, Yaw);
+            for (u32 I = 0; I < (Lighting ? 128u : 24u); ++I) Frame(R);
+            std::vector<FMainSample> Samples;
+            Samples.reserve(SamplesPerArm);
+            const auto Collect = [&] {
+                const auto& Profiler = R.GetGpuProfiler();
+                for (auto& Sample : Samples) {
+                    if (Sample.Cpu.SourceFrameIndex != Profiler.ResultsFrameIndex() || Sample.GpuMs > 0) continue;
+                    Sample.GpuSource = Profiler.ResultsFrameIndex();
+                    for (const auto& Scope : Profiler.Results()) {
+                        const std::string_view Name = Scope.Name;
+                        if (Name == "Frame (GPU)") Sample.GpuMs = Scope.RawMilliseconds;
+                        if (Name == FRaytracingScene::kTlasBuildGpuScope) Sample.TlasMs = Scope.RawMilliseconds;
+                    }
+                    Require(Sample.GpuMs > 0 && Sample.TlasMs <= Sample.GpuMs, "invalid matched GPU timing");
+                    break;
+                }
+            };
+            for (u32 Step = 0; Step < SamplesPerArm; ++Step) {
+                const float T = static_cast<float>(Step) / 60.0f;
+                R.SetCameraPose(Base + Vec3{T, 0, 0}, Pitch, Yaw + T * 3.0f, false);
+                const auto Start = std::chrono::steady_clock::now();
+                Frame(R);
+                const double Ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - Start).count();
+                Validate(R.CpuStats(), Indirect);
+                Samples.push_back({R.CpuStats(), R.GetCameraPos(), Ms});
+                Collect();
+            }
+            for (u32 I = 0; I < 8 && Samples.back().GpuMs == 0; ++I) {
+                Frame(R);
+                Collect();
+            }
+            for (u32 Step = 0; Step < Samples.size(); ++Step) {
+                const auto& Sample = Samples[Step];
+                const auto& C = Sample.Cpu;
+                const auto& G = C.Pass(ESubmitPass::GBuffer);
+                const auto& Z = C.Pass(ESubmitPass::ZPrepassOpaque);
+                const auto& Mask = C.Pass(ESubmitPass::ZPrepassMasked);
+                Require(Sample.GpuMs > 0 && Sample.GpuMs < 1000 && Sample.WallMs < 1000,
+                        "missing or interrupted benchmark sample");
+                Csv << Arms[Arm] << ',' << Step << ',' << C.SourceFrameIndex << ',' << Sample.GpuSource << ','
+                    << Sample.Position.X << ',' << Sample.Position.Y << ',' << Sample.Position.Z << ','
+                    << Sample.WallMs << ',' << Sample.GpuMs << ',' << Sample.TlasMs << ',' << C.BuildDrawListsMs << ','
+                    << C.CullSortMs << ',' << C.SubmitMs << ',' << C.DrawListSceneScanned << ','
+                    << C.ObjectConstantBytes << ',' << C.ObjectConstantBytesReserved << ',' << Z.Draws + Mask.Draws << ','
+                    << G.Draws << ',' << Z.IndirectCalls + Mask.IndirectCalls << ',' << G.IndirectCalls << ','
+                    << (Indirect ? C.GpuIndirectCommands : 0u) << ',' << C.SpatialMainViewRanges << '\n';
+            }
+            Csv.flush();
+            R.SetCameraPose(Base, Pitch, Yaw);
+            const auto Cap = Capture(R, Dir, Arms[Arm], false, Lighting ? 128u : 16u, "Phase8 main-view promotion");
+            Captures << Arms[Arm] << ',' << std::filesystem::path(Cap.PngPath).generic_string() << ','
+                     << std::filesystem::path(Cap.ManifestPath).generic_string() << '\n';
+            Captures.flush();
+            std::cout << "main promotion/" << Arms[Arm] << ": " << Samples.size() << " matched frames\n" << std::flush;
+        }
+        Select(false);
+        Frame(R);
+        Validate(R.CpuStats(), false); // the very first frame after returning to the classic path
+        Require(static_cast<bool>(Csv) && static_cast<bool>(Captures), "failed to write main-view measurements");
+        std::ofstream(Dir / "main-promotion-build.txt") << SMILE_BUILD_COMMIT << '\n';
+    }
 }
 int wmain(int Argc,wchar_t** Argv) try {
     Require(Argc==8 || (Argc==9 && (std::wstring_view(Argv[8])==L"--smoke" ||
@@ -190,8 +332,10 @@ int wmain(int Argc,wchar_t** Argv) try {
         std::wstring_view(Argv[8])==L"--cpu-control-no-ddgi" || std::wstring_view(Argv[8])==L"--cpu-control-no-nrd" ||
         std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe" ||
         std::wstring_view(Argv[8])==L"--spatial-main" ||
-        std::wstring_view(Argv[8])==L"--draw-list-cache")),
-        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd|--cpu-control-nrd-probe|--spatial-main|--draw-list-cache]");
+        std::wstring_view(Argv[8])==L"--draw-list-cache" ||
+        std::wstring_view(Argv[8])==L"--main-promotion" ||
+        std::wstring_view(Argv[8])==L"--main-promotion-isolated")),
+        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd|--cpu-control-nrd-probe|--spatial-main|--draw-list-cache|--main-promotion|--main-promotion-isolated]");
     const bool Smoke=Argc==9 && std::wstring_view(Argv[8])==L"--smoke";
     const bool NrdProbe=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe";
     const bool NoNrd=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-nrd";
@@ -216,13 +360,19 @@ int wmain(int Argc,wchar_t** Argv) try {
     S.SetUseReSTIRDI(false); S.SetUseClouds(false); S.SetUseVolumetricFog(false);
     S.SetUseWater(false); S.SetRainAmount(0);
     R.SetCameraPose(Base,Pitch,Yaw);
+    const auto Mode = Argc == 9 ? std::wstring_view(Argv[8]) : std::wstring_view{};
+    if (Mode == L"--main-promotion" || Mode == L"--main-promotion-isolated") {
+        MeasureMainPromotion(R, Dir, Base, Pitch, Yaw, Mode == L"--main-promotion");
+        R.Shutdown();
+        ShutdownLogger();
+        return 0;
+    }
     S.SetBindlessMaterials(true); S.SetBindlessTransforms(true);
     S.SetGpuIndirectMainView(true); S.SetGpuCulling(true); S.SetGpuIndirectLocal(true);
     S.SetGpuShadowSourceSharing(false); // isolate CSM submission from Local source availability
     S.SetUseSunShadows(true);
     Require(S.GetBindlessTransforms() && S.GetGpuIndirectMainView() && S.GetGpuCulling(),
         "benchmark needs bindless and GPU culling support");
-    const auto Mode = Argc == 9 ? std::wstring_view(Argv[8]) : std::wstring_view{};
     if (Mode == L"--spatial-main" || Mode == L"--draw-list-cache") {
         MeasureSpatialMain(R, Dir, Base, Pitch, Yaw, Mode == L"--draw-list-cache");
         R.Shutdown();
