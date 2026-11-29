@@ -2601,6 +2601,29 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > para escolher o subconjunto. O protótipo segue opt-in. Dados, logs e
 > comparações em `build/phase8-temporal-depth/`.
 
+> **2026-11-29 — repetição do A/B temporal.** Release `4780a0e7`, mesma
+> árvore do commit local `9454201d`, RTX 3060 Ti, 1300×730. Foram 384 frames
+> pareados, oito capturas com paridade aprovada e 56 sondagens sem editor
+> ou compilador concorrente detectado.
+>
+> Na Emerald, o primeiro depth voltou a cair de **8,80 M para 4,06 M**
+> triângulos. A recuperação custou **0,12 ms**, e o subtotal de visão
+> principal caiu **2,83/0,86 ms** nas medianas das diferenças pareadas.
+> As repetições de referência oscilaram, e o p95 do frame GPU melhorou em
+> um par e piorou no outro.
+>
+> Em 1M aberto, o depth inicial economizou **2,63/2,59 ms** e caiu de
+> **284,00 M para 269,92 M** triângulos. A recuperação custou
+> **2,05 ms** nos dois braços, sendo **0,63 ms** para gerar o stream
+> e **1,42 ms** para desenhá-lo. O G-buffer acrescentou **0,26/0,28 ms**.
+> O saldo de visão principal ficou em **−0,21/−0,04 ms**, com p95 do
+> frame GPU em **105,51 → 104,40** e **104,12 → 104,37 ms**.
+>
+> O experimento segue opt-in. O próximo alvo é reduzir o trabalho de
+> geração da recuperação, que percorre a entrada inteira, e medir a
+> quantidade de triângulos recuperados separadamente do primeiro depth.
+> CSVs, manifestos e comparação em `build/phase8-temporal-depth-clean/`.
+
 ### Catálogo de streaming v1
 
 Coloque um arquivo UTF-8 <cena>.stream ao lado do par .sscene/.smesh
