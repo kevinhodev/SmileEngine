@@ -1,6 +1,7 @@
 #pragma once
 
 #include <d3d12.h>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -18,6 +19,10 @@ namespace Smile {
 
         void Initialize(ID3D12Device* Device, ID3D12CommandQueue* Queue, u32 FramesInFlight);
         bool IsInitialized() const { return QueryHeap != nullptr; }
+
+        // Opt-in before rendering. The scope must occur at most once per frame on a direct queue.
+        void EnablePipelineStatistics(ID3D12Device* Device, const char* ScopeName);
+        const auto& PipelineStatistics() const { return LastPipelineStatistics; }
 
         // Ordem por frame: BeginFrame (le o slot antigo) -> Begin/End dos passes -> Resolve
         // (ultima coisa antes do Close). Nomes DEVEM ser literais/estaveis (guarda o ponteiro).
@@ -51,11 +56,18 @@ namespace Smile {
             u32 BeginQuery = 0;
             u32 EndQuery   = 0;
             u32 Depth      = 0;
+            bool CountPipeline = false;
         };
 
         ComPtr<ID3D12QueryHeap> QueryHeap;
         ComPtr<ID3D12Resource>  Readback;
         const u64* ReadbackMapped = nullptr; // mapeado persistente (heap READBACK)
+        ComPtr<ID3D12QueryHeap> PipelineQueryHeap;
+        ComPtr<ID3D12Resource> PipelineReadback;
+        const D3D12_QUERY_DATA_PIPELINE_STATISTICS* PipelineMapped = nullptr;
+        std::string PipelineScopeName;
+        bool ResolvePipeline = false;
+        std::optional<D3D12_QUERY_DATA_PIPELINE_STATISTICS> LastPipelineStatistics;
 
         u64 TimestampFrequency = 0;
         u32 FramesInFlight_    = 2;

@@ -60,6 +60,29 @@ int main() try {
     Require(P.Results()[0].Depth==0&&P.Results()[1].Depth==1,"overflow changed recorded hierarchy");
     {FGpuScope S(P,List.Get(),"next frame");}P.Resolve(List.Get());Submit(2);
     P.BeginFrame(0,43);Require(P.ResultsFrameIndex()==42&&P.Results().size()==1&&P.Results()[0].Depth==0,"overflow leaked into the next frame");
+    Require(!P.PipelineStatistics(), "disabled pipeline statistics appeared in the timestamp results");
+
+    P.EnablePipelineStatistics(Device.Get(), "counted");
+    Hr(Alloc->Reset());
+    Hr(List->Reset(Alloc.Get(), nullptr));
+    P.BeginFrame(1, 44);
+    // A recorded empty scope publishes zero primitives. A frame with no such scope
+    // publishes no result. Keep the two in different slots to exercise fence provenance.
+    { FGpuScope Scope(P, List.Get(), "counted"); }
+    P.Resolve(List.Get());
+    Submit(3);
+    Hr(Alloc->Reset());
+    Hr(List->Reset(Alloc.Get(), nullptr));
+    P.BeginFrame(0, 45);
+    { FGpuScope Scope(P, List.Get(), "unrelated"); }
+    P.Resolve(List.Get());
+    Submit(4);
+    P.BeginFrame(1, 46);
+    Require(P.ResultsFrameIndex() == 44 && P.PipelineStatistics() &&
+            P.PipelineStatistics()->IAPrimitives == 0, "recorded pipeline scope did not publish its zero count");
+    P.BeginFrame(0, 47);
+    Require(P.ResultsFrameIndex() == 45 && !P.PipelineStatistics(), "pipeline counters leaked into an unmeasured frame");
+
     for(UINT64 I=0;I<Info->GetNumStoredMessages();++I){
         SIZE_T N=0;Hr(Info->GetMessage(I,nullptr,&N));std::vector<u8> B(N);auto* M=reinterpret_cast<D3D12_MESSAGE*>(B.data());Hr(Info->GetMessage(I,M,&N));
         if(M->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)throw std::runtime_error(M->pDescription);

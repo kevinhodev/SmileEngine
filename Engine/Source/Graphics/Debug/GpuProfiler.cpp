@@ -40,6 +40,25 @@ namespace Smile {
                 std::to_string(kMaxScopes) + " escopos/frame)");
     }
 
+    void FGpuProfiler::EnablePipelineStatistics(ID3D12Device* _Device, const char* _ScopeName) {
+        if (PipelineQueryHeap) return;
+
+        D3D12_QUERY_HEAP_DESC Desc{};
+        Desc.Type = D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS;
+        Desc.Count = FramesInFlight_;
+        ComPtr<ID3D12QueryHeap> Heap;
+        SMILE_HR(_Device->CreateQueryHeap(&Desc, IID_PPV_ARGS(&Heap)));
+        const auto Bytes = FramesInFlight_ * sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS);
+        auto Buffer = GpuResources::CreateReadbackBuffer(_Device, Bytes);
+        PipelineScopeName = _ScopeName;
+        void* Ptr = nullptr;
+        const D3D12_RANGE Range{0, Bytes};
+        SMILE_HR(Buffer->Map(0, &Range, &Ptr));
+        PipelineMapped = static_cast<const D3D12_QUERY_DATA_PIPELINE_STATISTICS*>(Ptr);
+        PipelineReadback = std::move(Buffer);
+        PipelineQueryHeap = std::move(Heap);
+    }
+
     void FGpuProfiler::BeginFrame(u32 _FrameSlot, u64 _SourceFrameIndex) {
         if (!IsInitialized()) return;
         FrameSlot_ = _FrameSlot;
@@ -54,9 +73,11 @@ namespace Smile {
 
             LastResults.clear();
             LastResults.reserve(Old.size());
+            LastPipelineStatistics.reset();
             // Identidade do frame que GRAVOU este slot, nao a do frame corrente.
             LastResultsFrameIndex = PendingFrameIndex[FrameSlot_];
             for (const FScopeRec& S : Old) {
+                if (S.CountPipeline) LastPipelineStatistics = PipelineMapped[FrameSlot_];
                 const u64 T0 = Base[S.BeginQuery];
                 const u64 T1 = Base[S.EndQuery];
                 const f64 Ms = (T1 > T0) ? static_cast<f64>(T1 - T0) * TicksToMs : 0.0;
@@ -71,6 +92,7 @@ namespace Smile {
         OpenStack.clear();
         NextQuery = 0;
         DroppedScopeDepth = 0;
+        ResolvePipeline = false;
         // Registrado ANTES de gravar: o Resolve copia CurrentScopes para o slot, e este indice
         // e o do frame que esta comecando agora a preencher esse mesmo slot.
         PendingFrameIndex[FrameSlot_] = _SourceFrameIndex;
@@ -89,6 +111,9 @@ namespace Smile {
         Rec.BeginQuery = NextQuery++;
         Rec.EndQuery   = NextQuery++; // reservado ja; o End so grava
         Rec.Depth      = static_cast<u32>(OpenStack.size());
+        Rec.CountPipeline = PipelineQueryHeap && _Name == PipelineScopeName;
+        if (Rec.CountPipeline)
+            _List->BeginQuery(PipelineQueryHeap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, FrameSlot_);
         _List->EndQuery(QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
                         FrameSlot_ * QueriesPerFrame + Rec.BeginQuery);
         OpenStack.push_back(static_cast<u32>(CurrentScopes.size()));
@@ -106,6 +131,10 @@ namespace Smile {
         OpenStack.pop_back();
         _List->EndQuery(QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
                         FrameSlot_ * QueriesPerFrame + Rec.EndQuery);
+        if (Rec.CountPipeline) {
+            _List->EndQuery(PipelineQueryHeap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, FrameSlot_);
+            ResolvePipeline = true;
+        }
     }
 
     void FGpuProfiler::Resolve(ID3D12GraphicsCommandList* _List) {
@@ -116,6 +145,10 @@ namespace Smile {
                 FrameSlot_ * QueriesPerFrame, NextQuery, Readback.Get(),
                 static_cast<UINT64>(FrameSlot_) * QueriesPerFrame * sizeof(u64));
         }
+        if (ResolvePipeline)
+            _List->ResolveQueryData(PipelineQueryHeap.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS,
+                                    FrameSlot_, 1, PipelineReadback.Get(),
+                                    static_cast<u64>(FrameSlot_) * sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS));
         PendingScopes[FrameSlot_] = CurrentScopes;
     }
 }

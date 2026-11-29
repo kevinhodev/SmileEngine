@@ -622,6 +622,7 @@ namespace Smile {
         }
 
         const FGpuProfiler& GetGpuProfiler() const;
+        void EnableDepthPipelineStatistics();
 
         // Passes medidos na fila de COMPUTE assincrona (frequencia/readback proprios).
         // Vazio quando o DDGI rodou na fila direta (async off/relocation) — a UI nao

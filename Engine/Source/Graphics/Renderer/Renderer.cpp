@@ -57,6 +57,10 @@ namespace Smile {
         return Backend->DirectProfiler;
     }
 
+    void Renderer::EnableDepthPipelineStatistics() {
+        Backend->DirectProfiler.EnablePipelineStatistics(Backend->Device.Native(), "Z-prepass");
+    }
+
     std::vector<FGpuProfiler::FScopeResult> Renderer::GetAsyncComputeTimings() const {
         if (!AsyncGIRanLastFrame) return {};
         return Backend->ComputeProfiler.Results();

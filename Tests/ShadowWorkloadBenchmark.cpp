@@ -186,7 +186,8 @@ namespace {
         throw std::runtime_error("benchmark capture did not finish");
     }
     void MeasureMainPromotion(Renderer& R, const std::filesystem::path& Dir,
-                              const Vec3& Base, float Pitch, float Yaw, bool Lighting, bool Attribution) {
+                              const Vec3& Base, float Pitch, float Yaw, bool Lighting, bool Attribution,
+                              bool DepthWork) {
         auto& S = R.Settings();
         S.SetUseSunShadows(Lighting);
         S.SetGpuIndirectSun(false);
@@ -201,6 +202,7 @@ namespace {
         S.SetDenoiser(Lighting ? EDenoiser::NRD : EDenoiser::None);
         S.SetFrustumCulling(true);
         S.SetOcclusionCulling(true);
+        if (DepthWork) R.EnableDepthPipelineStatistics();
         auto& TOD = R.GetTimeOfDay();
         TOD.Enabled = true;
         TOD.Running = false;
@@ -210,11 +212,12 @@ namespace {
                "scanned,object_written,object_reserved,depth_direct,gbuffer_direct,depth_indirect,gbuffer_indirect,"
                "gpu_commands,ranges,stream_depth_gpu_ms,late_cull_gpu_ms,hzb_gpu_ms,zprepass_gpu_ms,"
                "gbuffer_gpu_ms,tlas_built,lighting_gpu_ms,gi_gpu_ms,reflections_gpu_ms,nrd_gpu_ms,"
-               "csm_gpu_ms,ddgi_wait_gpu_ms\n" << std::setprecision(10);
+               "csm_gpu_ms,ddgi_wait_gpu_ms,depth_ia_primitives,depth_ia_vertices,depth_vs_invocations,"
+               "depth_ps_invocations,depth_clip_invocations,depth_clip_primitives\n" << std::setprecision(10);
         std::ofstream Captures(Dir / "captures.csv");
         Captures << "arm,png,manifest\n";
 
-        enum class EMainPath { Classic, BindlessDirect, Flat, Spatial };
+        enum class EMainPath { Classic, BindlessDirect, BindlessFrustum, Flat, Spatial };
         const auto Select = [&](EMainPath Path) {
             const bool Bindless = Path != EMainPath::Classic;
             const bool Indirect = Path == EMainPath::Flat || Path == EMainPath::Spatial;
@@ -226,10 +229,12 @@ namespace {
             S.SetGpuIndirectMainView(Indirect);
             S.SetGpuCulling(Indirect);
             S.SetSpatialMainView(Spatial);
+            const bool Occlusion = Path != EMainPath::BindlessFrustum;
+            S.SetOcclusionCulling(Occlusion);
             if (!Bindless) S.SetBindlessMaterials(false);
             Require(S.GetBindlessMaterials() == Bindless && S.GetBindlessTransforms() == Bindless &&
                     S.GetGpuIndirectMainView() == Indirect && S.GetGpuCulling() == Indirect &&
-                    S.GetSpatialMainView() == Spatial,
+                    S.GetSpatialMainView() == Spatial && S.GetOcclusionCulling() == Occlusion,
                     "main-view promotion or rollback was refused");
         };
         const auto Validate = [&](const FCpuFrameStats& C, EMainPath Path) {
@@ -272,6 +277,7 @@ namespace {
             float Yaw;
             u64 GpuSource = ~u64(0);
             std::array<double, TimingCount> Gpu;
+            D3D12_QUERY_DATA_PIPELINE_STATISTICS Depth{};
         };
         constexpr u32 SamplesPerArm = 48;
         struct FArm { const char* Name; EMainPath Path; };
@@ -284,8 +290,15 @@ namespace {
             {"off_a", Classic}, {"bindless_a", BindlessDirect}, {"flat_a", Flat}, {"on_a", Spatial},
             {"on_b", Spatial}, {"flat_b", Flat}, {"bindless_b", BindlessDirect}, {"off_b", Classic}
         };
-        const std::span<const FArm> Arms = Attribution ? std::span<const FArm>(AttributionArms) :
-                                                       std::span<const FArm>(PromotionArms);
+        // The prepass in Spatial uses frustum before writing depth. Frustum-only direct
+        // gives the same shaders and an independent control for the geometry it receives.
+        constexpr FArm DepthArms[]{
+            {"bindless_a", BindlessDirect}, {"frustum_a", BindlessFrustum}, {"on_a", Spatial},
+            {"on_b", Spatial}, {"frustum_b", BindlessFrustum}, {"bindless_b", BindlessDirect}
+        };
+        std::span<const FArm> Arms = PromotionArms;
+        if (Attribution) Arms = AttributionArms;
+        if (DepthWork) Arms = DepthArms;
         for (const FArm& Arm : Arms) {
             const bool Indirect = Arm.Path == Flat || Arm.Path == Spatial;
             Select(Arm.Path);
@@ -308,10 +321,17 @@ namespace {
                         Duration = Scope.RawMilliseconds;
                     }
                     const auto& Gpu = Sample.Gpu;
+                    const bool Occlusion = Arm.Path != BindlessFrustum;
                     Require(Gpu[FrameGpu] > 0 && Gpu[Tlas] <= Gpu[FrameGpu] &&
-                            Gpu[Hzb] >= 0 && Gpu[ZPrepass] >= 0 && Gpu[GBuffer] >= 0 &&
+                            (Gpu[Hzb] >= 0) == Occlusion && Gpu[ZPrepass] >= 0 && Gpu[GBuffer] >= 0 &&
                             (Gpu[StreamDepth] >= 0) == Indirect && (Gpu[LateCull] >= 0) == Indirect,
                             "missing or unexpected main-view GPU timing scope");
+                    if (DepthWork) {
+                        const auto& Stats = Profiler.PipelineStatistics();
+                        Require(Stats && Stats->IAPrimitives > 0 && Stats->IAVertices > 0 &&
+                                Stats->VSInvocations > 0, "missing Z-prepass primitive counts for timed frame");
+                        Sample.Depth = *Stats;
+                    }
                     break;
                 }
             };
@@ -341,6 +361,7 @@ namespace {
                         Sample.Gpu[FrameGpu] < 1000 && Sample.WallMs < 1000,
                         "missing or interrupted benchmark sample");
                 const auto Ms = [&](ETiming Scope) { return std::max(0.0, Sample.Gpu[Scope]); };
+                const auto& Depth = Sample.Depth;
                 Csv << Arm.Name << ',' << Step << ',' << C.SourceFrameIndex << ',' << Sample.GpuSource << ','
                     << Sample.Position.X << ',' << Sample.Position.Y << ',' << Sample.Position.Z << ','
                     << Pitch << ',' << Sample.Yaw << ',' << Sample.WallMs << ',' << Ms(FrameGpu) << ','
@@ -351,7 +372,9 @@ namespace {
                     << (Indirect ? C.GpuIndirectCommands : 0u) << ',' << C.SpatialMainViewRanges << ','
                     << Ms(StreamDepth) << ',' << Ms(LateCull) << ',' << Ms(Hzb) << ',' << Ms(ZPrepass) << ','
                     << Ms(GBuffer) << ',' << (Sample.Gpu[Tlas] >= 0) << ',' << Ms(LightingPass) << ','
-                    << Ms(Gi) << ',' << Ms(Reflections) << ',' << Ms(Nrd) << ',' << Ms(Csm) << ',' << Ms(DdgiWait) << '\n';
+                    << Ms(Gi) << ',' << Ms(Reflections) << ',' << Ms(Nrd) << ',' << Ms(Csm) << ',' << Ms(DdgiWait) << ','
+                    << Depth.IAPrimitives << ',' << Depth.IAVertices << ',' << Depth.VSInvocations << ','
+                    << Depth.PSInvocations << ',' << Depth.CInvocations << ',' << Depth.CPrimitives << '\n';
             }
             Csv.flush();
             R.SetCameraPose(Base, Pitch, Yaw);
@@ -378,8 +401,10 @@ int wmain(int Argc,wchar_t** Argv) try {
         std::wstring_view(Argv[8])==L"--main-promotion" ||
         std::wstring_view(Argv[8])==L"--main-promotion-isolated" ||
         std::wstring_view(Argv[8])==L"--main-attribution" ||
-        std::wstring_view(Argv[8])==L"--main-attribution-isolated")),
-        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd|--cpu-control-nrd-probe|--spatial-main|--draw-list-cache|--main-promotion|--main-promotion-isolated|--main-attribution|--main-attribution-isolated]");
+        std::wstring_view(Argv[8])==L"--main-attribution-isolated" ||
+        std::wstring_view(Argv[8])==L"--main-depth-work" ||
+        std::wstring_view(Argv[8])==L"--main-depth-work-isolated")),
+        "usage: SmileShadowWorkloadBenchmark <scene> <out> <x> <y> <z> <pitch> <yaw> [--smoke|--cpu-control|--cpu-control-no-cache|--cpu-control-no-ddgi|--cpu-control-no-nrd|--cpu-control-nrd-probe|--spatial-main|--draw-list-cache|--main-promotion|--main-promotion-isolated|--main-attribution|--main-attribution-isolated|--main-depth-work|--main-depth-work-isolated]");
     const bool Smoke=Argc==9 && std::wstring_view(Argv[8])==L"--smoke";
     const bool NrdProbe=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-nrd-probe";
     const bool NoNrd=Argc==9 && std::wstring_view(Argv[8])==L"--cpu-control-no-nrd";
@@ -406,9 +431,11 @@ int wmain(int Argc,wchar_t** Argv) try {
     R.SetCameraPose(Base,Pitch,Yaw);
     const auto Mode = Argc == 9 ? std::wstring_view(Argv[8]) : std::wstring_view{};
     const bool Attribution = Mode == L"--main-attribution" || Mode == L"--main-attribution-isolated";
-    if (Attribution || Mode == L"--main-promotion" || Mode == L"--main-promotion-isolated") {
-        const bool Lighting = Mode == L"--main-promotion" || Mode == L"--main-attribution";
-        MeasureMainPromotion(R, Dir, Base, Pitch, Yaw, Lighting, Attribution);
+    const bool DepthWork = Mode == L"--main-depth-work" || Mode == L"--main-depth-work-isolated";
+    if (DepthWork || Attribution || Mode == L"--main-promotion" || Mode == L"--main-promotion-isolated") {
+        const bool Lighting = Mode == L"--main-promotion" || Mode == L"--main-attribution" ||
+                              Mode == L"--main-depth-work";
+        MeasureMainPromotion(R, Dir, Base, Pitch, Yaw, Lighting, Attribution, DepthWork);
         R.Shutdown();
         ShutdownLogger();
         return 0;

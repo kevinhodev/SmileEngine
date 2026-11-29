@@ -2525,6 +2525,40 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > As duas rodadas e o diagnóstico estão em
 > `build/phase8-main-attribution/`.
 
+> **2026-11-28 — primitivas no Z-prepass.** O modo `--main-depth-work`
+> compara três caminhos com o mesmo material e transform bindless:
+> draw direto com HiZ anterior, draw direto com frustum apenas e
+> indireto espacial com frustum no depth e HiZ depois. A segunda
+> rodada inverte a ordem. A sonda D3D12 conta primitivas de entrada
+> (IA), invocações VS/PS e primitivas depois de clipping no escopo do
+> Z-prepass. Os contadores e timestamps vêm do mesmo slot e frame, lidos
+> depois da fence já esperada pelo renderer. A sonda é opt-in.
+> Build Release `a026fb70`, RTX 3060 Ti, 1300×730.
+>
+> **Emerald.** Com HiZ anterior, a mediana foi de **3,96 M** triângulos.
+> Com frustum apenas, tanto o direto quanto o indireto receberam
+> **8,80 M**. A maior diferença entre essas duas entradas foi de 0,018%
+> por passo. O custo adicional do indireto em relação ao direto com HiZ
+> foi de **+0,47/+0,84 ms**, na mediana das diferenças por passo. Quando
+> os dois braços receberam praticamente a mesma geometria, a diferença
+> ficou em **−0,056/−0,066 ms**. O controle reproduziu o aumento de trabalho
+> sem passar por `ExecuteIndirect`. Esse é o efeito dominante na Emerald.
+>
+> **1M, vista aberta.** A mediana de entrada passou de **210,40 M para
+> 284,00 M** triângulos (+35%). Direto só com frustum e indireto tiveram
+> exatamente 284 M em todos os 96 passos pareados. Tirar o HiZ do direto
+> acrescentou **10,16/11,80 ms** no Z-prepass. Com a mesma contagem, o
+> indireto ainda acrescentou **3,16/2,71 ms**. Esse resíduo pode incluir
+> ordem de draw e custo do caminho indireto. A contagem de primitivas
+> sozinha não separa os dois. O tempo de parede do direto com HiZ ficou
+> em 540/561 ms e no indireto em 164/164 ms.
+>
+> Foram 576 frames pareados, sem build ou renderer concorrente detectado
+> nas 93 sondagens. As 12 capturas compõem o A/B visual aprovado.
+> `Smile.GpuProfiler` em WARP valida zero primitiva num escopo vazio
+> e ausência de resultado para um frame sem o escopo. CSVs, manifestos
+> e análise em `build/phase8-depth-work/`.
+
 ### Catálogo de streaming v1
 
 Coloque um arquivo UTF-8 <cena>.stream ao lado do par .sscene/.smesh
