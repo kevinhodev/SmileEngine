@@ -62,6 +62,9 @@ namespace Smile {
         constexpr FPasso kCompact  { 34u, 1u, 35u, 2u };
         constexpr FPasso kPrepareCompact { 37u, 2u, 39u, 3u };
         constexpr u32 kDescriptorsPerSlot = 42u;
+        // Main view has no compact-shadow dispatch. Use its unused descriptor slots.
+        constexpr FPasso kTemporalDepth { 34u, 3u, 37u, 2u };
+        static_assert(kTemporalDepth.Uav + kTemporalDepth.NumUav <= kDescriptorsPerSlot);
         constexpr FPasso kSunCull { 42u, 4u, 46u, 1u };
         constexpr FPasso kSunMaskCompact { 47u, 2u, 49u, 2u };
         constexpr FPasso kSunMask { 51u, 3u, 54u, 1u };
@@ -122,6 +125,13 @@ namespace Smile {
                       offsetof(FCullConstants, Width) == 80 && offsetof(FCullConstants, Planes) == 96 &&
                       offsetof(FCullConstants, Shadow) == 192 && offsetof(FCullConstants, MinCasterExtent) == 208 &&
                       offsetof(FCullConstants, LightSphere) == 224);
+        struct FTemporalDepthConstants {
+            Mat44 ViewProjection;
+            u32 Outputs, BoundsCapacity, Phase, Occlusion;
+            f32 Width, Height, Mips, Bias;
+        };
+        static_assert(sizeof(FTemporalDepthConstants) == 96 &&
+                      offsetof(FTemporalDepthConstants, Width) == 80);
 
         constexpr u64 kStatusBytes   = 2u * sizeof(u32);
         constexpr u64 kExpandBytes   = GpuExpandCounterCount * sizeof(u32);
@@ -178,6 +188,9 @@ namespace Smile {
         ExpandPipeline_.Initialize(_Device, "ExpandInstanceRanges.cs_6_0.cso", kExpand.NumSrv,
                                    kExpand.NumUav);
         CullPipeline_.Initialize(_Device, "CullCandidates.cs_6_0.cso", kCull.NumSrv, kCull.NumUav);
+        if (_Resources == EResources::MainView && _PassCapacity >= 3)
+            TemporalDepthPipeline_.Initialize(_Device, "TemporalDepthCandidates.cs_6_0.cso",
+                                              kTemporalDepth.NumSrv, kTemporalDepth.NumUav);
         ClassifyPipeline_.Initialize(_Device, "ClassifyCandidates.cs_6_0.cso", kClassify.NumSrv,
                                      kClassify.NumUav);
         ScatterPipeline_.Initialize(_Device, "ScatterIndirectArgs.cs_6_0.cso", kScatter.NumSrv,
@@ -403,11 +416,39 @@ namespace Smile {
         Built_                  = true;
     }
 
+    bool FGpuIndirectMainView::EnsureTemporalDepth(FTextureSRVHeap& _SRVHeap) noexcept {
+        if (TemporalDepthPartition_) return true;
+        if (!Built_ || Resources_ != EResources::MainView || PassCapacity_ < 3 ||
+            TemporalDepthAllocationFailed_) return false;
+
+        constexpr u32 Stride = 2u * sizeof(u32);
+        try {
+            TemporalDepthPartition_ = GpuResources::CreateBuffer(Device_.Get(),
+                static_cast<u64>(SlotCapacity_) * Stride, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COMMON, EVramCategory::Misc, "GpuMainViewTemporalDepthPartition");
+        } catch (...) {
+            TemporalDepthAllocationFailed_ = true;
+            return false;
+        }
+        // These descriptor ranges have never been used by submitted lists. Baseline culling
+        // and shadow owners have separate ranges. The scene-drain contract owns release.
+        const auto SlotsUav = GpuResources::UavStructuredBuffer(SlotCapacity_, sizeof(u32));
+        const auto PartitionUav = GpuResources::UavStructuredBuffer(SlotCapacity_, Stride);
+        for (u32 Bank = 0; Bank < kFrameSlots * PassCapacity_; ++Bank) {
+            const u32 Base = DescriptorBase_[Bank] + kTemporalDepth.Uav;
+            Device_->CreateUnorderedAccessView(ExpandedSlots_.Get(), nullptr, &SlotsUav, _SRVHeap.CpuHandle(Base));
+            Device_->CreateUnorderedAccessView(TemporalDepthPartition_.Get(), nullptr, &PartitionUav,
+                _SRVHeap.CpuHandle(Base + 1u));
+        }
+        return true;
+    }
+
     void FGpuIndirectMainView::Release(FTextureSRVHeap& _SRVHeap) noexcept {
         Built_        = false;
         Prepared_     = false;
         PreparedList_ = nullptr;
         LateList_ = nullptr;
+        NextTemporalDepth_ = ETemporalDepthPhase::None;
         for (u32& Base : DescriptorBase_) _SRVHeap.Release(Base,
             Resources_ == EResources::Sun ? kSunDescriptorsPerSlot :
             Resources_ == EResources::Local ? kLocalDescriptorsPerSlot : kDescriptorsPerSlot);
@@ -416,6 +457,8 @@ namespace Smile {
         BaseStorage_.Release(_SRVHeap);
         RegionStorage_.Release(_SRVHeap);
         ExpandedSlots_.Reset();
+        TemporalDepthPartition_.Reset();
+        TemporalDepthAllocationFailed_ = false;
         ExpandCounters_.Reset();
         BatchCounts_.Reset();
         ClassifyCounters_.Reset();
@@ -731,8 +774,9 @@ namespace Smile {
                                      const FGpuMainViewCull* _Cull, bool _Late) noexcept {
         if (RecordedViews_ != 0) return Refuse(GpuMainViewNotPrepared);
         ViewsPrepared_ = false;
+        const bool Recovery = _Cull && _Cull->TemporalDepth == ETemporalDepthPhase::Recover;
         return RecordImpl(_CommandList, _FrameSlot, _SRVHeap, _Materials, _Meshes, _Instances,
-                          _Passes, _Cull, _Late, _Late ? 1u : 0u);
+                          _Passes, _Cull, _Late, Recovery ? 2u : _Late ? 1u : 0u);
     }
 
     void FGpuIndirectMainView::CollectFrame(u32 _FrameSlot) noexcept {
@@ -744,7 +788,8 @@ namespace Smile {
         FTextureSRVHeap& _Heap, const FGpuMaterialTable& _Materials, const FGpuMeshTable& _Meshes,
         const FGpuSceneInstanceTable& _Instances, std::span<const FGpuIndirectPassSignature> _Passes,
         const FGpuMainViewCull& _Cull) noexcept {
-        if (!ViewsPrepared_ || _View >= PassCapacity_ || !_List || _List != PreparedList_ ||
+        if (_Cull.TemporalDepth != ETemporalDepthPhase::None ||
+            !ViewsPrepared_ || _View >= PassCapacity_ || !_List || _List != PreparedList_ ||
             (RecordedViews_ & (1ull << _View)) != 0 ||
             (RecordedViews_ != 0 && ViewsFrameSlot_ != _Slot % kFrameSlots))
             return Refuse(GpuMainViewNotPrepared);
@@ -762,6 +807,7 @@ namespace Smile {
         FTextureSRVHeap& _SRVHeap, const FGpuMaterialTable& _Materials, const FGpuMeshTable& _Meshes,
         const FGpuSceneInstanceTable& _Instances, std::span<const FGpuIndirectPassSignature> _Passes,
         const FGpuMainViewCull* _Cull, bool _Late, u32 _View) noexcept {
+        if (_View >= PassCapacity_) return Refuse(GpuMainViewNotPrepared);
         const u32 Slot = _FrameSlot % kFrameSlots;
         const u32 Bank = Slot + _View * kFrameSlots;
         // O uso anterior deste slot ja executou — o BeginFrame esperou a fence dele —, entao o readback
@@ -772,7 +818,11 @@ namespace Smile {
         const bool Preparada = (_Late ? LateList_ == _CommandList && LateFrameSlot_ == Slot :
                                         Prepared_ && PreparedList_ == _CommandList) && _CommandList != nullptr &&
                                _Meshes.GeometryPools().size() == PreparedPools_;
-        if (!_Late) { Prepared_ = false; LateList_ = nullptr; }
+        if (!_Late) {
+            Prepared_ = false;
+            LateList_ = nullptr;
+            NextTemporalDepth_ = ETemporalDepthPhase::None;
+        }
         if (!Preparada) return Refuse(GpuMainViewNotPrepared);
         if (SpatialInstances_ && (SpatialInstances_ != &_Instances ||
             SpatialBoundsVersion_ != _Instances.PublishedBoundsVersion() ||
@@ -784,6 +834,19 @@ namespace Smile {
         if (_Cull && (_Instances.BoundsSrv() == kInvalidSlot ||
             (_Cull->Occlusion && (_Cull->HzbSrv == kInvalidSlot || !_Cull->Mips || !_Cull->Width || !_Cull->Height))))
             return Refuse(GpuMainViewNotBuilt);
+        using enum ETemporalDepthPhase;
+        const auto TemporalPhase = _Cull ? _Cull->TemporalDepth : None;
+        if (TemporalPhase != None) {
+            if (!TemporalDepthPartition_ || !_Cull->Frustum || _Cull->PlaneCount ||
+                _Cull->HzbSrv == kInvalidSlot || !_Cull->Mips || !_Cull->Width || !_Cull->Height)
+                return Refuse(GpuMainViewNotPrepared);
+            if (TemporalPhase == Defer ? (_Late || _Cull->Occlusion) :
+                (!_Late || (TemporalPhase != NextTemporalDepth_ &&
+                    !(TemporalPhase == GBuffer && !_Cull->Occlusion && NextTemporalDepth_ == Recover))))
+                return Refuse(GpuMainViewNotPrepared);
+        } else if (_Late && NextTemporalDepth_ != None) {
+            return Refuse(GpuMainViewNotPrepared);
+        }
         if (_Cull && (_Cull->PlaneCount > 6 || _Cull->Mobility > 2 ||
             (_Cull->Mobility != 0 && _Cull->PlaneCount == 0)))
             return Refuse(GpuMainViewNotPrepared);
@@ -1007,6 +1070,18 @@ namespace Smile {
             }
             if (LocalMasks) Copiar(kLocalMask.Srv + 1u, _Instances.BoundsSrv());
             if (_Cull->Occlusion) Copiar(kCull.Srv + 1u, _Cull->HzbSrv);
+            if (TemporalPhase != None) {
+                const FTemporalDepthConstants Temporal{
+                    TemporalPhase == Defer ? _Cull->PreviousHzbViewProjection : _Cull->ViewProjection,
+                    Saidas, _Instances.Capacity(), static_cast<u32>(TemporalPhase), _Cull->Occlusion ? 1u : 0u,
+                    static_cast<f32>(_Cull->Width), static_cast<f32>(_Cull->Height),
+                    static_cast<f32>(_Cull->Mips), 1e-5f
+                };
+                std::memcpy(ConstantBuffers_.Slice(CbBase + kCbSourceCull), &Temporal, sizeof(Temporal));
+                Copiar(kTemporalDepth.Srv, _Instances.BoundsSrv());
+                Copiar(kTemporalDepth.Srv + 1u, _Cull->HzbSrv);
+                Copiar(kTemporalDepth.Srv + 2u, MetaSrv);
+            }
         }
 
         auto Amarrar = [&](const FComputePipeline& _Pipeline, u32 _Cb, const FPasso& _Passo) {
@@ -1197,13 +1272,21 @@ namespace Smile {
             else if (Grupos > 0) _CommandList->Dispatch(Grupos, 1, 1);
         };
 
-        if (_Cull) {
+        if (_Cull && (TemporalPhase == None || TemporalPhase == Defer)) {
             // Expand and cull both write Slots. Explicit UAV ordering before the in-place update.
             FBarrierBatch B;
             B.UAV(ExpandedSlots_.Get());
             B.Flush(_CommandList);
             Amarrar(LocalMasks ? ApplyLocalMaskPipeline_ : CullPipeline_,
                 LocalMasks ? kCbClassify : kCbCull, LocalMasks ? kApplyLocalMask : kCull);
+            DispatchCandidates();
+        }
+        if (TemporalPhase != None) {
+            FBarrierBatch B;
+            B.UAV(ExpandedSlots_.Get());
+            B.UAV(TemporalDepthPartition_.Get());
+            B.Flush(_CommandList);
+            Amarrar(TemporalDepthPipeline_, kCbSourceCull, kTemporalDepth);
             DispatchCandidates();
         }
 
@@ -1267,7 +1350,9 @@ namespace Smile {
         _CommandList->CopyBufferRegion(Readback_.Get(), Leitura + kReadScatter, ScatterCounters_.Get(), 0,
                                        kScatterBytes);
         ReadbackPending_[Bank] = true;
-        LateList_ = _Late ? nullptr : _CommandList;
+        NextTemporalDepth_ = TemporalPhase == Defer ? Recover :
+                             TemporalPhase == Recover ? GBuffer : None;
+        LateList_ = !_Late || NextTemporalDepth_ == GBuffer ? _CommandList : nullptr;
         LateFrameSlot_ = Slot;
 
         ++Stats_.ChainsRecorded;
@@ -1295,6 +1380,7 @@ namespace Smile {
                BaseStorage_.ResidentBytes() + RegionStorage_.ResidentBytes() +
                Slots * sizeof(u32) + GpuScatterArgsBytes(SlotCapacity_) + 3u * Lote * sizeof(u32) +
                kExpandBytes + kClassifyBytes + kScatterBytes + kStatusBytes +
+               (TemporalDepthPartition_ ? Slots * 2u * sizeof(u32) : 0u) +
                (Resources_ != EResources::MainView ? Slots * sizeof(u32) + 2u * sizeof(u32) +
                     kExpandBytes + kCompactCbBytes + sizeof(D3D12_DISPATCH_ARGUMENTS) : 0u) +
                (Resources_ == EResources::Sun ? Slots * 2u * sizeof(u32) : 0u) +

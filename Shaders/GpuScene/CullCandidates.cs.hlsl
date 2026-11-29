@@ -1,6 +1,7 @@
 // Current-frame culling. The depth and late chains have independent CB/descriptor slices.
 // Rejection replaces a slot with a policy sentinel consumed identically by classify and scatter.
 #include "../Scene/GpuSceneTables.hlsli"
+#include "HzbCullBounds.hlsli"
 
 cbuffer CullCB : register(b0) {
     row_major float4x4 ViewProjection;
@@ -91,21 +92,5 @@ void main(uint3 Tid : SV_DispatchThreadID) {
         return;
     }
     if (Params.w == 0 || CrossesNear || Screen.z < 1.0) return;
-    if (Hi.x < -1.0 || Lo.x > 1.0 || Hi.y < -1.0 || Lo.y > 1.0 || Hi.z <= 0.0) return;
-
-    float2 MinUV = saturate(float2(Lo.x, -Hi.y) * 0.5 + 0.5);
-    float2 MaxUV = saturate(float2(Hi.x, -Lo.y) * 0.5 + 0.5);
-    // Outward rounding plus a pixel, using the SAME jittered projection that wrote depth.
-    int2 First = max(int2(floor(MinUV * Screen.xy)) - 1, 0);
-    int2 Last = min(int2(ceil(MaxUV * Screen.xy)) + 1, int2(Screen.xy) - 1);
-    if (any(Last < First)) return;
-    First >>= 1; Last >>= 1; // HZB mip 0 is half resolution, power-of-two padded
-    uint Mip = 0;
-    while (any((Last >> Mip) - (First >> Mip) > 3) && Mip + 1 < uint(Screen.z)) ++Mip;
-    First >>= Mip; Last >>= Mip;
-    float Farthest = 1.0;
-    for (int Y = First.y; Y <= Last.y; ++Y)
-        for (int X = First.x; X <= Last.x; ++X)
-            Farthest = min(Farthest, HZB.Load(int3(X, Y, Mip)));
-    if (Hi.z + Screen.w < Farthest) Slots[Tid.x] = 0xFFFFFFFDu;
+    if (GpuHzbOccluded(HZB, Screen, Lo, Hi)) Slots[Tid.x] = 0xFFFFFFFDu;
 }

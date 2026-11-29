@@ -1049,6 +1049,12 @@ namespace Smile {
         static const FGpuMainViewStats& SpatialStats(const Renderer& R) {
             return R.IndirectMainView.Stats();
         }
+        static std::array<FGpuMainViewGpuCounters, 3> TemporalDepthCounters(Renderer& R) {
+            Drain(R);
+            auto& Main = R.IndirectMainView;
+            Main.CollectFrame(R.Backend->DirectQueue.FrameIndex());
+            return {Main.ViewCounters(0), Main.ViewCounters(2), Main.ViewCounters(1)};
+        }
         static u64 AddSpatialTestCards(Renderer& R, u64 Template, const Vec3& Center) {
             Drain(R);
             auto& Scene = R.SceneState->Scene;
@@ -2853,6 +2859,48 @@ int wmain(int Argc, wchar_t** Argv) try {
                 "selected object must actually be rejected by current-frame GPU HZB");
             Require(R.GetSelectedObjectId()==NewId&&FRendererIdentityTestAccess::OutlineMask(R)==ThroughMask,
                 "GPU-visible stream incorrectly removed the occluded selected silhouette");
+
+            // Use this proven occlusion pair to force a real disocclusion. Moving the
+            // occluder leaves a usable prior HiZ, and the rear object has never moved.
+            Front->Mobility = EMobility::Dynamic;
+            const u32 FrontIndex = static_cast<u32>(Scene.IndexOfRenderable(RightId));
+            Scene.BumpStaticCastersVersion(FrontIndex);
+            Settings.SetUseAO(true);
+            Settings.SetSpatialMainView(true);
+            Settings.SetGpuTemporalDepth(true);
+            Require(Settings.GetGpuTemporalDepth(), "temporal depth fixture needs the spatial path");
+            Frames(R, 5);
+            const auto Covered = FRendererIdentityTestAccess::TemporalDepthCounters(R);
+            Require(Covered[0].Valid && Covered[0].Status == 1 &&
+                    Covered[0].Classify[GpuClassifyOcclusionRejected] > 0 &&
+                    Covered[1].Valid && Covered[1].Status == 1 &&
+                    Covered[1].Classify[GpuClassifyIndirect] == 0,
+                    "occluded rear object must be deferred and remain hidden");
+            const auto CoveredGeometry = FRendererIdentityTestAccess::MainGeometry(R);
+
+            const auto BeforeReveal = FRendererIdentityTestAccess::SpatialStats(R).ChainsRecorded;
+            Front->Transform.Position.X += 8.0f;
+            Front->RefreshWorldBounds();
+            Scene.BumpTransformsVersion(FrontIndex);
+            Frames(R, 1);
+            const auto Revealed = FRendererIdentityTestAccess::TemporalDepthCounters(R);
+            Require(FRendererIdentityTestAccess::SpatialStats(R).ChainsRecorded == BeforeReveal + 3 &&
+                    Revealed[0].Status == 1 && Revealed[0].Classify[GpuClassifyOcclusionRejected] > 0 &&
+                    Revealed[1].Status == 1 && Revealed[1].Classify[GpuClassifyIndirect] == 1 &&
+                    Revealed[2].Status == 1, "newly visible rear object must write depth in recovery");
+            const auto TemporalGeometry = FRendererIdentityTestAccess::MainGeometry(R);
+            Require(TemporalGeometry[0] != CoveredGeometry[0], "disocclusion must actually change depth");
+            const auto BeforeCut = FRendererIdentityTestAccess::SpatialStats(R).ChainsRecorded;
+            R.SetCameraPose({-2,0,-8},0,0); // explicit camera cut, same pose for byte comparison
+            Frames(R, 1);
+            Require(FRendererIdentityTestAccess::SpatialStats(R).ChainsRecorded == BeforeCut + 2,
+                    "first frame after camera cut must use conservative depth");
+            const auto CompleteGeometry = FRendererIdentityTestAccess::MainGeometry(R);
+            Require(std::equal(TemporalGeometry.begin(), TemporalGeometry.begin() + 5, CompleteGeometry.begin()),
+                    "first disoccluded frame differs in depth, normals or G-buffer");
+            Settings.SetGpuTemporalDepth(false);
+            Settings.SetSpatialMainView(false);
+            Settings.SetUseAO(false);
         }
         R.ClearSelection();Frames(R,1);
     }

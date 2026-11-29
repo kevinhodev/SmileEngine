@@ -2559,6 +2559,48 @@ Expandir o núcleo para passes reais sem transformar cada pass em outro pipeline
 > e ausência de resultado para um frame sem o escopo. CSVs, manifestos
 > e análise em `build/phase8-depth-work/`.
 
+> **2026-11-28 — protótipo de depth com recuperação temporal.**
+> `SetGpuTemporalDepth(true)` habilita o experimento sobre o caminho espacial.
+> O primeiro stream faz frustum atual, testa candidatos estáveis no HiZ
+> anterior com a projeção que o gerou e guarda o resultado por candidato
+> num scratch da GPU. Movimento, drag, mudança de estrutura, corte de
+> câmera e histórico ausente usam o caminho conservador. O scratch de
+> 8 B por slot de capacidade só é alocado ao ligar pela primeira vez.
+>
+> O depth inicial gera o HiZ atual. A recuperação testa os adiados,
+> grava o depth e a normal geométrica dos que passaram, e só então
+> a cadeia de G-buffer considera os dois grupos. O HiZ usado na
+> recuperação e no teste do G-buffer vem do primeiro depth. A ausência
+> de oclusores que só aparecem na recuperação enfraquece a rejeição,
+> mantendo o teste conservador. Os três streams compartilham args e
+> counts na fila direta com bancos separados de descritores e CBs.
+>
+> `Smile.RendererIdentity` move um oclusor real. Confere um comando de
+> recuperação no primeiro frame revelado e compara depth, normais e
+> G-buffer com a referência conservadora. O corte de câmera volta a
+> duas cadeias no primeiro frame. O teste passou na RTX 3060 Ti, e
+> `Smile.GpuIndirectMainView` também passou em WARP. Mantendo o stream
+> de recuperação e retirando apenas seus draws, a comparação de
+> geometria do primeiro frame falhou. Restaurar o draw voltou a passar.
+>
+> **A/B diagnóstico.** Build `f4330461`, RTX 3060 Ti, 1300×730, com
+> 384 frames pareados e oito capturas com paridade aprovada. O compilador
+> externo apareceu em todas as sondagens. Os tempos abaixo são sinais
+> para investigação, fora do gate de promoção.
+>
+> Na Emerald, o primeiro depth caiu de **8,80 M para 4,06 M** triângulos.
+> Recuperar custou aproximadamente **0,026 ms** entre compute e raster.
+> O subtotal de visão principal economizou **1,14/0,83 ms** na mediana
+> das diferenças pareadas dos dois pares.
+>
+> Em 1M aberto, o primeiro depth caiu de **284,00 M para 269,92 M**
+> triângulos e economizou **2,55/2,56 ms**. A recuperação custou
+> **2,07/2,05 ms** entre compute e raster. Incluindo o G-buffer, o
+> subtotal de visão principal mudou **+0,42/+0,11 ms**. O mapa do depth
+> inicial é conservador e a recuperação ainda percorre o buffer inteiro
+> para escolher o subconjunto. O protótipo segue opt-in. Dados, logs e
+> comparações em `build/phase8-temporal-depth/`.
+
 ### Catálogo de streaming v1
 
 Coloque um arquivo UTF-8 <cena>.stream ao lado do par .sscene/.smesh

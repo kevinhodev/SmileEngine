@@ -1622,6 +1622,8 @@ namespace Smile {
         const auto& Ctx                = _Ctx;
         const auto& VisibleScratch     = _Ctx.Visible;
         const auto ObjectCBBase        = _Ctx.ObjectCBBase;
+        const auto DepthBatches = PipelineState.IndirectBatches(Modes.GeometricNormalWillRun ?
+            EMainViewIndirectPass::DepthNormal : EMainViewIndirectPass::DepthOnly);
 
         const bool DoPrepass = true;
         if (DoPrepass) {
@@ -1629,8 +1631,6 @@ namespace Smile {
             // Publica descritores das colunas e o CBV de view do passe. Falso = caminho classico
             // inteiro, e nenhuma constante foi escrita.
             const bool PrepassVsBindless = BeginBindlessTransforms(CommandList, FrameSlot);
-            const auto DepthBatches = PipelineState.IndirectBatches(Modes.GeometricNormalWillRun ?
-                EMainViewIndirectPass::DepthNormal : EMainViewIndirectPass::DepthOnly);
             if (Modes.GeometricNormalWillRun) {
                 FBarrierBatch Batch;
                 Batch.TransitionTracked(Targets.NormalBuffer.Get(), Targets.NormalBufferState,
@@ -1777,12 +1777,73 @@ namespace Smile {
                 {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueOneSided},
                 {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueTwoSided},
                 {PipelineState.IndirectDrawSignature(), GpuPipelineClassMasked}};
-            const FGpuMainViewCull Cull{ Vw.ViewProjection, UseFrustumCulling, true,
+            FGpuMainViewCull Cull{ Vw.ViewProjection, UseFrustumCulling, true,
                 RenderWidth(), RenderHeight(), HiZ.MipCount(), HiZ.ChainSRVSlot() };
-            const u32 Result = IndirectMainView.Record(CommandList, FrameSlot, Backend->SRVHeap,
-                MaterialTable, MeshTable, InstanceTable, Passes, &Cull, true);
-            // A refused late chain leaves the conservative depth stream intact.
-            if (Result != GpuMainViewOk) LogError("GPU late culling refused; using depth stream");
+            const auto Record = [&] {
+                return IndirectMainView.Record(CommandList, FrameSlot, Backend->SRVHeap,
+                    MaterialTable, MeshTable, InstanceTable, Passes, &Cull, true);
+            };
+            bool HasCompleteStream = false;
+            if (_Ctx.GpuTemporalDepth) {
+                u32 Result;
+                {
+                    FGpuScope Recovery(Backend->DirectProfiler, CommandList, "GPU depth recovery stream");
+                    Cull.TemporalDepth = ETemporalDepthPhase::Recover;
+                    Result = Record();
+                    if (Result != GpuMainViewOk) {
+                        // Never use the early, partial stream as the G-buffer fallback.
+                        // Recover by redrawing all frustum survivors using a full stream.
+                        Cull.TemporalDepth = ETemporalDepthPhase::GBuffer;
+                        Cull.Occlusion = false;
+                        Result = Record();
+                        HasCompleteStream = Result == GpuMainViewOk;
+                    }
+                }
+                if (Result == GpuMainViewOk) {
+                    FGpuScope Recovery(Backend->DirectProfiler, CommandList, "Z-prepass recovery");
+                    FCpuScopeTimer Submit(CpuStatsBuilding.SubmitMs);
+                    PipelineState.BindGraphicsRoot(CommandList, Backend->SRVHeap);
+                    CommandList->SetGraphicsRootConstantBufferView(0, _Ctx.FrameCB);
+                    const bool Transforms = BeginBindlessTransforms(CommandList, FrameSlot);
+                    const bool Materials = BeginBindlessMaterials(CommandList);
+                    if (Modes.GeometricNormalWillRun) {
+                        const auto Normal = Targets.NormalRTVHeap.CpuHandle(0);
+                        CommandList->OMSetRenderTargets(1, &Normal, FALSE, &DSV);
+                    } else {
+                        CommandList->OMSetRenderTargets(0, nullptr, FALSE, &DSV);
+                    }
+                    CommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    const FGpuIndirectDrawTargets DrawTargets{
+                        PipelineState.IndirectDrawSignature(), IndirectMainView.IndirectArgs(),
+                        IndirectMainView.DrawCounts()};
+                    u32 Calls = 0;
+                    if (!Transforms || !Materials ||
+                        GpuRecordIndirectBatches(CommandList, IndirectMainView.Layout(),
+                            IndirectMainView.PoolViews(), DrawTargets, DepthBatches,
+                            IndirectMainView.PipelineClasses(), Calls) != GpuIndirectRecordOk)
+                        LogError("GPU temporal depth recovery draws refused after preflight");
+                } else {
+                    LogError("GPU temporal depth recovery and conservative restore refused");
+                }
+                Cull.TemporalDepth = ETemporalDepthPhase::GBuffer;
+                Cull.Occlusion = true;
+            }
+            if (!HasCompleteStream) {
+                u32 Result = Record();
+                if (Result != GpuMainViewOk && _Ctx.GpuTemporalDepth) {
+                    Cull.Occlusion = false;
+                    Result = Record();
+                }
+                if (Result != GpuMainViewOk)
+                    LogError("GPU late culling refused");
+            }
+            if (UseGpuTemporalDepth) {
+                // Only first-pass depth feeds this HZB. Any missing nearer occluder makes
+                // the next temporal guess more conservative. Recovered geometry has
+                // already filled its depth/normal before AO and G-buffer.
+                HiZ.RememberDepthBuild(Vw.ViewProjection, FrameState->FrameIndex,
+                    SceneState->Scene.StructureVersion(), InstanceTable.RasterInputsVersion());
+            }
         }
 
         if (AO.IsReady()) {

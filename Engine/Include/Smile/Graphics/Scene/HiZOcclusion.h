@@ -81,6 +81,16 @@ namespace Smile {
         // Descarta os resultados pendentes (toggle re-ligado, cena trocada, teleporte).
         void InvalidateResults();
 
+        // The direct queue reads the previous build before it overwrites this same texture.
+        void RememberDepthBuild(const Mat44& ViewProjection, u32 Frame, u64 Structure, u64 Raster) {
+            DepthHistory = {ViewProjection, Frame, Structure, Raster, true};
+        }
+        const Mat44* PreviousDepthProjection(u32 Frame, u64 Structure, u64 Raster) const {
+            return DepthHistory.Valid && Frame == DepthHistory.Frame + 1u &&
+                Structure == DepthHistory.Structure && Raster == DepthHistory.Raster ?
+                &DepthHistory.ViewProjection : nullptr;
+        }
+
         bool IsReady() const { return Ready; }
         bool ObjectsReady() const { return ObjectCapacity > 0; }
         u32  Capacity() const { return ObjectCapacity; } // resultado so cobre [0, cap)
@@ -128,6 +138,12 @@ namespace Smile {
             bool Valid = false;
         };
         FCapturedVisibility Visibility;
+        struct FDepthHistory {
+            Mat44 ViewProjection;
+            u32 Frame = 0;
+            u64 Structure = 0, Raster = 0;
+            bool Valid = false;
+        } DepthHistory{};
 
         Microsoft::WRL::ComPtr<ID3D12Resource> CandidateBuffer; // u32 slot, upload ring kSlots
         Microsoft::WRL::ComPtr<ID3D12Resource> ResultBuffer;   // default, UAV

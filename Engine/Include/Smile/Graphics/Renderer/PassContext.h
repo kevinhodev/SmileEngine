@@ -117,6 +117,7 @@ namespace Smile {
         // consumir os opacos elegiveis por ExecuteIndirect. Falso = caminho CPU inteiro.
         bool                        GpuIndirectMainView = false;
         bool                        GpuCulling = false;
+        bool                        GpuTemporalDepth = false;
         bool                        GpuIndirectSun = false;
         bool                        GpuIndirectLocal = false;
 

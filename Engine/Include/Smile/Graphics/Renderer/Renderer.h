@@ -1218,6 +1218,7 @@ namespace Smile {
         bool              UseGpuIndirectMainView = false;
         bool              UseGpuCulling = false;
         bool              UseSpatialMainView = false;
+        bool              UseGpuTemporalDepth = false;
         bool              UseGpuDrawListCache = true;
         bool              UseGpuIndirectSun = false;
         bool              UseGpuIndirectLocal = false;

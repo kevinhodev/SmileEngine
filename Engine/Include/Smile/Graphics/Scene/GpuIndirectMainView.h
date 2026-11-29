@@ -90,6 +90,8 @@ namespace Smile {
     class FTextureSRVHeap;
     class FGpuIndirectMainView;
 
+    enum class ETemporalDepthPhase : u32 { None, Defer, Recover, GBuffer };
+
     struct FGpuMainViewCull {
         Mat44 ViewProjection = Mat44::Identity();
         bool Frustum = false;
@@ -122,6 +124,8 @@ namespace Smile {
         const FGpuSunPassMaskPlan* SunPassMasks = nullptr;
         // Optional six-face plan for a point light; null retains independent face culling.
         const FGpuLocalPassMaskPlan* LocalPassMasks = nullptr;
+        ETemporalDepthPhase TemporalDepth = ETemporalDepthPhase::None;
+        Mat44 PreviousHzbViewProjection = Mat44::Identity();
     };
 
     // Um passe que vai gravar `ExecuteIndirect` com a saida da cadeia: a command signature dele, criada
@@ -256,6 +260,8 @@ namespace Smile {
         // fila pode estar lendo, e lancou, sai LIBERADO.
         void Setup(ID3D12Device* Device, FTextureSRVHeap& SRVHeap, u32 SlotCapacity, u32 PoolCount);
         void Release(FTextureSRVHeap& SRVHeap) noexcept;
+        // Before BeginFrame, on first use. No temporal scratch is reserved on the default path.
+        bool EnsureTemporalDepth(FTextureSRVHeap& SRVHeap) noexcept;
 
         // FASE 1, antes do BeginFrame e depois de a publicacao das tabelas ser aceita. Devolve o motivo;
         // recusada, `Record` recusa tambem.
@@ -351,6 +357,7 @@ namespace Smile {
         Microsoft::WRL::ComPtr<ID3D12Device> Device_;
         FComputePipeline ExpandPipeline_;
         FComputePipeline CullPipeline_;
+        FComputePipeline TemporalDepthPipeline_;
         FComputePipeline ClassifyPipeline_;
         FComputePipeline ScatterPipeline_;
         FComputePipeline FinalizePipeline_;
@@ -367,6 +374,8 @@ namespace Smile {
 
         // Os que a GPU escreve.
         Microsoft::WRL::ComPtr<ID3D12Resource> ExpandedSlots_;
+        Microsoft::WRL::ComPtr<ID3D12Resource> TemporalDepthPartition_;
+        bool TemporalDepthAllocationFailed_ = false;
         Microsoft::WRL::ComPtr<ID3D12Resource> ExpandCounters_;
         Microsoft::WRL::ComPtr<ID3D12Resource> BatchCounts_;
         Microsoft::WRL::ComPtr<ID3D12Resource> ClassifyCounters_;
@@ -458,5 +467,6 @@ namespace Smile {
         ID3D12GraphicsCommandList* PreparedList_ = nullptr;
         ID3D12GraphicsCommandList* LateList_ = nullptr;
         u32 LateFrameSlot_ = 0;
+        ETemporalDepthPhase NextTemporalDepth_ = ETemporalDepthPhase::None;
     };
 }

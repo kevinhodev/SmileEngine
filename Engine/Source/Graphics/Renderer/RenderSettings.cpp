@@ -218,6 +218,16 @@ namespace Smile {
         return R.UseSpatialMainView && GetGpuCulling() && R.UseFrustumCulling;
     }
 
+    void FRenderSettings::SetGpuTemporalDepth(bool _Use) {
+        if (_Use == R.UseGpuTemporalDepth) return;
+        R.UseGpuTemporalDepth = _Use;
+        R.HiZ.InvalidateResults();
+    }
+
+    bool FRenderSettings::GetGpuTemporalDepth() const {
+        return R.UseGpuTemporalDepth && GetSpatialMainView() && R.UseOcclusionCulling;
+    }
+
     void FRenderSettings::SetGpuDrawListCache(bool _Use) {
         R.UseGpuDrawListCache = _Use;
     }

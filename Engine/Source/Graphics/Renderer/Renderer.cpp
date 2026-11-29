@@ -151,7 +151,7 @@ namespace Smile {
         ReportInitProgress("Compilando pipelines de raster", {}, 0.22f);
         PipelineState.Initialize(Backend->Device.Native(),
                                  Backend->Device.SupportsDirectHeapIndexing());
-        IndirectMainView.Initialize(Backend->Device.Native(), 2, FGpuIndirectMainView::EResources::MainView,
+        IndirectMainView.Initialize(Backend->Device.Native(), 3, FGpuIndirectMainView::EResources::MainView,
                                    kGpuIndirectRasterClasses);
         IndirectSun.Initialize(Backend->Device.Native(), 8, FGpuIndirectMainView::EResources::Sun,
                                kGpuIndirectRasterClasses);

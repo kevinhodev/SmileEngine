@@ -290,6 +290,7 @@ namespace Smile {
     void FHiZOcclusion::InvalidateResults() {
         for (u32 s = 0; s < kSlots; ++s) SlotMeta[s].Valid = false;
         Visibility.Invalidate();
+        DepthHistory.Valid = false;
     }
 
     void FHiZOcclusion::CreatePipelines(ID3D12Device* _Device) {

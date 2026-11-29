@@ -928,6 +928,8 @@ namespace Smile {
         const FGpuMainViewCull MainCull{ Vw.ViewProjection, UseFrustumCulling, false,
             RenderWidth(), RenderHeight(), 0u, 0xFFFFFFFFu };
         const bool Spatial = UseSpatialMainView && UseGpuCulling && UseFrustumCulling;
+        const bool TemporalDepthReady = Spatial && UseGpuTemporalDepth && UseOcclusionCulling &&
+            HiZ.IsReady() && IndirectMainView.EnsureTemporalDepth(Backend->SRVHeap);
         f64 MainViewPrepareMs = 0.0;
         const bool IndirectPrepared = [&] {
             if (!UseGpuIndirectMainView || !GpuIndirectMainViewReady()) return false;
@@ -966,6 +968,7 @@ namespace Smile {
                                    "vale mais para a lista do frame");
 
         bool IndirectActive = false;
+        bool TemporalDepthRecorded = false;
         u32 IndirectConsumerReason = GpuIndirectRecordOk;
         ObjectPicker.Tick();
 
@@ -976,11 +979,23 @@ namespace Smile {
                 {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueOneSided},
                 {PipelineState.IndirectDrawSignature(), GpuPipelineClassOpaqueTwoSided},
                 {PipelineState.IndirectDrawSignature(), GpuPipelineClassMasked}};
+            auto EarlyCull = MainCull;
+            if (TemporalDepthReady &&
+                SceneState->DraggingRenderableId == 0) {
+                const auto* Previous = HiZ.PreviousDepthProjection(FrameState->FrameIndex,
+                    SceneState->Scene.StructureVersion(), InstanceTable.RasterInputsVersion());
+                if (Previous) {
+                    EarlyCull.TemporalDepth = ETemporalDepthPhase::Defer;
+                    EarlyCull.PreviousHzbViewProjection = *Previous;
+                    EarlyCull.HzbSrv = HiZ.ChainSRVSlot();
+                    EarlyCull.Mips = HiZ.MipCount();
+                }
+            }
             IndirectActive =
                 IndirectMainView.Record(Backend->DirectQueue.List(),
                                         Backend->DirectQueue.FrameIndex(), Backend->SRVHeap,
                                         MaterialTable, MeshTable, InstanceTable, IndirectPasses,
-                                        UseGpuCulling ? &MainCull : nullptr) ==
+                                        UseGpuCulling ? &EarlyCull : nullptr) ==
                 GpuMainViewOk;
             if (IndirectActive) {
                 const FGpuIndirectDrawTargets DrawTargets{PipelineState.IndirectDrawSignature(),
@@ -999,6 +1014,7 @@ namespace Smile {
                 if (!IndirectActive) IndirectMainView.ReportConsumerRefusal(IndirectConsumerReason);
                 if (!IndirectActive) LogError("main-view indirect consumer preflight refused; using CPU lists");
             }
+            TemporalDepthRecorded = IndirectActive && EarlyCull.TemporalDepth == ETemporalDepthPhase::Defer;
         }
 
         // FFrameModes deriva desta unica politica efetiva do frame.
@@ -1039,6 +1055,7 @@ namespace Smile {
         FPassContext Ctx = MakePassContext(Modes, Policy, Vw, Lt, Amb, FrameSlot);
         Ctx.GpuIndirectMainView = IndirectActive;
         Ctx.GpuCulling = IndirectActive && UseGpuCulling;
+        Ctx.GpuTemporalDepth = TemporalDepthRecorded;
         Ctx.GpuIndirectSun = SunPrepared;
         // Aliases sobre o contexto — NAO copias. Sobrevivem a migracao porque os poucos blocos que
         // continuam inline aqui embaixo sao estrutura de FRAME, nao passe: a espera do fence da
