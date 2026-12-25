@@ -755,7 +755,8 @@ Shaders/
   passes de RT.
 - **Permutações** são registradas como compilações extras com `OUTPUT_NAME`
   (ex.: `WaterSurfaceBase/Masks/Reflection` do mesmo `.ps.hlsl` com entry points distintos;
-  `ReSTIRGITraceTimed`/`ReflectionTraceTimed` sob `SMILE_SHADER_TIMER=1`).
+  `ReSTIRGITraceTimed`/`ReflectionTraceTimed` sob `SMILE_SHADER_TIMER=1`; `ReSTIRGITraceFixed`,
+  com as chaves do passe fixas no padrão, escolhida por `FReSTIRGI::UsesFixedSwitches`).
 - **Hot-reload:** `MainWindow` observa `.hlsl`/`.hlsli` via `QFileSystemWatcher`; ao mudar,
   recompila (`cmake --target Shaders`) e chama `Renderer::ReloadShaders(stem)`. O `Renderer`
   mantém uma tabela `stem → recriação`; stem não mapeado cai num `LogWarning`, e `.hlsli`

@@ -230,8 +230,12 @@ namespace Smile {
         void Transition(ID3D12GraphicsCommandList* CL, ID3D12Resource* Res,
                         D3D12_RESOURCE_STATES& State, D3D12_RESOURCE_STATES After);
         D3D12_GPU_VIRTUAL_ADDRESS CBAddr() const;
+        // O CB do frame bate com as constantes da permutação ReSTIRGITraceFixed.
+        bool UsesFixedSwitches() const;
 
         FComputePipeline TracePSO;   // 14 SRV, 3 UAV, heap-directly-indexed (Pass A)
+        // Mesmo shader com as chaves liga/desliga fixas no padrão; ver UsesFixedSwitches.
+        FComputePipeline TracePSOFixed;
         // Variante instrumentada; a PSO normal não paga o custo do timer.
         FComputePipeline TracePSOTimed;
         FComputePipeline SpatialPSO; // 10 SRV, 1 UAV, heap-directly-indexed (Pass B; alpha-test M6)

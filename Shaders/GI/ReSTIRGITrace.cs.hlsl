@@ -5,6 +5,18 @@
 #include "DDGICommon.hlsli"
 #include "../Reflections/GGXSample.hlsli"
 
+// Permutação ReSTIRGITraceFixed: as chaves liga/desliga viram constantes e o DXC descarta os ramos
+// mortos (cerca de metade do bytecode). O CB e os offsets são os mesmos; só a leitura muda. Quem
+// escolhe a permutação é FReSTIRGI::UsesFixedSwitches, e os dois lados precisam concordar.
+#ifndef SMILE_GI_FIXED_SWITCHES
+#define SMILE_GI_FIXED_SWITCHES 0
+#endif
+#if SMILE_GI_FIXED_SWITCHES
+#define SMILE_GI_SWITCH(Name) Name##CB
+#else
+#define SMILE_GI_SWITCH(Name) Name
+#endif
+
 cbuffer ReSTIRCB : register(b0) {
     row_major float4x4 InvViewProj;
     float4 CameraPos;
@@ -15,25 +27,25 @@ cbuffer ReSTIRCB : register(b0) {
     float4 SunDirIntensity;
     float4 SunColor;
     float4 TraceParams;             // x=frameIndex, y=maxRayDist, z=skyIntensity, w=shadowRayBias
-    float4 ShadeParams;             // x=MIS visibility, y=albedoLOD, z=fireflyMaxLuma, w=validateInterval
-    float4 ReuseParams;             // x=MCap, y=posRejectScale, z=visibility(0/1), w=temporal(0/1)
-    float4 SpatialParams;           // x=spatialRadius, y=spatialCount, z=spatial(0/1), w=normalReject
+    float4 SMILE_GI_SWITCH(ShadeParams); // x=MIS visibility, y=albedoLOD, z=fireflyMaxLuma, w=validateInterval
+    float4 SMILE_GI_SWITCH(ReuseParams); // x=MCap, y=posRejectScale, z=visibility(0/1), w=temporal(0/1)
+    float4 SMILE_GI_SWITCH(SpatialParams); // x=spatialRadius, y=spatialCount, z=spatial(0/1), w=normalReject
     float4 JitterParams;            // xy=jitter delta, z=nº luzes, w=maxAge (0 desliga)
     row_major float4x4 View;        // nao usado aqui; declarado p/ os offsets do CB baterem
     float4 RayEpsA;                 // x=originFloorMin, y=originFloorPerMeter, z=angularMax,
                                     // w=shadowRayBiasMin  (perfil de epsilons — knobs do editor)
     float4 RayEpsB;                 // x=shadowRayTMin, y=visRayTMin, z=visRayEndMargin,
                                     // w=angularMinRatio
-    float4 PolicyParams;            // x=backface, y=boiling, z=bias temporal, w=Jacobiano
-    float4 GIDistParams;            // x=distTile, y=distW, z=distH, w=skipMode
+    float4 SMILE_GI_SWITCH(PolicyParams); // x=backface, y=boiling, z=bias temporal, w=Jacobiano
+    float4 SMILE_GI_SWITCH(GIDistParams); // x=distTile, y=distW, z=distH, w=skipMode
     float4 GIBiasParams;            // x=escala do bias, y=teto em metros, z=fade de sondas,
                                     // w=piso de roughness do hit secundario
     float4 ReGIRGridMinSlots;
-    float4 ReGIRInvCellEnabled;
+    float4 SMILE_GI_SWITCH(ReGIRInvCellEnabled);
     float4 ReGIRGridCountSamples;
     float4 ReGIRResources;
     float4 SkyParams;               // x = view height (km), y = raio do planeta (km) — ShadeSky
-    float4 DebugParams;             // x = slot bindless do alvo de timer (< 0 = captura off)
+    float4 SMILE_GI_SWITCH(DebugParams); // x = slot bindless do alvo de timer (< 0 = captura off)
     float4 HistoryParams;           // x=Surface anterior, y=histórico full-res válido
     float4 RadianceCacheCamCell;
     float4 RadianceCacheLodCapFlags;
@@ -42,12 +54,23 @@ cbuffer ReSTIRCB : register(b0) {
     float4 GICascadeGridMinSpacing[4];
     float4 GICascadeScrollOffset[4];
     float4 TraceScreenParams;        // xy=dominio trace/reservoir, zw=inverso
-    float4 ResolutionParams;         // x=escala (1/2), yz=fase 2x2, w=half-res
+    float4 SMILE_GI_SWITCH(ResolutionParams); // x=escala (1/2), yz=fase 2x2, w=half-res
     float4 EnvironmentSky;
     float4 EnvironmentGround;
     float4 MeshLightCoverage;
     float4 TlasOrigin;
 };
+
+#if SMILE_GI_FIXED_SWITCHES
+static float4 ShadeParams = float4(0.0f, ShadeParamsCB.y, ShadeParamsCB.z, 0.0f);
+static float4 ReuseParams = float4(ReuseParamsCB.x, ReuseParamsCB.y, 1.0f, 1.0f);
+static float4 SpatialParams = float4(SpatialParamsCB.x, SpatialParamsCB.y, 1.0f, SpatialParamsCB.w);
+static const float4 PolicyParams = float4(0.0f, 0.0f, 0.0f, 1.0f);
+static float4 GIDistParams = float4(GIDistParamsCB.xyz, 1.0f);
+static float4 ReGIRInvCellEnabled = float4(ReGIRInvCellEnabledCB.xyz, 0.0f);
+static const float4 DebugParams = float4(-1.0f, -1.0f, 0.0f, 0.0f);
+static const float4 ResolutionParams = float4(1.0f, 0.0f, 0.0f, 0.0f);
+#endif
 
 #include "../RayOffset.hlsli"
 #include "../Debug/ShaderTimer.hlsli"

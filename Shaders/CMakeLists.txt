@@ -105,6 +105,9 @@ smile_compile_shader(GI/DDGICompactBuild.cs.hlsl cs_6_0 main SHADER_OUTPUTS
 smile_compile_shader(GI/DDGICompactFinalize.cs.hlsl cs_6_0 main SHADER_OUTPUTS)
 # ReSTIR GI — final-gather difuso por pixel (reservoir espaciotemporal) sobre o DDGI (cache)
 smile_compile_shader(GI/ReSTIRGITrace.cs.hlsl   cs_6_9 main SHADER_OUTPUTS)
+# Chaves do passe fixas nos valores padrao; o C++ so a usa quando o CB bate com elas.
+smile_compile_shader(GI/ReSTIRGITrace.cs.hlsl   cs_6_9 main SHADER_OUTPUTS
+    OUTPUT_NAME ReSTIRGITraceFixed -D SMILE_GI_FIXED_SWITCHES=1)
 smile_compile_shader(GI/ReSTIRGISpatial.cs.hlsl cs_6_9 main SHADER_OUTPUTS)
 smile_compile_shader(GI/ReSTIRGIUpsample.cs.hlsl cs_6_6 main SHADER_OUTPUTS)
 if(SMILE_SHADER_TIMER_AVAILABLE)

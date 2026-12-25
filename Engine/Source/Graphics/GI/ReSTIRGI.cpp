@@ -368,6 +368,19 @@ namespace Smile {
                static_cast<UINT64>(FrameSlot) * sizeof(ReSTIRGIConstants);
     }
 
+    // Espelha o bloco SMILE_GI_FIXED_SWITCHES do ReSTIRGITrace.cs.hlsl. Decide pelo CB já montado, e
+    // não pelos knobs, para que nenhuma combinação rode com uma constante diferente do valor real.
+    bool FReSTIRGI::UsesFixedSwitches() const {
+        return CPU.ShadeParams.X == 0.0f && CPU.ShadeParams.W == 0.0f &&
+               CPU.ReuseParams.Z == 1.0f && CPU.ReuseParams.W == 1.0f &&
+               CPU.SpatialParams.Z == 1.0f &&
+               CPU.PolicyParams.X == 0.0f && CPU.PolicyParams.Y == 0.0f &&
+               CPU.PolicyParams.Z == 0.0f && CPU.PolicyParams.W == 1.0f &&
+               CPU.GIDistParams.W == 1.0f && CPU.ReGIRInvCellEnabled.W == 0.0f &&
+               CPU.DebugParams.X < 0.0f && CPU.DebugParams.Y < 0.0f &&
+               CPU.ResolutionParams.X == 1.0f && CPU.ResolutionParams.W == 0.0f;
+    }
+
     std::array<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>,3>
     FReSTIRGI::CaptureSources(bool NextTrace) const {
         const u32 P = NextTrace ? FrameParity : 1u - FrameParity;
@@ -414,7 +427,7 @@ namespace Smile {
 
         if (_Profiler) _Profiler->Begin(_CL, "Temporal + Trace Secundário");
         const bool Timed = TraceTimed && TimerSlot != kInvalidSlot;
-        (Timed ? TracePSOTimed : TracePSO).Bind(_CL);
+        (Timed ? TracePSOTimed : UsesFixedSwitches() ? TracePSOFixed : TracePSO).Bind(_CL);
         _CL->SetComputeRootConstantBufferView(0, CBAddr());
         _CL->SetComputeRootDescriptorTable(1, _SRVHeap.GpuHandle(TraceTable[p]));
         _CL->SetComputeRootDescriptorTable(2, _SRVHeap.GpuHandle(TraceUAVTable[p]));
@@ -593,6 +606,7 @@ namespace Smile {
 
     void FReSTIRGI::CreatePipelines(ID3D12Device* _Device) {
         TracePSO.Initialize(_Device, "ReSTIRGITrace.cs_6_9.cso", 14, 3, true);
+        TracePSOFixed.Initialize(_Device, "ReSTIRGITraceFixed.cs_6_9.cso", 14, 3, true);
         SpatialPSO.Initialize(_Device, "ReSTIRGISpatial.cs_6_9.cso", 10, 1, true);
         UpsamplePSO.Initialize(_Device, "ReSTIRGIUpsample.cs_6_6.cso", 5, 1, true);
         NrdPackPSO.Initialize(_Device, "ReSTIRNrdPack.cs_6_6.cso", 4, 4, false);
@@ -609,7 +623,8 @@ namespace Smile {
 
 
     FPassShaderStems FReSTIRGI::ShaderStems() const {
-        static const char* const kStems[] = { "ReSTIRGITrace.cs", "ReSTIRGITraceTimed.cs",
+        static const char* const kStems[] = { "ReSTIRGITrace.cs", "ReSTIRGITraceFixed.cs",
+                                              "ReSTIRGITraceTimed.cs",
                                               "ReSTIRGISpatial.cs", "ReSTIRGIUpsample.cs",
                                               "ReSTIRNrdPack.cs" };
         return { kStems, static_cast<u32>(std::size(kStems)) };
