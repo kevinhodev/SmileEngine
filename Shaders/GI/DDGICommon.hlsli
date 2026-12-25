@@ -469,7 +469,10 @@ float3 SampleDDGIIrradianceCheb(
     float3 sum  = float3(0.0f, 0.0f, 0.0f);
     float  wsum = 0.0f;
 
-    [unroll]
+    // [loop] de proposito: desenrolado, este laco era replicado por cascata e por ponto de shading
+    // e respondia por metade do DXIL do trace do ReSTIR GI. Compacto, o trace caiu de 4,83 para
+    // 4,27 ms (3060 Ti, Bistro 22h). A conta e a mesma.
+    [loop]
     for (int i = 0; i < 8; ++i) {
         DDGITapCheb tap = DDGI_EvaluateTapCheb(i, base, frac, biasPos, worldPos, N,
                                                gridMin, spacing, count, distAtlas, samp,
