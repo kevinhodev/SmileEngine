@@ -24,10 +24,40 @@
 #include <fstream>
 #include <cmath>
 #include <chrono>
+#include <exception>
+#include <filesystem>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <semaphore>
+
+namespace {
+    // Pasta exclusiva desta execucao. Some no fim do bloco; se o teste falhar, fica para inspecao.
+    struct FCaptureScratch {
+        std::filesystem::path Directory;
+        int Exceptions = std::uncaught_exceptions();
+
+        explicit FCaptureScratch(const char* Name)
+            : Directory(std::filesystem::path("Captures/Validation") / (std::string(Name) + "-" +
+                  std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
+            std::filesystem::create_directories(Directory.parent_path());
+            // Precisa ser nova: o destrutor apaga a pasta inteira.
+            if (!std::filesystem::create_directory(Directory))
+                throw std::runtime_error("capture scratch directory already exists");
+        }
+        ~FCaptureScratch() {
+            if (std::uncaught_exceptions() > Exceptions) {
+                std::cerr << "captures kept in " << Directory.string() << '\n';
+                return;
+            }
+            std::error_code Error;
+            std::filesystem::remove_all(Directory, Error);
+            if (Error) std::cerr << "could not remove " << Directory.string() << ": " << Error.message() << '\n';
+        }
+        FCaptureScratch(const FCaptureScratch&) = delete;
+        FCaptureScratch& operator=(const FCaptureScratch&) = delete;
+    };
+}
 
 namespace Smile {
     struct FCookedMeshStreamTestAccess {
@@ -2913,7 +2943,8 @@ int wmain(int Argc, wchar_t** Argv) try {
         auto Previous=FRendererIdentityTestAccess::NrdTiming(R);
         for(const auto& T:Previous) Require(T.Version>0 && T.DeltaMs==0.0f,
             "ordinary NRD frames must retain SDK automatic timing");
-        FCaptureRequest Q;Q.OutputDir=L"Captures/Validation/nrd-timing";
+        const FCaptureScratch Scratch("nrd-timing");
+        FCaptureRequest Q;Q.OutputDir=Scratch.Directory.wstring();
         Q.Label="identity_nrd_timing";Q.WarmupFrames=8;Q.Preset=ECapturePreset::Gameplay;
         Q.ResetHistory=true;Q.PinTimeOfDayHours=16.0f;
         Q.NrdIndirectDiagnostics=true;
@@ -2994,10 +3025,11 @@ int wmain(int Argc, wchar_t** Argv) try {
     {
         // Same capture after different amounts of prior gameplay: verify the actual scheduled
         // updates, not merely that two CPU shadows agree with each other.
+        const FCaptureScratch Scratch("ddgi-reset");
         std::array<std::array<u64,4>,4> Reference{};
         for(u32 Run=0;Run<2;++Run) {
             Frames(R,Run?7:3);
-            FCaptureRequest Q;Q.OutputDir=L"Captures/Validation/ddgi-reset";
+            FCaptureRequest Q;Q.OutputDir=Scratch.Directory.wstring();
             Q.Label=Run?"scheduler_b":"scheduler_a";Q.WarmupFrames=8;
             Q.Preset=ECapturePreset::Gameplay;Q.ResetHistory=true;Q.PinTimeOfDayHours=16;
             Require(R.RequestCapture(Q),"DDGI scheduler capture refused");
