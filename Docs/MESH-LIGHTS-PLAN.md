@@ -1026,13 +1026,13 @@ As referências de Assassin's Creed Shadows, idTech8 e GPU Zen continuam úteis 
 ray tracing, scheduling e comparação de arquiteturas de GI. Elas não são a fonte primária deste
 sampler de mesh lights. O bloco específico deste plano deve ser validado primeiro contra:
 
-- `D:/Engines/RTXDI-main/Doc/Integration.md`, seções de PDF textures, local-light presampling e
+- `D:/Engines/RTXDI/Doc/Integration.md`, seções de PDF textures, local-light presampling e
   world-space/ReGIR;
-- `D:/Engines/RTXDI-main/Doc/ShaderAPI.md`, funções `RTXDI_PresampleLocalLights`,
+- `D:/Engines/RTXDI/Doc/ShaderAPI.md`, funções `RTXDI_PresampleLocalLights`,
   `RTXDI_SampleLocalLights` e `RTXDI_PresampleLocalLightsForReGIR`;
-- `D:/Engines/RTXDI-main/Libraries/Rtxdi/Include/Rtxdi/LightSampling/PresamplingFunctions.hlsli`;
-- `D:/Engines/RTXDI-main/Libraries/Rtxdi/Include/Rtxdi/LightSampling/LocalLightSelection.hlsli`;
-- `D:/Engines/RTXDI-main/Samples/FullSample/Shaders/LightingPasses/Presampling/PresampleLights.hlsl`.
+- `D:/Engines/RTXDI/Libraries/Rtxdi/Include/Rtxdi/LightSampling/PresamplingFunctions.hlsli`;
+- `D:/Engines/RTXDI/Libraries/Rtxdi/Include/Rtxdi/LightSampling/LocalLightSelection.hlsli`;
+- `D:/Engines/RTXDI/Samples/FullSample/Shaders/LightingPasses/Presampling/PresampleLights.hlsl`.
 
 Automação da régua:
 

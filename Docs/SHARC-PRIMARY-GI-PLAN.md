@@ -1715,6 +1715,6 @@ Se um gate falhar, corrigir dentro da mesma fase. Não avançar acumulando dívi
 - `Fast as Hell — idTech8 Global Illumination`: hash world-space compacto, deduplicação antes do shading, work lists por material e forte controle de orçamento.
 - `Raytracing the world of Assassin's Creed Shadows`: atualização temporal seletiva, separação entre dados persistentes e relight, DDGI robusto como cobertura ampla e suas limitações de leaking/distribuição uniforme.
 - `The Evolution of the Real-Time Lighting Pipeline in Cyberpunk 2077`: combinação ReSTIR GI + SHaRC, update em aproximadamente 4% dos pixels com até quatro bounces, resolve temporal, terminação por voxel/cone e separação de denoising direto/indireto.
-- `D:/Engines/RTXDI-main/Doc/RestirGI.md`
-- `D:/Engines/RTXDI-main/Doc/RestirPT.md`
-- `D:/Engines/RTXDI-main/Samples/FullSample`: referência obrigatória somente se o apêndice ReSTIR PT for autorizado.
+- `D:/Engines/RTXDI/Doc/RestirGI.md`
+- `D:/Engines/RTXDI/Doc/RestirPT.md`
+- `D:/Engines/RTXDI/Samples/FullSample`: referência obrigatória somente se o apêndice ReSTIR PT for autorizado.
