@@ -83,6 +83,9 @@ SamplerState LinearWrap  : register(s1);
 
 bool DirectLightingCoversHit(uint instanceId, uint triangleIndex) {
     if (MeshLightCoverage.z <= 0.0f) return false;
+    // So malha com EmissiveFactor > 0 vira task (IsEmissiveForRT no MeshLights.cpp). O material e
+    // uma leitura; a busca binaria abaixo encadeia varias, e quase nenhum hit e emissivo.
+    if (!any(RT_LoadMaterial(Instances[instanceId]).EmissiveFactor.rgb > 0.0f)) return false;
     StructuredBuffer<FMeshLightTask> tasks =
         ResourceDescriptorHeap[NonUniformResourceIndex((uint)MeshLightCoverage.x)];
     StructuredBuffer<FTriangleLightGPU> lights =

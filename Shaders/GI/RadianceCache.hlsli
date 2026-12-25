@@ -52,7 +52,7 @@
 #define RC_TOMBSTONE_CHECKSUM 0xFFFFFFFFu
 // Sondagem linear a partir do slot: [Gautron2020] "a linear search finds the next free space".
 // 32 e o BUCKET_SIZE da SHaRC; acima disso o custo da busca supera o ganho de nao descartar.
-#define RC_BUCKET_SIZE      32u
+#define RC_BUCKET_SIZE      32u // multiplo de 8: o RC_Find le em lotes
 // Ponto fixo para o InterlockedAdd. A codificacao direcional tem coeficientes com sinal (L1 e
 // Co/Cg), portanto o acumulador passa a ser int32. 5e3 preserva boa precisao e mantem o pior caso
 // dentro de INT_MAX: 64 * 6500 * 5000 = 2,08e9 < 2,147e9.
@@ -453,10 +453,25 @@ void RC_HashKey(float3 samplePos, float3 sampleNormal, uint level, float cellSiz
 bool RC_Find(RWStructuredBuffer<uint> entries, uint slot, uint checksum, uint capacity,
              out uint entryIndex) {
     entryIndex = 0u;
-    for (uint i = 0u; i < RC_BUCKET_SIZE; ++i) {
-        const uint idx = (slot + i) & (capacity - 1u);
-        const uint stored = entries[idx];
-        if (stored == checksum) { entryIndex = idx; return true; }
+    // Lotes de 8: as leituras de um lote saem juntas e esperam a memoria uma vez so. Uma por
+    // iteracao, cada posicao esperava a anterior, e esta linha sozinha era 9% do trace do ReSTIR
+    // GI. A ordem de busca e a mesma: vale a primeira posicao que casar.
+    [loop]
+    for (uint i = 0u; i < RC_BUCKET_SIZE; i += 8u) {
+        const uint4 idxA = (slot + i + uint4(0u, 1u, 2u, 3u)) & (capacity - 1u);
+        const uint4 idxB = (slot + i + uint4(4u, 5u, 6u, 7u)) & (capacity - 1u);
+        const bool4 hitA = uint4(entries[idxA.x], entries[idxA.y],
+                                 entries[idxA.z], entries[idxA.w]) == checksum;
+        const bool4 hitB = uint4(entries[idxB.x], entries[idxB.y],
+                                 entries[idxB.z], entries[idxB.w]) == checksum;
+        if (any(hitA)) {
+            entryIndex = hitA.x ? idxA.x : hitA.y ? idxA.y : hitA.z ? idxA.z : idxA.w;
+            return true;
+        }
+        if (any(hitB)) {
+            entryIndex = hitB.x ? idxB.x : hitB.y ? idxB.y : hitB.z ? idxB.z : idxB.w;
+            return true;
+        }
         // A janela e fixa: INVALID nao encerra a busca. Isto permite ao resolve reciclar uma
         // entrada expirada para zero sem esconder uma colisao valida que esteja depois dela.
     }

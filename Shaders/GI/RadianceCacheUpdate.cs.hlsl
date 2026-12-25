@@ -160,10 +160,10 @@ bool RCU_PixelSelected(uint2 px, uint frame, uint cellsPerFrame) {
 }
 #endif
 
-// Teto de vertices do caminho. CONSTANTE DE COMPILACAO, e nao so o teto do knob: os dois lacos
-// abaixo sao [unroll] justamente para que `verts[i]` fique com indice literal e o array viva em
-// REGISTRADOR. Com indice dinamico o DXC o joga em scratch, e um caminho de 4 vertices lendo e
-// escrevendo memoria por iteracao custaria mais que os proprios raios.
+// Teto de vertices do caminho. CONSTANTE DE COMPILACAO, e nao so o teto do knob: dimensiona o
+// array `verts`. O laco da ida e [loop], com indice dinamico. Desenrola-lo para manter o array em
+// registrador replicava o shading inteiro por bounce e saia MAIS caro: 0,58 contra 0,47 ms (3060
+// Ti, Bistro 22h), com DXIL 2,4x maior. A volta segue [unroll]: e curta e compacta-la nao rendeu.
 #define RCU_MAX_VERTS 4
 
 // O que se guarda de cada vertice ate a volta. Exatamente o que a backpropagation consome — e
@@ -311,9 +311,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
 
     const uint maxVerts = min((uint)UpdateParams.y, (uint)RCU_MAX_VERTS);
 
-    // maxVerts vertices + 1 raio de terminal. O [unroll] e o que mantem `verts` em registrador
-    // (ver RCU_MAX_VERTS); os `break` continuam valendo depois de desenrolado.
-    [unroll] for (uint bounce = 0u; bounce <= (uint)RCU_MAX_VERTS; ++bounce) {
+    // maxVerts vertices + 1 raio de terminal. [loop] de proposito (ver RCU_MAX_VERTS).
+    [loop] for (uint bounce = 0u; bounce <= (uint)RCU_MAX_VERTS; ++bounce) {
         if (bounce > maxVerts) break; // teto em tempo de execucao, dentro do teto de compilacao
 
         // SEM culling, igual ao gather do ReSTIR GI: o cache tem de aprender tambem o verso de
@@ -377,8 +376,8 @@ void main(uint3 dtid : SV_DispatchThreadID) {
         // Este hit e o TERMINAL quando ja ha vertices de sobra — ou quando o indice do array
         // acabou. As duas condicoes dizem a mesma coisa (maxVerts nunca passa de RCU_MAX_VERTS, e
         // `count == bounce` aqui), e a segunda esta escrita porque a PROVA do limite nao pode
-        // depender do otimizador: em Debug (-Od) nao ha unroll, o indice de `verts[bounce]` fica
-        // dinamico e o DXC recusa o acesso como fora de faixa. Release compilava; Debug nao.
+        // depender do otimizador: o indice de `verts[bounce]` e dinamico, e em Debug (-Od) o DXC
+        // recusa o acesso como fora de faixa sem este teste. Release compilava; Debug nao.
         if (count >= maxVerts || bounce >= (uint)RCU_MAX_VERTS) {
             termKind = RCU_TERM_NOQUERY; // sobrescrito abaixo se a consulta de fato acontecer
             if (UpdateParams.z > 0.5f) {
@@ -512,7 +511,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
     // L_i = local_i + throughput_i * L_(i+1), com L_(count) = Lterm. Cada vertice elegivel recebe
     // a SUA radiancia de saida — e nao a do caminho inteiro —, que e o que a celula tem de guardar.
     //
-    // O [unroll] com guarda por `count` mantem o indice literal (ver RCU_MAX_VERTS). Ele desenrola
+    // O [unroll] com guarda por `count` mantem o indice literal neste laco. Ele desenrola
     // a partir do teto de COMPILACAO, entao um caminho curto so pula iteracoes.
     float3 L = Lterm;
     [unroll] for (int i = RCU_MAX_VERTS - 1; i >= 0; --i) {
