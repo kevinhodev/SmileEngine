@@ -164,7 +164,7 @@ CMakeLists.txt (raiz)                  ← project 3.0.0, C++20, x64, /W4, acha 
 | SDK | Cache var (default) | Sem ele |
 |-----|---------------------|---------|
 | **FidelityFX / FSR 3.1** (ffx-api) | `SMILE_FSR_ROOT` (`D:/Engines/FidelityFX-SDK-v1.1.4`) | `FFsrPass` vira stub, FSR some do seletor |
-| **Streamline / DLSS SR+RR** | `SMILE_SL_ROOT` (`D:/Engines/Streamline`) | `FDlssPass`/`FDlssRRPass` viram stub |
+| **Streamline / DLSS SR+RR** | `SMILE_SL_ROOT` (`D:/Engines/Streamline-2.14.1`) | `FDlssPass`/`FDlssRRPass` viram stub |
 | **NRD** (NVIDIA Real-time Denoising) | `SMILE_NRD_ROOT` (`D:/Engines/NRD`) | `FNrdDenoiser` vira stub |
 | **NVAPI** (timer de shader) | `SMILE_NVAPI_ROOT` (`D:/Engines/nvapi`) | permutações `*Timed` não são compiladas |
 

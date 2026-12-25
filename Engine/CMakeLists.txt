@@ -153,7 +153,7 @@ endif()
 # Manual hooking: linka a import lib sl.interposer + as DLLs (production) ficam ao lado do exe. As
 # funcoes core sao extern "C" via DLL, entao vale Debug E Release. Se ausente, DlssPass compila como
 # stub (SMILE_SL_ENABLED=0) e o DLSS some do seletor (Available()=false), caindo no FSR/None.
-set(SMILE_SL_ROOT "D:/Engines/Streamline" CACHE PATH "Raiz do NVIDIA Streamline SDK")
+set(SMILE_SL_ROOT "D:/Engines/Streamline-2.14.1" CACHE PATH "Raiz do NVIDIA Streamline SDK")
 set(_sl_inc "${SMILE_SL_ROOT}/include")
 set(_sl_lib "${SMILE_SL_ROOT}/lib/x64/sl.interposer.lib")
 set(_sl_bin "${SMILE_SL_ROOT}/bin/x64")
