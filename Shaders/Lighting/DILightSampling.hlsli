@@ -109,10 +109,19 @@ DILightSample DI_SampleSphereLight(FGPULightFull light, float3 shadePos, float2 
     // Cone subtendido: sin(thetaMax) = r/d.
     const float sinThetaMax2 = saturate((r * r) / d2);
     const float cosThetaMax  = sqrt(saturate(1.0f - sinThetaMax2));
+    // 1 - cos(thetaMax) pela identidade sin^2/(1 + cos), e NAO pela subtracao direta. Fonte
+    // pequena vista de longe tem cos colado em 1: com r = 1 cm a 10 m, sin^2 = 1e-6 e o
+    // `1 - cos` vale 5e-7, a 8 passos de fp32 do zero — a pdf (e a energia da luz) saia em
+    // degraus de ~12%. Alem de d/r ~ 4000 o cos arredondava para 1 exato, a pdf virava +Inf e a
+    // luz contribuia ZERO. A identidade nao subtrai nada e mantem a precisao relativa cheia.
+    const float oneMinusCosMax = sinThetaMax2 / (1.0f + cosThetaMax);
 
-    const float cosTheta = 1.0f - u.x * (1.0f - cosThetaMax);
-    const float sinTheta = sqrt(saturate(1.0f - cosTheta * cosTheta));
-    const float phi      = 2.0f * SMILE_PI * u.y;
+    // Mesma razao: sin(theta) sai de (1 - cos) sem passar por `1 - cos^2`.
+    const float oneMinusCos = u.x * oneMinusCosMax;
+    const float cosTheta  = 1.0f - oneMinusCos;
+    const float sinTheta2 = saturate(oneMinusCos * (2.0f - oneMinusCos));
+    const float sinTheta  = sqrt(sinTheta2);
+    const float phi       = 2.0f * SMILE_PI * u.y;
 
     float3 t1, t2;
     DI_Onb(L, t1, t2);
@@ -121,16 +130,16 @@ DILightSample DI_SampleSphereLight(FGPULightFull light, float3 shadePos, float2 
                                  L  *  cosTheta);
 
     // Intersecao com a esfera ao longo da direcao amostrada: o ponto e o que o raio de sombra
-    // precisa mirar. Como a direcao esta dentro do cone, o discriminante e >= 0 a menos de erro
-    // numerico; o max() cobre a borda.
-    const float b    = dot(dir, toC);
-    const float disc = max(b * b - (d2 - r * r), 0.0f);
-    const float t    = b - sqrt(disc);
+    // precisa mirar. b = d*cos(theta), e o discriminante b^2 - (d^2 - r^2) e escrito como
+    // r^2 - d^2*sin^2(theta): a forma original subtraia dois numeros da ordem de d^2 para obter
+    // um da ordem de r^2. Como a direcao esta dentro do cone ele e >= 0; o max() cobre a borda.
+    const float disc = max(r * r - d2 * sinTheta2, 0.0f);
+    const float t    = d * cosTheta - sqrt(disc);
     if (t <= 0.0f) return s;
 
     s.Position      = shadePos + dir * t;
     s.Radiance      = radiance;
-    s.SolidAnglePdf = 1.0f / (2.0f * SMILE_PI * (1.0f - cosThetaMax));
+    s.SolidAnglePdf = 1.0f / (2.0f * SMILE_PI * oneMinusCosMax);
     s.Valid         = s.SolidAnglePdf > 0.0f;
     return s;
 }
@@ -187,8 +196,19 @@ DILightSample DI_SampleAnyLight(StructuredBuffer<FGPULightFull> lights, uint ana
     return DI_SampleSphereLight(lights[index], shadePos, uv);
 }
 
-// pHat em ANGULO SOLIDO: BRDF * radiancia * cos(theta) no ponto sombreado. NAO tem 1/d^2 nem o
-// cosseno da superficie da luz — os dois moram na pdf agora, e repetir aqui contaria duas vezes.
+// pHat na medida da AMOSTRA (indice da luz, uv): BRDF * radiancia * cos(theta) / SolidAnglePdf.
+//
+// A divisao pela pdf NAO e opcional, e e o que a RTXDI faz (RAB_GetLightSampleTargetPdfForSurface
+// = luminancia refletida / solidAnglePdf). O reservoir guarda (luz, uv), e o reuso reamostra com
+// o MESMO uv no pixel de destino: o dominio em que a amostra e identica entre pixels e o uv, nao
+// a direcao. Com o pHat em angulo solido puro, o W herdado vinha na medida de angulo solido do
+// pixel de ORIGEM e era aplicado no destino sem o Jacobiano pdf_origem/pdf_destino — a queda
+// 1/d^2 (esfera) e cos_luz/d^2 (triangulo) passava a ser a de uma media dos vizinhos em vez da
+// do proprio pixel. Sem reuso as duas formas coincidem; com reuso so esta e consistente, e o
+// Jacobiano do shift vira 1 por construcao.
+//
+// Consequencia para quem chama: outDiffuse/outSpecular ja saem divididos pela pdf, entao o peso
+// inicial do RIS leva so o inverso da probabilidade de ESCOLHER a luz, e o resolve e f * W.
 //
 // Tambem NAO usa AreaSphereSpecular: o alargamento do especular passa a emergir de amostrar a
 // superficie da luz. Aplicar o ponto representativo por cima contaria a area duas vezes, e por
@@ -197,7 +217,7 @@ float DI_TargetFromSample(DILightSample ls, GBufferData g, float3 worldPos, floa
                           out float3 outDiffuse, out float3 outSpecular,
                           out float3 outL, out float outDist) {
     outDiffuse = 0.0f; outSpecular = 0.0f; outL = float3(0.0f, 1.0f, 0.0f); outDist = 0.0f;
-    if (!ls.Valid) return 0.0f;
+    if (!ls.Valid || !(ls.SolidAnglePdf > 0.0f)) return 0.0f;
 
     const float3 toL = ls.Position - worldPos;
     const float  d2  = dot(toL, toL);
@@ -216,6 +236,9 @@ float DI_TargetFromSample(DILightSample ls, GBufferData g, float3 worldPos, floa
     BRDF_DirectAreaSplit(N, V, outL, outL, 1.0f, ls.Radiance,
                          diffuseColor, specularColor, roughness, a2, transColor,
                          outDiffuse, outSpecular);
+    const float invPdf = 1.0f / ls.SolidAnglePdf;
+    outDiffuse  *= invPdf;
+    outSpecular *= invPdf;
     return DI_Luminance(outDiffuse + outSpecular);
 }
 

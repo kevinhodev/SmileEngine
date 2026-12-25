@@ -10,6 +10,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <cstddef>
+#include <vector>
 
 namespace Smile {
     class FGpuProfiler;
@@ -35,7 +36,9 @@ namespace Smile {
         // Cabe sem quebrar o assert: o conteudo declarado soma 336 bytes e o alignas(256) ja
         // arredondava os 320 anteriores para 512. Ha folga para mais sete float4 antes de a fatia
         // do CBV precisar dobrar.
-        Vec4  MeshSampling;  // x = candidatas mesh; y = BRDF-ratio demodulation; zw livres
+        Vec4  MeshSampling;  // x = candidatas mesh; y = BRDF-ratio demodulation;
+                             // z = nº de luzes analiticas do frame do HISTORICO (traducao de
+                             //     indice no Pass A); w livre
         FTemporalIdentityParams IdentityParams;
         Vec4 TlasOrigin;
     };
@@ -114,11 +117,10 @@ namespace Smile {
         void InvalidateHistory() { NeedsClear = true; }
 
         // --- Knobs da matriz da Fase 0 (MESH-LIGHTS-PLAN.md §5) ------------------------------
-        // Os quatro LIMPAM O HISTORICO ao mudar de valor, pelo mesmo motivo do
-        // SetLightSetSignature: o reservoir carrega M e peso produzidos sob a configuracao
-        // anterior, e reusa-los depois da troca mistura duas configuracoes num A/B que existe
-        // exatamente para separa-las. Sem isto, os primeiros frames de cada degrau do sweep
-        // seriam uma mistura, e a captura em N baixo mediria a mistura.
+        // Os quatro LIMPAM O HISTORICO ao mudar de valor: o reservoir carrega M e peso produzidos
+        // sob a configuracao anterior, e reusa-los depois da troca mistura duas configuracoes num
+        // A/B que existe exatamente para separa-las. Sem isto, os primeiros frames de cada degrau
+        // do sweep seriam uma mistura, e a captura em N baixo mediria a mistura.
         void SetInitialCandidates(u32 V) {
             V = (V < 1u) ? 1u : V;
             if (V != InitialCandidates) { InitialCandidates = V; NeedsClear = true; }
@@ -165,10 +167,22 @@ namespace Smile {
         // Fase 3, quando o caminho de meia resolucao entrar.
         u32  DIRenderWidth()  const { return Width; }
         u32  DIRenderHeight() const { return Height; }
-        void SetLightSetSignature(u64 Signature) {
-            if (Signature != LightSetSignature) NeedsClear = true;
-            LightSetSignature = Signature;
-        }
+        // Ids estaveis das luzes analiticas NA ORDEM do buffer deste frame. Chamar todo frame,
+        // antes do UpdatePerFrame, com a mesma contagem que vai no LightCount de la.
+        //
+        // O reservoir guarda um INDICE no buffer de luzes, e o buffer e remontado por frame com
+        // cull de frustum: uma luz entrando ou saindo da vista desloca os indices de todas as
+        // seguintes. Isto substitui o reset por assinatura do light set, que tratava esse
+        // deslocamento derrubando o historico da TELA INTEIRA — com a camera girando numa cena
+        // cheia de luzes, o temporal mal chegava a acumular. Aqui sai um mapa "indice no frame do
+        // historico -> indice neste frame" (0xFFFFFFFF = a luz saiu do buffer), e o Pass A traduz
+        // a amostra antes do merge. So a amostra cuja luz sumiu morre, e o M dela continua
+        // valendo. E o RAB_TranslateLightIndex / u_LightIndexMappingBuffer da RTXDI.
+        //
+        // "Frame do historico" e o ultimo em que o Record rodou, nao o frame anterior: se o DI
+        // pular quadros, o mapa continua sendo montado contra a lista que gerou os reservoirs.
+        static constexpr u32 kMaxRemapLights = 256;
+        void SetFrameLightIds(u32 FrameSlot, const u64* Ids, u32 Count);
 
         bool IsReady() const       { return Ready; }
         bool IsNrdReady() const    { return NrdReady; }
@@ -186,7 +200,7 @@ namespace Smile {
                         D3D12_RESOURCE_STATES& State, D3D12_RESOURCE_STATES After);
         D3D12_GPU_VIRTUAL_ADDRESS CBAddr() const;
 
-        FComputePipeline InitialTemporalPSO; // 10 SRV, 2 UAV, bindless alpha-test
+        FComputePipeline InitialTemporalPSO; // 14 SRV, 2 UAV, bindless alpha-test
         FComputePipeline SpatialDerivedPSO;
         FComputePipeline NrdPackPSO;          // 8 SRV, 5 UAV
         FComputePipeline NrdCompositePSO;     // 7 SRV, 1 UAV
@@ -243,9 +257,18 @@ namespace Smile {
         u32 FrameSlot = 0;
         ReSTIRDIConstants CPU{};
 
+        // Mapa de indices de luz (ver SetFrameLightIds): upload com uma fatia de kMaxRemapLights
+        // u32 por frame em voo, pelo mesmo motivo do CB — o frame anterior ainda pode estar lendo
+        // a fatia dele na GPU.
+        Microsoft::WRL::ComPtr<ID3D12Resource> LightRemap;
+        u8* MappedLightRemap = nullptr;
+        u32 LightRemapSRV[FCommandQueue::kFramesInFlight] = { kInvalidSlot, kInvalidSlot };
+        std::vector<u64> HistoryLightIds; // lista do frame que escreveu o historico (ultimo Record)
+        std::vector<u64> PendingLightIds; // lista deste frame; vira a do historico no Record
+        u32 HistoryLightCount = 0;        // tamanho da lista contra a qual o mapa DESTE frame saiu
+
         u32 Width = 0, Height = 0;
         u32 FrameParity = 0;
-        u64 LightSetSignature = 0;
         // Espelho do que o UpdatePerFrame publicou — a fonte do lado "efetivo" do manifesto.
         u32 EffAnalyticCandidates = 0;
         u32 EffMeshCandidates     = 0;

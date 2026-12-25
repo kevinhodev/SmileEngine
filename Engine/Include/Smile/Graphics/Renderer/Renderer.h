@@ -1194,7 +1194,7 @@ namespace Smile {
         // Nº de luzes escritas no LightBuffer deste frame. Sai do bloco de empacotamento para os
         // dispatches de direta local; ler alem traria luz de lixo do frame anterior.
         u32              FrameLightCount = 0;
-        u64              FrameLightSetSignature = 0; // IDs na ordem do buffer; invalida indices antigos
+        u64              FrameLightSetSignature = 0; // Ids das luzes ATIVAS (pre-cull); derruba o NRD direto
 
         FAmbientOcclusion AO;
         bool              UseAO   = true;

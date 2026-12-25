@@ -2125,7 +2125,19 @@ namespace Smile {
             FGPULight* DstLights = reinterpret_cast<FGPULight*>(
                 MappedLightBase + static_cast<size_t>(FrameSlot) * kMaxLights * sizeof(FGPULight));
             u32 NumLights = 0;
-            u64 LightSetSignature = 1469598103934665603ull; // FNV-1a sobre IDs na ordem do buffer
+            // Ids na ordem do buffer DESTE frame: o ReSTIR DI monta com eles o mapa que traduz o
+            // indice de luz do reservoir anterior (FReSTIRDI::SetFrameLightIds).
+            static_assert(kMaxLights <= FReSTIRDI::kMaxRemapLights,
+                          "o mapa de indices do ReSTIR DI nao cobre o buffer de luzes inteiro");
+            u64 LightIds[kMaxLights];
+            // FNV-1a sobre os Ids das luzes ATIVAS na ordem da cena, ANTES do cull de frustum.
+            // Era calculada depois do cull e na ordem do buffer, porque tambem invalidava os
+            // indices do reservoir; com o mapa de indices isso deixou de ser papel dela, e o que
+            // sobra e a pergunta "a iluminacao da cena mudou de conjunto?" — que uma luz cruzando
+            // a borda da vista nao muda (fora do frustum pelo raio de atenuacao, ela nao ilumina
+            // nenhum pixel visivel).
+            u64 LightSetSignature = 1469598103934665603ull;
+            u32 ActiveLights = 0;
 
             struct ShadowCand { u32 Gpu; u32 LightIdx; u64 Id; f32 Key; };
             std::vector<ShadowCand> ShadowCands;
@@ -2153,6 +2165,9 @@ namespace Smile {
                 FrameState->PreviousDirectLightPositions[L.Id] = L.Position;
                 if (!L.Enabled || L.Intensity <= 0.0f || L.AttenuationRadius <= 0.0f) continue;
                 if (NumLights >= kMaxLights) break;
+                LightSetSignature ^= L.Id;
+                LightSetSignature *= 1099511628211ull;
+                ++ActiveLights;
 
                 bool Outside = false;
                 for (int i = 0; i < 6 && !Outside; ++i) {
@@ -2199,9 +2214,8 @@ namespace Smile {
                         CubeCands.push_back({ NumLights, li, L.Id, ShadowScore(L) * Bias });
                     }
                 }
+                LightIds[NumLights] = L.Id;
                 DstLights[NumLights++] = G;
-                LightSetSignature ^= L.Id;
-                LightSetSignature *= 1099511628211ull;
             }
 
             // Matrizes do slice de spot. Usadas por todo mundo que emite job — inclusive quem
@@ -2317,11 +2331,14 @@ namespace Smile {
             }
 
             FrameLightCount = NumLights; // consumido pelos dispatches de direta local, mais adiante
-            const u64 NewLightSetSignature = LightSetSignature ^ static_cast<u64>(NumLights);
+            // O denoiser da direta so cai quando o CONJUNTO de luzes ativas muda (luz criada,
+            // removida, ligada ou desligada) — nao quando uma luz cruza a borda da vista. Os
+            // reservoirs nao caem em nenhum dos dois casos: o mapa de indices cuida deles.
+            const u64 NewLightSetSignature = LightSetSignature ^ static_cast<u64>(ActiveLights);
             if (NewLightSetSignature != FrameLightSetSignature)
                 NrdDirect.InvalidateHistory();
             FrameLightSetSignature = NewLightSetSignature;
-            ReSTIRDI.SetLightSetSignature(FrameLightSetSignature);
+            ReSTIRDI.SetFrameLightIds(FrameSlot, LightIds, NumLights);
             // Um bit escolhe o produtor da direta local: raster ou ReSTIR DI. O mesmo predicado
             // manda no dispatch e no deferred; divergir aqui apagaria ou dobraria luz.
             const f32 DirectLocalMode = Modes.ReSTIRDIActiveFrame ? 1.0f : 0.0f;

@@ -58,8 +58,10 @@ bool DIResUpdate(inout ReSTIRDIReservoir r, uint lightIndex, float2 uv, float we
     return false;
 }
 
-// Combina o stream inteiro de `other` em O(1). Para amostra discreta de luz nao existe Jacobiano
-// de reconexao: o dominio e o indice da luz; so a target PDF e reavaliada no pixel de destino.
+// Combina o stream inteiro de `other` em O(1). Nao ha Jacobiano explicito porque o dominio do
+// reservoir e (indice da luz, uv) e a target PDF e avaliada NESSA medida — ela ja carrega o
+// 1/SolidAnglePdf do pixel onde e avaliada (ver DI_TargetFromSample). So a target e reavaliada
+// no pixel de destino.
 bool DIResMerge(inout ReSTIRDIReservoir r, ReSTIRDIReservoir other,
                 float targetAtDestination, inout uint rng) {
     const float weight = targetAtDestination * other.W * other.M;

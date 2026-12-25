@@ -22,8 +22,8 @@ namespace Smile {
         // O Pass A traca o raio de visibilidade do Alg. 5 (TLAS + Instances para o alpha-test da
         // folhagem, o que exige root signature bindless), le o pool de mesh lights (as candidatas
         // iniciais saem do pool COMBINADO) e, desde que o X1 saiu do reservoir, tambem o historico
-        // de superficie do frame anterior (t12).
-        constexpr u32 kInitialSRVs = 13;
+        // de superficie do frame anterior (t12) e o mapa de indices de luz (t13).
+        constexpr u32 kInitialSRVs = 14;
         constexpr u32 kInitialUAVs = 2;
         constexpr u32 kSpatialSRVs = 19;
         constexpr u32 kSpatialUAVs = 5;
@@ -87,6 +87,43 @@ namespace Smile {
             Device, sizeof(ReSTIRDIConstants), FCommandQueue::kFramesInFlight);
         CB       = Upload.Resource;
         MappedCB = Upload.Mapped;
+
+        // Lido como StructuredBuffer<uint>, nao como CB: o passo por frame tem de ser exatamente
+        // kMaxRemapLights elementos, que e o FirstElement do SRV de cada fatia.
+        const GpuResources::FUploadBuffer Remap = GpuResources::CreateUploadBuffer(
+            Device, static_cast<u64>(kMaxRemapLights) * sizeof(u32),
+            FCommandQueue::kFramesInFlight, false);
+        LightRemap       = Remap.Resource;
+        MappedLightRemap = Remap.Mapped;
+        // Antes do primeiro SetFrameLightIds nao ha historico a traduzir, mas o descritor ja
+        // existe: melhor ele apontar para "nenhuma luz sobreviveu" do que para lixo de heap.
+        if (MappedLightRemap)
+            std::memset(MappedLightRemap, 0xFF, static_cast<size_t>(kMaxRemapLights) *
+                        sizeof(u32) * FCommandQueue::kFramesInFlight);
+    }
+
+    void FReSTIRDI::SetFrameLightIds(u32 NewFrameSlot, const u64* Ids, u32 Count) {
+        Count = std::min(Count, kMaxRemapLights);
+        HistoryLightCount = std::min(static_cast<u32>(HistoryLightIds.size()), kMaxRemapLights);
+
+        if (MappedLightRemap && NewFrameSlot < FCommandQueue::kFramesInFlight) {
+            u32* Dst = reinterpret_cast<u32*>(
+                MappedLightRemap + static_cast<size_t>(NewFrameSlot) * kMaxRemapLights * sizeof(u32));
+            // As duas listas saem da MESMA ordem de cena, entao a luz procurada quase sempre e a
+            // seguinte a ultima encontrada: a busca parte dali e da a volta. O(N) no caso comum;
+            // o pior caso (cena reordenada) e N^2 com N <= 256, sem alocacao por frame.
+            u32 Cursor = 0;
+            for (u32 p = 0; p < HistoryLightCount; ++p) {
+                u32 Mapped = 0xFFFFFFFFu;
+                for (u32 n = 0; n < Count; ++n) {
+                    const u32 c = (Cursor + n) % Count;
+                    if (Ids[c] == HistoryLightIds[p]) { Mapped = c; Cursor = c + 1u; break; }
+                }
+                Dst[p] = Mapped;
+            }
+        }
+
+        PendingLightIds.assign(Ids, Ids + Count);
     }
 
     D3D12_GPU_VIRTUAL_ADDRESS FReSTIRDI::CBAddr() const {
@@ -108,6 +145,7 @@ namespace Smile {
         Free(NrdPackUavTable, kNrdPackUAVs);
         Free(NrdCompositeSrvTable, kNrdCompositeSRVs);
         Free(NrdOutDiffuseSRV, 1); Free(NrdOutSpecularSRV, 1);
+        for (u32& Slot : LightRemapSRV) Free(Slot, 1);
         for (u32 p = 0; p < kParityCount; ++p) {
             Free(ResWSRV[p], 1); Free(ResBSRV[p], 1);
             Free(ResWUAV[p], 1); Free(ResBUAV[p], 1);
@@ -140,6 +178,7 @@ namespace Smile {
                                    u32 InstanceTransformSlot, u32 InstancePrevTransformSlot) {
         if (!Initialized) return;
         ReleaseResize(SRVHeap);
+        if (!LightRemap) return;
         if (NewWidth == 0 || NewHeight == 0 ||
             GBufferASlot == kInvalidSlot || GBufferBSlot == kInvalidSlot ||
             GBufferCSlot == kInvalidSlot || DepthSlot == kInvalidSlot ||
@@ -187,6 +226,19 @@ namespace Smile {
             MakeViews(ResB[p].Get(), kResBFormat, ResBSRV[p], ResBUAV[p]);
         }
 
+        // Uma vista por frame em voo sobre o mesmo upload: FirstElement escolhe a fatia.
+        for (u32 f = 0; f < FCommandQueue::kFramesInFlight; ++f) {
+            LightRemapSRV[f] = SRVHeap.Allocate(1);
+            D3D12_SHADER_RESOURCE_VIEW_DESC S{};
+            S.Format                     = DXGI_FORMAT_UNKNOWN;
+            S.Shader4ComponentMapping    = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            S.ViewDimension              = D3D12_SRV_DIMENSION_BUFFER;
+            S.Buffer.FirstElement        = static_cast<UINT64>(f) * kMaxRemapLights;
+            S.Buffer.NumElements         = kMaxRemapLights;
+            S.Buffer.StructureByteStride = sizeof(u32);
+            SRVHeap.CreateSRV(Device, LightRemap.Get(), S, LightRemapSRV[f]);
+        }
+
         auto CopyTable = [&](u32 DstSlot, const u32* Slots, u32 Count) {
             SRVHeap.CopyTable(Device, DstSlot, std::span<const u32>(Slots, Count));
         };
@@ -211,7 +263,9 @@ namespace Smile {
                     // RefreshMeshLightDescriptors — ver kInitialMeshLightIdx/kInitialMeshAliasIdx.
                     MeshLightSlot, MeshAliasSlot,
                     // t12: superficie do frame ANTERIOR — de onde sai o X1 do reuso temporal.
-                    SurfaceSlots[1u - f] };
+                    SurfaceSlots[1u - f],
+                    // t13: mapa de indices de luz DESTE frame (ver SetFrameLightIds).
+                    LightRemapSRV[f] };
                 CopyTable(InitialTable[p][f], InitialSlots, kInitialSRVs);
 
                 SpatialTable[p][f] = SRVHeap.Allocate(kSpatialSRVs);
@@ -414,8 +468,12 @@ namespace Smile {
         // O orcamento de mesh vai INTEIRO, sem o max(1) que o Sampling.x carrega: zero aqui e uma
         // configuracao pedida (nenhuma proposta de triangulo), enquanto zero no analitico so
         // acontece por ausencia de luz e o shader ja trata com o proprio gate de lightCount.
+        // .z: quantas luzes analiticas havia no frame do historico. O Pass A precisa disso para
+        // separar "analitica" de "triangulo" num indice gravado sob OUTRA contagem — o pool e
+        // linear e o primeiro triangulo mora logo depois da ultima analitica.
         CPU.MeshSampling = { static_cast<f32>(MeshCandidates),
-                             BrdfRatioDemodulation ? 1.0f : 0.0f, 0.0f, 0.0f };
+                             BrdfRatioDemodulation ? 1.0f : 0.0f,
+                             static_cast<f32>(HistoryLightCount), 0.0f };
         CPU.RayEpsA = { RayEps.OriginFloorMin, RayEps.OriginFloorPerMeter,
                         RayEps.OriginAngularMax, RayEps.ShadowRayBiasMin };
         CPU.RayEpsB = { RayEps.ShadowRayTMin, RayEps.VisRayTMin,
@@ -488,6 +546,10 @@ namespace Smile {
                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         Transition(CL, ShadowMotion.Get(), ShadowMotionState,
                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        // O reservoir que acabou de ser escrito indexa a lista DESTE frame: e contra ela que o
+        // proximo mapa tem de sair. Aqui, e nao no SetFrameLightIds, para um frame sem Record
+        // nao trocar a referencia de um historico que ele nao reescreveu.
+        HistoryLightIds = PendingLightIds;
         NeedsClear = false;
         FrameParity = Prev;
     }

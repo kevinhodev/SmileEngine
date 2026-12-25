@@ -25,7 +25,8 @@ cbuffer ReSTIRDICB : register(b0) {
     // Nao lido aqui. Declarado porque o cbuffer e posicional: sem ele o MeshSampling cairia no
     // offset do PrevViewProj e o orcamento de mesh viria de uma linha de matriz.
     row_major float4x4 PrevViewProj;
-    float4 MeshSampling; // x=candidatas mesh; y=BRDF-ratio (consumido pelo Pass B); zw livres
+    float4 MeshSampling; // x=candidatas mesh; y=BRDF-ratio (consumido pelo Pass B);
+                         // z=nº de luzes analiticas do frame do HISTORICO; w livre
     uint4 IdentityParams;
     float4 TlasOrigin;
 };
@@ -47,6 +48,11 @@ StructuredBuffer<FMeshLightAlias>   MeshAlias : register(t11);
 // Historico de superficie do frame ANTERIOR: float4(worldPos, instanceId+1). De onde sai o X1 do
 // reservoir temporal. Valido so quando TemporalPolicy.y (motion history) esta ligado.
 Texture2D<float4> PrevSurface : register(t12);
+// Indice de luz analitica no frame do HISTORICO -> indice no buffer DESTE frame; 0xFFFFFFFF
+// quando a luz nao esta mais no buffer. O buffer de luzes e remontado por frame com cull de
+// frustum, entao o indice gravado no reservoir anterior nao e o indice de agora. Ver
+// FReSTIRDI::SetFrameLightIds.
+StructuredBuffer<uint> LightRemap : register(t13);
 
 SamplerState LinearWrap : register(s1);
 
@@ -149,9 +155,9 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                                                    idx, uv, x1);
         float3 diff, spec, L; float dist;
         const float target = DI_TargetFromSample(ls, g, x1, CameraPos.xyz, diff, spec, L, dist);
-        const float w = (ls.SolidAnglePdf > 0.0f)
-                      ? (target * (float)lightCount * (float)totalCands
-                         / ((float)analyticCands * ls.SolidAnglePdf)) : 0.0f;
+        // O target ja vem na medida da amostra (dividido pela pdf de angulo solido — ver
+        // DI_TargetFromSample), entao aqui entra so o inverso da probabilidade de escolher a luz.
+        const float w = target * (float)lightCount * (float)totalCands / (float)analyticCands;
         DIResUpdate(r, idx, uv, w, wrsRng);
     }
 
@@ -172,10 +178,10 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                                                    idx, uv, x1);
         float3 diff, spec, L; float dist;
         const float target = DI_TargetFromSample(ls, g, x1, CameraPos.xyz, diff, spec, L, dist);
-        // p = (M_t/M) * p_alias(tri) * pdf. O p_alias ja vem normalizado da tabela.
-        const float w = (ls.SolidAnglePdf > 0.0f && triProb > 0.0f)
-                      ? (target * (float)totalCands
-                         / ((float)meshCands * triProb * ls.SolidAnglePdf)) : 0.0f;
+        // p = (M_t/M) * p_alias(tri); a pdf de angulo solido ja esta dentro do target. O p_alias
+        // vem normalizado da tabela.
+        const float w = (triProb > 0.0f)
+                      ? (target * (float)totalCands / ((float)meshCands * triProb)) : 0.0f;
         DIResUpdate(r, idx, uv, w, wrsRng);
     }
 
@@ -228,12 +234,20 @@ void main(uint3 dtid : SV_DispatchThreadID) {
 
             // O X1 anterior vem do historico de superficie, nao do reservoir (ver
             // ReSTIRDICommon.hlsli). So e lido depois dos testes que nao dependem dele: um
-            // reservoir sem amostra ou sem M nunca toca a textura de superficie, que pode estar
-            // velha de um frame em que o passe de motion confiavel nao rodou.
+            // reservoir sem M nunca toca a textura de superficie. A validade dela neste frame e
+            // garantida na CPU — Reuse.x so liga com MotionHistoryValid.
+            // Basta ter M — mesma regra do Pass B e do RTXDI (DI/TemporalResampling.hlsli combina
+            // o prevSample mesmo quando ele nao tem luz valida). Um reservoir SEM amostra (todas
+            // as candidatas com target 0, ou o descarte por visibilidade do Alg. 5) ainda sorteou
+            // M candidatas, e essa estimativa "zero" faz parte da media. Exigir amostra valida
+            // aqui jogava fora justamente os frames que deram zero e mantinha os que deram luz:
+            // selecao pelo resultado, que CLAREIA onde o reservoir fica vazio com frequencia —
+            // penumbra e, principalmente, o preenchimento de uma luz fraca dentro da sombra de
+            // uma luz forte. A normal e gravada mesmo no reservoir vazio, entao os testes de
+            // superficie abaixo continuam valendo.
             const float3 prevN = DDGI_OctDecode(prev.N1Oct);
             const float posReject = Reuse.y * max(camDist, 1.0f);
-            bool valid = prev.LightIndex < totalCount && prev.M > 0.0f && prev.W > 0.0f &&
-                         dot(prevN, n1) >= Reuse.z;
+            bool valid = prev.M > 0.0f && dot(prevN, n1) >= Reuse.z;
             if (valid) {
                 prev.X1 = PrevSurface.Load(int3(ppx, 0)).xyz;
                 valid = length(prev.X1 - x1) < posReject &&
@@ -246,14 +260,38 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                 valid = prevAge < Reuse.w * stagger;
             }
 
+            if (valid && prev.LightIndex != 0xFFFFFFFFu) {
+                // Traduz o indice do frame do historico para o deste frame, ANTES de qualquer
+                // leitura de luz. O pool e linear — analiticas primeiro, triangulos depois — e a
+                // fronteira entre os dois e a contagem analitica DAQUELE frame, nao a de agora.
+                // A analitica passa pelo mapa; o triangulo so desloca junto com a fronteira (o
+                // pool de triangulos e estavel entre extracoes, e uma reextracao derruba o
+                // historico na CPU). Luz que saiu do buffer vira "sem amostra": o target abaixo
+                // fica 0 e so o M entra — o mesmo "kill the reservoir" do RTXDI, que tambem
+                // preserva o M.
+                const uint prevLightCount = (uint)MeshSampling.z;
+                if (prev.LightIndex < prevLightCount) {
+                    prev.LightIndex = LightRemap[prev.LightIndex];
+                    // O mapa so devolve indice analitico; qualquer coisa fora disso e lixo.
+                    if (prev.LightIndex >= lightCount) prev.LightIndex = 0xFFFFFFFFu;
+                } else {
+                    const uint tri = prev.LightIndex - prevLightCount;
+                    prev.LightIndex = (tri < triCount) ? (lightCount + tri) : 0xFFFFFFFFu;
+                }
+            }
+
             if (valid) {
-                // Reamostra com o MESMO uv, mas no dominio DESTE pixel: para triangulo isso
-                // reconstroi o ponto exato; para esfera, o equivalente no cone local.
-                const DILightSample pls = DI_SampleAnyLight(Lights, lightCount, TriLights, triCount,
-                                                            prev.LightIndex, prev.UV, x1);
-                float3 diff, spec, L; float dist;
-                const float target = DI_TargetFromSample(pls, g, x1, CameraPos.xyz,
-                                                         diff, spec, L, dist);
+                // Sem amostra o target fica 0: o peso e 0, nada e adotado e so o M entra.
+                float target = 0.0f;
+                if (prev.LightIndex < totalCount && prev.W > 0.0f) {
+                    // Reamostra com o MESMO uv, mas no dominio DESTE pixel: para triangulo isso
+                    // reconstroi o ponto exato; para esfera, o equivalente no cone local.
+                    const DILightSample pls = DI_SampleAnyLight(Lights, lightCount, TriLights,
+                                                                triCount, prev.LightIndex,
+                                                                prev.UV, x1);
+                    float3 diff, spec, L; float dist;
+                    target = DI_TargetFromSample(pls, g, x1, CameraPos.xyz, diff, spec, L, dist);
+                }
                 if (DIResMerge(r, prev, target, wrsRng)) age = prevAge + 1.0f;
             }
         }

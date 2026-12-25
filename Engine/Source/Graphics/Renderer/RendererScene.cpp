@@ -1161,6 +1161,11 @@ namespace Smile {
         ReSTIRDI.RefreshMeshLightDescriptors(Backend->Device.Native(), Backend->SRVHeap,
                                              MeshLights.LightSRVSlot(),
                                              MeshLights.AliasSRVSlot());
+        // O pool foi reextraido: o indice de triangulo guardado no reservoir passa a apontar
+        // para OUTRO triangulo, e o W dele nao vale para esse. As analiticas tem o mapa de
+        // indices; os triangulos nao tem identidade estavel entre extracoes, entao o historico
+        // cai inteiro. Rebuild e raro (edicao de cena / emissivo sujo).
+        ReSTIRDI.InvalidateHistory();
     }
 
     void Renderer::SetupGIForScene(const Vec3& _AABBMin, const Vec3& _AABBMax) {
